@@ -302,6 +302,52 @@ Normal typecheck, server build, strict focused test typecheck, and the four exis
 targeted startup/transport integration files (14 tests) pass. Full browser/SDK/native/
 real-sandbox release gates were not run and remain required.
 
+## Increment 6: workspace-bound agent history tools
+
+This completes a bounded package-4 prerequisite without enabling partially enforced
+multi-user traffic. `src/server/search/workspace-service.ts` adds a parent-owned
+`WorkspaceConversationHistory` adapter with a required immutable runtime workspace ID.
+Both history-tool factories require this adapter; `PiRuntimeFactory` constructs it
+from the captured runtime policy, including unrestricted/admin/job runtimes and
+SDK reconstruction. No submitting account selects scope.
+
+- Omitted search scope defaults to the conversation's own workspace, never all
+  registrations. Another workspace ID is rejected before cache retrieval or provider
+  reranking. Read/focus/cursor continuation must use that same workspace.
+- Closed service-boundary validation rejects injected scope arrays/identity fields;
+  response identity is checked before dialogue leaves the adapter. Existing query
+  retrieval already filters both channels by workspace ID and source revision.
+- Tool freshness discloses service lifecycle availability only. Global indexing
+  timestamps, errors, progress, and counts are not workspace-scoped and are withheld.
+  `indexing: false`, `lastSucceededAt: null`, `errorCode: null`, and `errorCount: 0`
+  mean no corpus diagnostics are reported, not that the workspace is fully indexed.
+- Output budgets, exact pagination, safe errors, cancellation, reranking opt-out and
+  failure isolation remain unchanged. Strict prompts and browser disclosures now
+  describe own-workspace history and existing parent/provider execution.
+
+This is integrated into agent tools, **not browser search authorization**. HTTP/WS
+admission, commands, config/images, broadcasts and browser search/status still have
+the original single-user trust model. Membership/session-sensitive browser search
+scopes and pre-rerank/final-delivery rechecks remain required. Global indexing is
+unchanged; this adapter is not a membership grant or a filesystem privacy guarantee.
+
+Verification:
+
+- **13 additional unit tests**, including two disjoint retrieval/reranking scopes,
+  foreign valid cursors, required/invalid IDs, metadata redaction and response mismatch.
+  Full unit suite: **95 files, 1,640 tests passed**.
+- Actual pinned-Pi tests cover own-scope defaults, forged scopes and fork preservation
+  in unrestricted, isolated and managed-egress configurations. Six targeted integration
+  files pass (**54 tests**).
+- Real Bubblewrap history tests pass in isolated and managed-egress modes (**2 tests**),
+  with synthetic cache/model responses and actual worker isolation. These are not
+  the still-outstanding adversarial auth-file path tests.
+- Focused history Playwright cases pass in optional-outage and disabled fixtures
+  (**4 cases total**); typecheck, server/web builds and strict focused test typecheck
+  pass. Web build retains its existing chunk-size warning.
+- Full integration/browser/SDK/native/sandbox suites, PostgreSQL integration, Node 22
+  baseline and arm64 were not run. No deployment/service restart was performed.
+
 ### Next increments (not implemented)
 
 1. Required startup integration with one validated account/path identity, startup
@@ -312,7 +358,8 @@ real-sandbox release gates were not run and remain required.
    anonymous-admin fallback.
 2. Per-command RBAC, safe role-aware projections, audience-aware buffered delivery,
    authorization generations, and membership revocation.
-3. Trusted search scopes and workspace-bound agent history tools.
+3. Trusted browser-search scopes, scoped status/counts, and generation-aware
+   pre-rerank/final-delivery checks. Preserve the integrated own-workspace agent tools.
 4. Prove the pinned-SDK attribution seam and fork/queue behavior before attribution UI work.
 5. Browser authentication/roles/membership/attribution, then deployment documentation
    and adversarial integration/browser/SDK/native/sandbox release gates.

@@ -99,7 +99,7 @@ Optional pre/post scripts run **outside the sandbox**, with the service user's h
 
 Retrieval is local. Optional Pi reranking is enabled by default and may send queries and excerpts to the configured provider; turn it off to keep search requests local. Search outages do not prevent chat or job startup.
 
-Per-workspace **Conversation history** tools are separately opt-in. They let the agent search/read cached dialogue across **all registered workspaces**, outside sandbox boundaries, and may send that dialogue to the conversation's model provider.
+Per-workspace **Conversation history** tools are separately opt-in. They let the agent search/read cached dialogue **only in its conversation’s own workspace**, through parent-owned tools outside the worker sandbox, and may send that dialogue to the conversation's model provider.
 
 See the [search runbook](docs/search-operations.md) and [history-tool documentation](docs/conversation-search-tool.md).
 

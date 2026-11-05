@@ -63,9 +63,9 @@ import {
 import { createHttpTool, type CreateHttpToolOptions } from "./http-tool.js";
 import { createConversationReadTool, createConversationSearchTool } from "./search/tools.js";
 import { SearchQueryError } from "./search/errors.js";
-import type { SearchServicePort } from "./search/service.js";
+import { WorkspaceConversationHistory, type ConversationHistoryService } from "./search/workspace-service.js";
 
-type ConversationToolService = Pick<SearchServicePort, "search" | "read" | "freshness">;
+type ConversationToolService = ConversationHistoryService;
 // Synthetic/alternative factories may omit search. Selected tools still fail at
 // call time rather than breaking chat construction; this stub performs no IO.
 const DISABLED_CONVERSATION_SERVICE: ConversationToolService = {
@@ -941,12 +941,13 @@ export class PiRuntimeFactory implements PiRuntimeFactoryPort {
         const workspaceHttpConfigs = policy.effectiveHttpTools ?? [];
         const workspaceHttpTools = workspaceHttpConfigs.map((config) =>
           createHttpTool(config, this.#httpToolOptions));
+        const history = new WorkspaceConversationHistory(this.#search, policy.workspaceId);
         const parentTools = [
           ...(this.#webSearchTool === undefined ? [] : [this.#webSearchTool]),
           ...workspaceHttpTools,
           ...(policy.effectiveConversationTools.length === 0 ? [] : [
-            createConversationSearchTool(this.#search),
-            createConversationReadTool(this.#search),
+            createConversationSearchTool(history),
+            createConversationReadTool(history),
           ]),
         ];
         let services: AgentSessionServices;

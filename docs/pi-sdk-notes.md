@@ -95,8 +95,13 @@ These notes record the concrete SDK behavior on which ChatWCA relies. They are a
   validation facade, the existing query path and exact cached-page continuation.
 - `PiRuntimeFactory` injects the process-owned service and constructs the selected
   pair through `parentTools` in both profiles. Strict sessions explicitly allow the
-  pair beside worker-backed coding tools and disclose cached cross-workspace history,
+  pair beside worker-backed coding tools and disclose cached own-workspace history,
   parent execution, provider use, and untrusted-evidence handling in their prompt.
+  A parent-owned `WorkspaceConversationHistory` captures the immutable runtime
+  workspace ID for both tools, including unrestricted/admin/job runtimes. Omitted
+  search scope means only that workspace; foreign search/read scopes fail before
+  cache IO. Tool freshness exposes service lifecycle only, not global indexer
+  timestamps, errors, progress or corpus counts.
 - `effectiveConversationTools` is copied before asynchronous factory preflight,
   retained by the SDK reconstruction closure, frozen in registry/job snapshots,
   and projected in conversation state. Open/fork/rewind/replacement checks reject

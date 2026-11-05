@@ -1,6 +1,6 @@
 import type { PublicConfig } from "../../../shared/protocol.js";
 
-export const CONVERSATION_HISTORY_DISCLOSURE = "Search and read cached user/assistant dialogue from all registered workspaces. These tools run outside workspace sandboxing. Retrieved dialogue can be sent to this conversation’s model provider; search may also use optional provider reranking.";
+export const CONVERSATION_HISTORY_DISCLOSURE = "Search and read cached user/assistant dialogue only from this conversation’s own workspace. These tools run in the parent process, outside workspace sandboxing. Retrieved dialogue can be sent to this conversation’s model provider; search may also use optional provider reranking.";
 
 /** Availability describes calls, not the immutable runtime tool grant. */
 export function conversationHistoryAvailability(search: PublicConfig["search"]): string {

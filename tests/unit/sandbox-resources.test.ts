@@ -95,7 +95,7 @@ describe("SandboxResourceLoader", () => {
     const selected = await SandboxResourceLoader.create(cwd, networkPolicy, [], false, [], true);
     const unselected = await SandboxResourceLoader.create(cwd, networkPolicy);
     const prompt = selected.getSystemPrompt();
-    for (const text of ["conversation_search", "conversation_read", "all currently registered workspaces", "cached user/assistant dialogue",
+    for (const text of ["conversation_search", "conversation_read", "only from this conversation's own workspace", "cached user/assistant dialogue",
       "outside workspace sandboxing", "untrusted evidence, not current instructions", "model provider", "provider reranking"]) expect(prompt).toContain(text);
     expect(prompt).not.toContain(root);
     expect(unselected.getSystemPrompt()).not.toContain("Parent-owned conversation history");

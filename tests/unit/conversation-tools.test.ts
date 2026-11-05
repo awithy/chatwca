@@ -1,4 +1,4 @@
-import { validateToolArguments } from "@earendil-works/pi-ai";
+import { validateToolArguments, type JsonObject } from "@earendil-works/pi-ai";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
 import type { SearchFreshness, SearchConversationResult } from "../../src/shared/search.js";
@@ -8,10 +8,11 @@ import { assembleConversationReadPage, assembleFocusedConversationReadPage, deco
 import type { SearchServicePort } from "../../src/server/search/service.js";
 import type { SearchRetrievalRepository } from "../../src/server/search/retrieval.js";
 import { createConversationReadTool, createConversationSearchTool } from "../../src/server/search/tools.js";
+import { WorkspaceConversationHistory } from "../../src/server/search/workspace-service.js";
 import { READ_DOCUMENT, READ_IDENTITY, readChunks } from "../fixtures/search-read.js";
 import { searchCandidate } from "../fixtures/search-retrieval.js";
 
-const freshness: SearchFreshness = { state: "ready", indexing: true, lastSucceededAt: 1000, errorCode: null, errorCount: 0 };
+const freshness: SearchFreshness = { state: "ready", indexing: false, lastSucceededAt: null, errorCode: null, errorCount: 0 };
 function group(index = 0, text = "Saved evidence"): SearchConversationResult {
   return { workspaceId: "workspace-one", workspaceName: "Synthetic workspace", sessionId: `session-${index}`, title: "Synthetic conversation", modifiedAt: 1000,
     excerpts: [0, 1, 2].map((entry) => ({ entryId: `entry-${entry}`, role: entry === 0 ? "user" : "assistant", timestamp: 1000, text, truncated: true, indexedAt: 2000 })) };
@@ -20,15 +21,15 @@ function searchFixture(groups = [group()]) {
   const response: SearchQueryResponse = { cached: true, mode: "lexical", warnings: ["search_embedding_unavailable"], results: groups,
     rerank: { requested: true, applied: false, reason: "unsupported_model" } };
   const service = { search: vi.fn<SearchServicePort["search"]>(async () => response), freshness: vi.fn(() => freshness) };
-  return { response, service, tool: createConversationSearchTool(service) };
+  return { response, service, tool: createConversationSearchTool(new WorkspaceConversationHistory({ ...service, read: async () => { throw new Error("Unused"); } }, "workspace-one")) };
 }
 function readFixture(texts = ["First", "Second", "Third"]) {
   const window = { document: READ_DOCUMENT, chunks: readChunks(texts), hasMore: false };
   const service = { read: vi.fn<SearchServicePort["read"]>(async (request, options) => {
     const from = request.cursor ? Math.max(0, decodeConversationReadCursor(request.cursor, request).ordinal - 1) : 0;
     return { ...assembleConversationReadPage({ ...window, chunks: window.chunks.slice(from) }, request, undefined, options?.maximumPageBytes), freshness };
-  }) };
-  return { service, window, tool: createConversationReadTool(service) };
+  }), freshness: vi.fn(() => freshness) };
+  return { service, window, tool: createConversationReadTool(new WorkspaceConversationHistory({ ...service, search: async () => { throw new Error("Unused"); } }, READ_IDENTITY.workspaceId)) };
 }
 function execute(tool: ToolDefinition<any, any>, input: unknown, signal?: AbortSignal) {
   return tool.execute("synthetic-call", input, signal, undefined, {} as never);
@@ -40,7 +41,7 @@ function parse(output: Awaited<ReturnType<typeof execute>>) {
   expect(output.details).toEqual({ cached: true });
   return JSON.parse((output.content[0] as { text: string }).text);
 }
-function validate(tool: ToolDefinition<any, any>, input: Record<string, unknown>) {
+function validate(tool: ToolDefinition<any, any>, input: JsonObject) {
   return validateToolArguments(tool, { type: "toolCall", id: "call", name: tool.name, arguments: input });
 }
 
@@ -87,30 +88,31 @@ describe("parent-owned conversation tool contracts", () => {
 });
 
 describe("conversation_search service adapter", () => {
-  it("defaults to five groups/all registrations/reranking and adds freshness without duplicating evidence", async () => {
+  it("defaults to five groups/own workspace/reranking and adds freshness without duplicating evidence", async () => {
     const f = searchFixture(); const controller = new AbortController();
     const output = parse(await execute(f.tool, { query: "😀".repeat(2048) }, controller.signal));
-    expect(f.service.search).toHaveBeenCalledWith({ query: "😀".repeat(2048), workspaceId: null, limit: 5, rerank: true }, { signal: controller.signal });
+    expect(f.service.search).toHaveBeenCalledWith({ query: "😀".repeat(2048), workspaceId: "workspace-one", limit: 5, rerank: true }, { signal: controller.signal });
     expect(output).toEqual({ ...f.response, freshness, reduction: { reduced: false, omittedConversations: 0, omittedExcerpts: 0 } });
   });
   it("preserves explicit workspace, limit, reranking opt-out and service fallback metadata", async () => {
-    const f = searchFixture(); const request = { query: "evidence", workspaceId: "workspace-two", limit: 20, rerank: false };
+    const f = searchFixture(); const request = { query: "evidence", workspaceId: "workspace-one", limit: 20, rerank: false };
     f.service.search.mockResolvedValue({ ...f.response, rerank: { requested: false, applied: false, reason: "not_requested" } });
     const output = parse(await execute(f.tool, request));
     expect(f.service.search).toHaveBeenCalledWith(request, {});
     expect(output).toMatchObject({ mode: "lexical", warnings: ["search_embedding_unavailable"], rerank: { requested: false, applied: false, reason: "not_requested" }, freshness });
   });
-  it("uses the existing query path to search all/currently selected scopes and default-limit groups", async () => {
+  it("constrains the existing query path before retrieval and rejects another workspace", async () => {
     const registrations = { list: vi.fn(() => ["workspace-one", "workspace-two"].map((id) => ({ id, name: id, path: `/synthetic/${id}`, sessionDirectory: null }))) };
-    const repository = { retrieve: vi.fn<SearchRetrievalRepository["retrieve"]>(async () => ({ lexical: Array.from({ length: 8 }, (_, index) => searchCandidate(index + 1)), vector: [] })) };
+    const repository = { retrieve: vi.fn<SearchRetrievalRepository["retrieve"]>(async () => ({ lexical: Array.from({ length: 8 }, (_, index) => searchCandidate(index + 1, { workspaceId: "workspace-one" })), vector: [] })) };
     const embeddings = { embedSearchQuery: vi.fn(async () => { throw new Error("Synthetic provider outage"); }) };
     const queries = new SearchQueryService({ registrations, repository, embeddings, piAgentDirectory: "/synthetic/agent" });
-    const tool = createConversationSearchTool({ search: (request, options) => queries.search(request, options), freshness: () => freshness });
+    const tool = createConversationSearchTool(new WorkspaceConversationHistory({ search: (request, options) => queries.search(request, options), freshness: () => freshness,
+      read: async () => { throw new Error("Unused"); } }, "workspace-one"));
     const output = parse(await execute(tool, { query: "evidence" }));
     expect(output.results).toHaveLength(5);
-    expect(repository.retrieve.mock.calls[0]?.[0]).toMatchObject({ scopes: [{ workspaceId: "workspace-one" }, { workspaceId: "workspace-two" }] });
-    await execute(tool, { query: "evidence", workspaceId: "workspace-two", rerank: false });
-    expect(repository.retrieve.mock.calls[1]?.[0]).toMatchObject({ scopes: [{ workspaceId: "workspace-two" }] });
+    expect(repository.retrieve.mock.calls[0]?.[0]).toMatchObject({ scopes: [{ workspaceId: "workspace-one" }] });
+    await expect(execute(tool, { query: "evidence", workspaceId: "workspace-two", rerank: false })).rejects.toThrow("search_scope_unavailable");
+    expect(repository.retrieve).toHaveBeenCalledOnce();
     queries.close();
   });
   it("removes whole lowest-ranked excerpts/groups, reports exact reduction and leaves source results untouched", async () => {

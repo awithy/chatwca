@@ -23,6 +23,7 @@ import { JobScheduler } from "../../src/server/job-scheduler.js";
 import { WorkspaceRepository } from "../../src/server/workspace-repository.js";
 import { SearchService, type SearchServicePort } from "../../src/server/search/service.js";
 import { createConversationSearchTool } from "../../src/server/search/tools.js";
+import { WorkspaceConversationHistory } from "../../src/server/search/workspace-service.js";
 import type {
   SandboxWorkerArtifact,
   ValidatedSandboxHost,
@@ -188,7 +189,7 @@ describe("production startup wiring", () => {
     vi.mocked(runtimeFactory.createPersistent).mockImplementation(async (policy) => {
       expect(policy.effectiveConversationTools).toEqual(["conversation_search", "conversation_read"]);
       expect(createResources).not.toHaveBeenCalled();
-      const tool = createConversationSearchTool(search!);
+      const tool = createConversationSearchTool(new WorkspaceConversationHistory(search!, policy.workspaceId));
       await expect(tool.execute("catch-up", { query: "earlier decision" }, undefined, undefined, {} as never)).rejects.toThrow("search_initializing");
       throw new Error("Synthetic runtime stops after verifying selected tool");
     });

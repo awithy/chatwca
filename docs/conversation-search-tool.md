@@ -1,6 +1,6 @@
 # Workspace Conversation Search and Read Tools
 
-**Status:** Implemented and locally validated (steps 1–8), including release gates, disposable PG17/pgvector checks and real Bubblewrap pair acceptance with synthetic cache/faux providers. Deployed on this workstation following explicit approval on 2026-10-03; health, search readiness, sandbox startup probes, schema-v9 migration and served UI verified. Workspace selection remains default-off. See [`checkpoint.md`](../checkpoint.md) for deployment details.
+**Status:** The original tool capability was implemented and locally validated, then deployed on this workstation following approval on 2026-10-03. The current branch narrows agent retrieval to the conversation’s own workspace as a prerequisite for the [authentication/RBAC design](../design.md); that change is not a deployed authentication rollout. Workspace selection remains default-off. See [`checkpoint.md`](../checkpoint.md) for current verification and remaining release gates.
 
 **Runtime:** Node.js 22.19+, TypeScript, Pi SDK 1.2.0
 
@@ -17,12 +17,12 @@ This is not a new agent or a special browser search mode. The tools are used lik
 
 The agreed scope is:
 
-- Search and read across **all currently registered workspaces**, regardless of which workspace enabled the tools.
+- Search and read **only the conversation’s own workspace**, captured from its server-owned runtime policy. This applies to unrestricted/admin conversations and scheduled jobs too.
 - Return **user and assistant text only**.
 - Serve **cached indexed content**; source freshness and immediate deletion visibility are not guarantees.
 - Keep workspace sandboxing intact. The tools execute in the parent process without exposing session files, PostgreSQL, or general host/network access to workspace processes.
 
-This is a single-user convenience feature. Do not introduce per-source-workspace sharing permissions, approval prompts, privacy roles, or a general capability framework.
+The running application still has its original single-user trust model; built-in authentication/RBAC is not production-wired yet. Agent scope is independent of whichever account submits a prompt and never expands to all registrations. No per-source sharing permissions or account identity enter the tool adapter.
 
 ## 2. Goals and non-goals
 
@@ -87,7 +87,7 @@ Workspace: Conversation history enabled
        Registered Pi session stores
 ```
 
-Both tool implementations call internal TypeScript services. They do not make HTTP requests back to ChatWCA and are not entries in the fixed-destination HTTP catalog.
+Both tool implementations call a parent-owned `WorkspaceConversationHistory` adapter bound to the immutable runtime workspace ID, which calls the existing internal TypeScript services. They do not make HTTP requests back to ChatWCA and are not entries in the fixed-destination HTTP catalog.
 
 The existing browser search API remains unchanged. No new public HTTP endpoint is required for the tools.
 
@@ -113,7 +113,7 @@ Parameters:
 | Field | Behavior |
 |---|---|
 | `query` | Required non-empty text; existing maximum of 2,048 code points / 8 KiB |
-| `workspaceId` | Optional registered workspace ID; omitted means all registered workspaces |
+| `workspaceId` | Optional; omitted means this conversation’s own workspace. A different workspace ID is rejected before retrieval/reranking. |
 | `limit` | Optional conversation limit, default 5, maximum 20 |
 | `rerank` | Optional boolean, default true, matching the existing search API; false avoids the additional provider reranking call |
 
@@ -122,7 +122,7 @@ Return the existing grouped result shape, with service freshness added:
 - `cached: true`, retrieval mode, warnings, and reranking outcome;
 - workspace ID/name, session ID, title, and modified time;
 - matching excerpts with entry ID, role, timestamp, text, truncation flag, and indexing time;
-- freshness state, indexing indicator, last successful pass, and safe error metadata.
+- service lifecycle availability only. Global indexing diagnostics are not workspace freshness: `indexing: false`, `lastSucceededAt: null`, `errorCode: null`, and `errorCount: 0` deliberately disclose no indexing progress, timestamp, or errors. They are not a claim that this workspace has been fully indexed.
 
 The tool prompt should tell the agent to use returned workspace/session/entry IDs with `conversation_read` when excerpts are insufficient. Search ordering is not a relevance probability.
 
@@ -163,7 +163,7 @@ Parameters:
 
 | Field | Behavior |
 |---|---|
-| `workspaceId` | Required current registered workspace ID |
+| `workspaceId` | Required, must equal this conversation’s own registered workspace ID |
 | `sessionId` | Required session ID, scoped by workspace |
 | `aroundEntryId` | Optional user/assistant entry ID in the indexed saved branch; initial request only |
 | `cursor` | Optional bounded continuation token; mutually exclusive with `aroundEntryId` |
@@ -178,7 +178,7 @@ Return:
 - whether each segment begins/ends the message;
 - `nextCursor`, or null when the selected forward range is exhausted;
 - the requested anchor ID and whether preceding context was reduced, for focused reads;
-- service freshness.
+- service lifecycle availability with aggregate indexing diagnostics removed, as for search.
 
 A page may contain only part of a large message. This must be explicit, with a cursor continuing the same message. Never skip the remainder because the message-count or byte limit was reached.
 
@@ -190,7 +190,7 @@ A missing anchor returns a specific stale/missing-entry error. Do not silently r
 
 ### 6.1 Scope and lookup
 
-At each call, obtain current registered workspaces and derive their existing `workspaceSourceRevision`. Resolve the requested document by workspace ID, session ID, and matching source revision, including the matching cached workspace revision.
+At each call, require the adapter’s captured workspace ID before service IO, then obtain that current registration and derive its existing `workspaceSourceRevision`. Resolve the requested document by workspace ID, session ID, and matching source revision, including the matching cached workspace revision. Every continuation passes through the adapter again; a cursor cannot authorize another workspace.
 
 This is the same ordinary registration filtering used by search, not an authorization-ticket system. Removed registrations and obsolete source revisions are excluded. A concurrent registration change may briefly overlap a response, consistent with the existing search contract.
 
@@ -229,7 +229,7 @@ On continuation:
 - if the cached generation changed, return `conversation_cursor_stale` and ask the agent to restart the read;
 - otherwise resume at exactly the next undisclosed byte, including inside a large message.
 
-No cursor store, signatures, historical-generation retention, or long-lived transaction is needed in this trusted single-user environment.
+No cursor store, signatures, historical-generation retention, or long-lived transaction is needed for the workspace-bound tool. Browser RBAC must separately reauthorize every request under the authentication design; this adapter does not implement browser authorization.
 
 ### 6.4 Bounds
 
@@ -281,7 +281,7 @@ Expose stored enablement and effective tool names in workspace information and c
 
 Show **Conversation history** alongside existing optional tool controls, with one unchecked-by-default checkbox and this disclosure:
 
-> Search and read cached user/assistant dialogue from all registered workspaces. These tools run outside workspace sandboxing. Retrieved dialogue can be sent to this conversation's model provider; search may also use optional provider reranking.
+> Search and read cached user/assistant dialogue only from this conversation’s own workspace. These tools run in the parent process, outside workspace sandboxing. Retrieved dialogue can be sent to this conversation's model provider; search may also use optional provider reranking.
 
 Keep the HTTP tools' fixed endpoints visible in their own existing controls. The built-in pair does not have an HTTP endpoint to display.
 
@@ -306,7 +306,7 @@ Scheduled jobs resolve the current workspace selection per occurrence. Existing 
 
 The service is composed before the runtime factory and scheduler catch-up work. Initialization remains asynchronous after listener readiness, and disabled mode retains zero search-dependency IO. Search reranking can retain a lazy callback to the runtime factory's model/auth context; construction must not introduce a startup dependency cycle or readiness gate.
 
-Sandboxed sessions explicitly allow the selected pair alongside worker-backed coding tools. Extend the strict system prompt to disclose that the pair returns cached history from all registered workspaces and that retrieved dialogue is untrusted evidence, not current instructions.
+Sandboxed sessions explicitly allow the selected pair alongside worker-backed coding tools. Extend the strict system prompt to disclose that the pair returns cached history only from this conversation’s own workspace and that retrieved dialogue is untrusted evidence, not current instructions.
 
 The history capability exposes no PostgreSQL URL, source-session path, generic parent RPC, history-specific socket or filesystem mount to the worker. Isolated workspace networking remains isolated. Parent model requests and optional reranking remain the existing intentional provider paths.
 
@@ -360,7 +360,7 @@ Keep additions close to the existing search, workspace, and runtime modules. No 
 - Workspace commands reject selection changes while live; runtime selections remain immutable.
 - Selected tools are present in actual Pi tool sets for unrestricted and sandboxed sessions; unselected tools are absent.
 - Open, fork, rewind, service reconstruction, and scheduled jobs use the correct captured/current selections.
-- Search defaults to all registrations, optionally filters one, preserves reranking opt-out/fallback, and exposes freshness.
+- Search defaults only to the runtime workspace, rejects any other workspace before retrieval/reranking, preserves reranking opt-out/fallback, and exposes no global freshness diagnostics.
 - Read uses current registration/source-revision filters and never global/unregistered history; duplicated session IDs remain workspace-scoped.
 - Read returns saved-branch user/assistant text only, including retained pre-compaction text; no tool/thinking/image/provider payloads leak.
 - Overlapping chunks reconstruct text exactly, including multibyte Unicode, line endings, whitespace, and split code fences.
@@ -371,24 +371,27 @@ Keep additions close to the existing search, workspace, and runtime modules. No 
 - Calls leave Pi source files untouched, create no live runtime, and perform no source-file IO.
 - Source outages and stale cached deletion hits remain acceptable; removed registrations and obsolete revisions are filtered normally.
 - PostgreSQL outages, disabled/initializing service, admission limits, cancellation, deadlines, and shutdown yield safe errors without breaking chat/jobs.
-- Browser controls default off, disclose global history/provider use, lock while live, and show stored/effective/unavailable state.
+- Browser controls default off, disclose own-workspace history/provider use, lock while live, and show stored/effective/unavailable state.
 
 Use temporary SQLite/Pi state, faux providers, fake embeddings, and disposable pgvector PostgreSQL according to the existing search runbook. Synthetic validation does not require paid inference, production history, a live database migration, or a service restart.
 
 ### Acceptance
 
-The feature is complete when a user can enable **Conversation history** in any workspace, ask its ordinary agent about an earlier discussion across registered workspaces, and see the agent search and read paginated cached evidence using the two tools. The same workflow works in an isolated sandbox without giving workspace processes access to host sessions or the search database. Defaults, freshness, failure isolation, output bounds, and live-runtime selection rules match this document.
+The feature is complete when a user can enable **Conversation history** in any workspace, ask its ordinary agent about an earlier discussion in that conversation’s own workspace, and see the agent search and read paginated cached evidence using the two tools. The same workflow works in an isolated sandbox without giving workspace processes access to host sessions or the search database. Defaults, freshness, failure isolation, output bounds, and live-runtime selection rules match this document.
 
 ### Local validation
 
-`npm run test:release-gates` passed, along with the optional-outage history browser
+Historical validation of the original tool capability: `npm run test:release-gates`
+passed, along with the optional-outage history browser
 cases and the full integration suite against disposable PG17/pgvector. Real Bubblewrap
 acceptance covers selected parent search/read calls and exact pagination in isolated
 and managed-egress sessions while protected stores and parent credentials remain
 inaccessible to workspace processes. Source files, credentials, embeddings and model
 responses used by these checks are synthetic; no production history or paid inference
-was used. The separate resource-stress case remains opt-in and was not run. See
-[`checkpoint.md`](../checkpoint.md) for counts and deployment status.
+was used. The separate resource-stress case remains opt-in and was not run. The
+new own-workspace restriction has focused unit, pinned-Pi, browser and real-sandbox
+verification, not a rerun of every release gate. See [`checkpoint.md`](../checkpoint.md)
+for current counts, remaining auth/RBAC work and deployment status.
 
 ## 12. References
 

@@ -133,7 +133,7 @@ describe("conversation header context usage", () => {
       ...props, conversation: { ...conversation(null), effectiveConversationTools: ["conversation_search", "conversation_read"] },
     }));
     expect(selected).toContain("Captured conversation history tools: conversation_search, conversation_read");
-    expect(selected).toContain("all registered workspaces");
+    expect(selected).toContain("only from this conversation’s own workspace");
     expect(selected).toContain("outside workspace sandboxing");
     expect(selected).toContain("model provider");
     const unselected = renderToStaticMarkup(createElement(ConversationHeader, {

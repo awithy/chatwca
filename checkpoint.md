@@ -6,12 +6,13 @@ The user requested: read `./design.md`, start implementation, and work increment
 The complete design has been read. It specifies built-in authentication, workspace
 RBAC, scoped retrieval, persistent message attribution, and browser/deployment changes.
 
-Five increments now implement **part of work packages 1–2: foundations and a standalone
-transport authentication boundary**. Account/session primitives, membership storage,
-authorization helpers, auth-file path protection, and HTTP/WebSocket auth admission
-are verified. The v10 migration, workspace guards, and configured credential-path
-protection are integrated; authentication and RBAC are **not integrated into the
-running application**. Continue incrementally.
+Six increments now implement **part of work packages 1–2 plus workspace-bound agent
+history tools from package 4**. Account/session primitives, membership storage,
+authorization helpers, auth-file path protection, HTTP/WebSocket auth admission,
+and own-workspace agent retrieval are verified. The v10 migration, workspace guards,
+configured credential-path protection, and workspace-bound tools are integrated;
+authentication and RBAC are **not integrated into the running application**.
+Continue incrementally.
 
 ## Critical current security status
 
@@ -21,8 +22,13 @@ running application**. Continue incrementally.
   Neither it nor `CHATWCA_PUBLIC_ORIGIN` requires login or enables RBAC yet.
 - Membership persistence, stored-profile invariants, and an authorization service
   exist, but startup account reconciliation and membership transport commands are
-  not wired. Authorization enforcement at production boundaries, protected auth
-  paths, scoped retrieval, and attribution remain undone.
+  not wired. Authorization enforcement at production request/delivery boundaries,
+  required auth-path configuration, scoped browser retrieval, and attribution remain undone.
+- Agent history tools now use an immutable runtime-workspace adapter: omitted search
+  scope means that workspace, foreign search/read scopes fail before cache IO, and
+  global indexing diagnostics are not exposed to the model. This includes unrestricted
+  and job runtimes. It does not authorize browser search or enforce session/membership
+  revocation at HTTP/WebSocket/delivery boundaries.
 - `AuthTransport` now implements standalone HTTP auth routes and WebSocket session
   binding, tested against real transports, but `index.ts` does not instantiate/mount it.
   Its session checks are not workspace RBAC or audience-aware delivery. Integrate only
@@ -246,11 +252,52 @@ Real-sandbox protected-path attack verification remains an uncompleted release g
   disconnected/not-ready login races, downstream error sanitization and in-flight
   HTTP response suppression.
 
-The production server, protocol, search/tools and browser are unchanged. This module
+In increment 5 the production server, protocol, search/tools and browser were unchanged. This module
 is deliberately not mounted before per-command authorization, role projections and
 outbound enforcement exist. Required account/config loading and startup membership
 reconciliation remain undone. This increment introduces no deployable anonymous-admin
 bypass or partial authenticated-user mode. Real-sandbox release gates remain open.
+
+### Increment 6: workspace-bound agent history (integrated prerequisite)
+
+This increment deliberately completes a bounded package-4 prerequisite rather than
+mounting authentication ahead of command/object/search/delivery enforcement.
+
+- New `src/server/search/workspace-service.ts`: parent-owned
+  `WorkspaceConversationHistory` captures a required exact workspace ID in a private
+  field. Closed request validation, omitted-search default to that workspace,
+  foreign search/read rejection before service IO (including cursor continuations),
+  and final response-identity checks. No account identity, membership list, or global
+  scope can be supplied by a model. It is not browser/session authorization.
+- `src/server/search/tools.ts`: factories now require the bound adapter, not a raw
+  process-global search service. Preserve output budgets, cancellation, cursor
+  semantics, reranking opt-out/fallback, and safe errors. Descriptions/guidelines now
+  promise own-workspace history only.
+- `src/server/pi-runtime.ts`: constructs the adapter from the canonical captured
+  runtime policy for both parent-owned tools, including unrestricted/admin and job
+  runtimes and SDK fork reconstruction. No most-recent-submitter scope or fallback.
+- `src/server/search/service.ts`: workspace freshness exposes lifecycle availability
+  only, without consulting global indexer diagnostics. The adapter also defensively
+  removes aggregate freshness from read results. Per-workspace indexing status is
+  not tracked: `indexing: false`, `lastSucceededAt: null`, `errorCode: null`, and
+  `errorCount: 0` deliberately report no corpus diagnostics, not full-index coverage.
+  Tools never call global counts/status. Browser search/status remain unchanged.
+- Strict sandbox prompts and browser disclosures describe own-workspace history and
+  parent/provider execution. Updated README and history/SDK/sandbox operations docs.
+- **13 additional unit tests**: new `workspace-conversation-history.test.ts` (12)
+  plus scoped lifecycle-freshness coverage in `search-service.test.ts`. Tests cover
+  required/invalid IDs, foreign/missing/injected scope, immutable default capture,
+  valid foreign cursor rejection, response mismatch suppression, redacted metadata,
+  and two disjoint retrieval/reranking scopes with duplicated session IDs.
+- Existing tool/startup/UI fixtures now use explicit workspace adapters. Three new
+  pinned-Pi runtime tests (one per profile) reject forged scopes before parent/worker
+  IO and preserve own scope after fork. Real isolated/managed-egress sandbox cases
+  now also assert foreign tool scopes fail without reaching cache or worker IO.
+
+No startup auth/RBAC, browser search authorization, membership-sensitive search
+receipts/generations, or attribution are added. Global indexing and browser global
+search retain their prior behavior. Real-sandbox auth-file attack gates remain open;
+passing the focused history-tool sandbox tests is not evidence for those gates.
 
 ### Local helper
 
@@ -292,7 +339,30 @@ Login admission tests mock native password work; separate tests exercise the rea
 
 ## Verification completed
 
-Latest checks for increment 5:
+Latest checks for increment 6:
+
+- `npm run test:unit`: **95 files, 1,640 tests passed**.
+- `npm run typecheck` and `npm run build:server`: passed.
+- Additional strict NodeNext typecheck: new adapter tests plus touched tool,
+  search-service and startup unit tests passed, using the strict flags below.
+  The tool schema-validation helper now uses the SDK's `JsonObject` type.
+- Targeted integration: `conversation-runtime`, `workspace-startup`, `server-protocol`,
+  `server-smoke`, `jobs-protocol`, and `search-api`: **6 files, 54 tests passed**.
+- Built network helper and sandbox worker; ran real Bubblewrap history tests with
+  `CHATWCA_SANDBOX_CAPABLE=1`: **1 file, 2 tests passed**, isolated and managed-egress.
+  Cache IO and model responses are synthetic; sandbox, Pi sessions and worker are real.
+- Focused Playwright history tests: optional-outage fixture **2 passed / 2 skipped**;
+  disabled fixture **2 passed / 2 skipped** (complementary cases, all four exercised).
+  Web build passed with the existing >500-KiB chunk-size warning.
+- `git diff --check`: passed.
+
+Not run for increment 6: full integration/browser/SDK/native/sandbox release suites,
+PostgreSQL/pgvector integration, adversarial auth-path sandbox gates, Node 22 baseline
+or arm64. No production service restart/deployment or database/provider access.
+Production authentication/RBAC is still not wired; transport/startup regressions
+only demonstrate unchanged behavior, not authenticated application enforcement.
+
+Historical checks for increment 5:
 
 - `npm run test:unit`: **94 files, 1,627 tests passed**.
 - `npm run typecheck`: passed.
@@ -410,11 +480,23 @@ call its recheck helpers at command execution and final delivery in addition to 
 workspace authorization.
 Membership revocation and asynchronous delivery checks are essential, not UI-only work.
 
-Subsequent packages remain as specified in `design.md`: scoped browser search and
-workspace-bound agent history tools, pinned-SDK attribution adapter with exact message
-correlation/fork tests, browser integration, and deployment/release gates.
+Subsequent packages remain as specified in `design.md`: scoped browser search with
+trusted membership/session scopes, pre-rerank/final-delivery generation checks and
+scoped status/counts; pinned-SDK attribution adapter with exact message correlation/
+fork tests; browser integration; and deployment/release gates. Own-workspace agent
+tools are now integrated; do not regress them to principal-based/global scope.
 
 ## Working-tree notes
+
+Increment 6 began with a clean working tree containing prior increments. No commits
+were made. New files: `src/server/search/workspace-service.ts` and
+`tests/unit/workspace-conversation-history.test.ts`. Targeted changes affect tool/runtime/
+scoped-freshness wiring, sandbox prompt and browser disclosure, their unit/integration/
+browser tests, README, history/SDK/sandbox operations docs, authentication progress docs,
+and this checkpoint. `design.md`, dependencies and deployment config are unchanged.
+`.env` was neither read nor changed. No service was restarted or deployed.
+
+Historical working-tree notes:
 
 Increment 5 began with a clean working tree containing the prior increments. No
 commits were made. It adds `src/server/auth/transport.ts`, `src/shared/auth.ts`, and

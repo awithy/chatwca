@@ -29,7 +29,8 @@ export interface SearchServiceStatus extends SearchStatus {
 export interface SearchServicePort {
   start(): void;
   capability(): PublicSearchConfig;
-  freshness(): SearchFreshness;
+  /** Workspace callers receive lifecycle availability only, never global corpus diagnostics. */
+  freshness(workspaceId?: string): SearchFreshness;
   status(options?: SearchRepositoryOptions): Promise<SearchServiceStatus>;
   search(request: SearchQueryRequest, options?: SearchRepositoryOptions): Promise<SearchQueryResponse>;
   read(request: ConversationReadRequest, options?: ConversationReadOptions): Promise<ConversationReadResponse>;
@@ -116,7 +117,10 @@ export class SearchService implements SearchServicePort {
     return { mode: this.options.config.mode, available: this.freshness().state === "ready", state: this.freshness().state,
       rerankAvailable: this.initialized && this.state !== "closed" && (this.reranker?.available() ?? false) };
   }
-  freshness(): SearchFreshness {
+  freshness(workspaceId?: string): SearchFreshness {
+    if (workspaceId !== undefined) {
+      return { state: this.state, indexing: false, lastSucceededAt: null, errorCode: null, errorCount: 0 };
+    }
     const status = this.resources?.indexer.status();
     const workerUnavailable = this.initialized && status?.state === "unavailable";
     return { state: this.state === "ready" && (workerUnavailable || this.errorCode === "search_database_unavailable") ? "unavailable" : this.state,

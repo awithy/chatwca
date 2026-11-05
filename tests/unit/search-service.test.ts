@@ -158,6 +158,18 @@ describe("optional search lifecycle and failure isolation", () => {
     expect(f.resources.readCounts).toHaveBeenCalledWith([{ workspaceId: "one", sourceRevision: workspaceSourceRevision(registration, "/synthetic/agent") }], expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(JSON.stringify(status)).not.toMatch(/private-credential|sourceRevision|sourcePath|synthetic\/sessions/u);
   });
+  it("scoped freshness reports only lifecycle availability without consulting global indexer diagnostics", async () => {
+    const f = fixture(); await ready(f);
+    f.indexer.status.mockReturnValue({ ...initialStatus, state: "unavailable", lastSucceededAt: 123, errorCount: 7,
+      errors: [{ workspaceId: "another-workspace", code: "search_scope_unavailable" }] });
+    expect(f.service.freshness()).toMatchObject({ state: "unavailable", lastSucceededAt: 123, errorCount: 7 });
+    f.indexer.status.mockClear();
+    expect(f.service.freshness("one")).toEqual({ state: "ready", indexing: false, lastSucceededAt: null, errorCode: null, errorCount: 0 });
+    expect(f.indexer.status).not.toHaveBeenCalled();
+    await f.service.close();
+    expect(f.service.freshness("one")).toMatchObject({ state: "closed", errorCount: 0, lastSucceededAt: null });
+  });
+
   it("isolates count/database outage and allows a subsequent cached query to recover", async () => {
     const f = fixture(); await ready(f);
     vi.mocked(f.resources.readCounts).mockRejectedValue(new Error("private count failure"));

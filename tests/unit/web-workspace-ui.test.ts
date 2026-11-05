@@ -414,7 +414,7 @@ describe("workspace form", () => {
   it("defaults history off and discloses global cached dialogue, parent execution and provider use", () => {
     const html = renderForm(optionalConfig);
     expect(html).toMatch(/type="checkbox" aria-label="Enable conversation history"\s*\/>/);
-    expect(html).toContain("cached user/assistant dialogue from all registered workspaces");
+    expect(html).toContain("cached user/assistant dialogue only from this conversation’s own workspace");
     expect(html).toContain("outside workspace sandboxing");
     expect(html).toContain("model provider; search may also use optional provider reranking");
     expect(html).toContain("conversation_search");

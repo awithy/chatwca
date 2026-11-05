@@ -39,7 +39,7 @@ for (const profile of ["unrestricted", "workspace-sandboxed"] as const) {
     const selection = form.getByRole("checkbox", { name: "Enable conversation history", exact: true });
     await expect(selection).not.toBeChecked();
     await expect(selection).toBeEnabled();
-    await expect(form).toContainText("cached user/assistant dialogue from all registered workspaces");
+    await expect(form).toContainText("cached user/assistant dialogue only from this conversation’s own workspace");
     await expect(form).toContainText("outside workspace sandboxing");
     await expect(form).toContainText("model provider; search may also use optional provider reranking");
     await expect(form).toContainText("selected tools remain granted but calls may fail");
@@ -73,7 +73,7 @@ for (const profile of ["unrestricted", "workspace-sandboxed"] as const) {
     await page.getByRole("button", { name: "Open conversation actions" }).click();
     const mobile = page.getByRole("region", { name: "Conversation actions" });
     await expect(mobile).toContainText("Conversation history toolsconversation_search, conversation_read");
-    await expect(mobile).toContainText("all registered workspaces");
+    await expect(mobile).toContainText("only from this conversation’s own workspace");
     await expect(mobile).toContainText("optional provider reranking");
     await expect(mobile.locator(".mobile-conversation-history-fact dd")).toHaveCSS("white-space", "normal");
     await page.keyboard.press("Escape");

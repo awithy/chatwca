@@ -8,6 +8,7 @@ import type { SearchIndexerRegistrations } from "./indexer.js";
 import { MAX_SEARCH_CONCURRENT_QUERIES, validateSearchQuery, type SearchCandidate, type SearchRetrievedCandidates, type SearchRetrievalRepository, type SearchQueryVector } from "./retrieval.js";
 import { workspaceSourceRevision } from "./session-source.js";
 import type { SearchEmbeddingSpace } from "./signatures.js";
+import { captureSearchScope, type ScopedSearchOptions } from "./access-scope.js";
 
 export const SEARCH_RRF_K = 60;
 export const MAX_SEARCH_TIMEOUT_MS = 35_000;
@@ -17,7 +18,7 @@ export interface SearchQueryEmbeddings {
   embedSearchQuery(query: string, options?: SearchEmbeddingOptions): Promise<{ space: SearchEmbeddingSpace; embedding: readonly number[] }>;
 }
 export interface SearchQueryReranker {
-  rerank(query: string, candidates: readonly SearchCandidate[], options?: { readonly signal?: AbortSignal }): Promise<SearchRerankResult<SearchCandidate>>;
+  rerank(query: string, candidates: readonly SearchCandidate[], options?: { readonly signal?: AbortSignal; readonly recheck?: () => void }): Promise<SearchRerankResult<SearchCandidate>>;
 }
 export interface SearchQueryRequest { readonly query: string; readonly workspaceId?: string | null; readonly limit?: number; readonly rerank?: boolean }
 export interface SearchQueryResponse {
@@ -110,21 +111,25 @@ export class SearchQueryService {
   }
   close(): void { this.closed = true; for (const controller of this.active) controller.abort(new SearchQueryError("search_cancelled")); }
 
-  async search(input: SearchQueryRequest, options: SearchEmbeddingOptions = {}): Promise<SearchQueryResponse> {
+  async search(input: SearchQueryRequest, options: ScopedSearchOptions = {}): Promise<SearchQueryResponse> {
     if (this.closed || options.signal?.aborted) throw new SearchQueryError("search_cancelled");
     const request = validateSearchQueryRequest(input);
     const { query, limit, workspaceId } = request;
-    if (this.active.size >= MAX_SEARCH_CONCURRENT_QUERIES) throw new SearchQueryError("search_busy");
+    const scope = captureSearchScope(options.scope);
+    const allowedIds = scope && new Set(scope.workspaceIds);
+    if (workspaceId !== null && allowedIds && !allowedIds.has(workspaceId)) throw new SearchQueryError("search_scope_unavailable");
     let scopes;
     try {
       const registrations = this.options.registrations.list();
       if (workspaceId !== null && !registrations.some((workspace) => workspace.id === workspaceId)) throw new Error("unknown scope");
-      scopes = registrations.filter((workspace) => workspaceId === null || workspace.id === workspaceId)
+      scopes = registrations.filter((workspace) => (!allowedIds || allowedIds.has(workspace.id)) && (workspaceId === null || workspace.id === workspaceId))
         .map((workspace) => ({ workspaceId: workspace.id, sourceRevision: workspaceSourceRevision(workspace, this.options.piAgentDirectory) }));
     } catch { throw new SearchQueryError("search_scope_unavailable"); }
     const requested = request.rerank !== false;
     let rerank: SearchResponse["rerank"] = { requested, applied: false, reason: requested ? "too_few_candidates" : "not_requested" };
+    scope?.recheck();
     if (!scopes.length) return { cached: true, mode: "lexical", warnings: [], results: [], rerank };
+    if (this.active.size >= MAX_SEARCH_CONCURRENT_QUERIES) throw new SearchQueryError("search_busy");
     const controller = new AbortController(); this.active.add(controller);
     const timeout = this.options.timeoutMs ?? MAX_SEARCH_TIMEOUT_MS; const expiresAt = performance.now() + timeout;
     const timer = setTimeout(() => controller.abort(new SearchQueryError("search_timeout")), timeout); timer.unref();
@@ -134,6 +139,7 @@ export class SearchQueryService {
     const check = (): void => {
       if (performance.now() >= expiresAt && !controller.signal.aborted) controller.abort(new SearchQueryError("search_timeout"));
       if (controller.signal.aborted) throw controller.signal.reason;
+      scope?.recheck();
     };
     const call = async <T>(task: () => Promise<T>): Promise<T> => {
       check(); let cancel: (() => void) | undefined;
@@ -160,17 +166,28 @@ export class SearchQueryService {
       }
       const channels = await call(() => this.options.repository.retrieve({ query, scopes, candidateLimit: Math.min(100, Math.max(30, limit * 5)),
         ...(vector ? { vector } : {}) }, { signal: controller.signal }));
+      // Repository decoding already enforces exact revisions. Defend the provider
+      // boundary as well, including injected repositories: no foreign excerpt may
+      // reach fusion, reranking or response serialization.
+      if (scope && [...channels.lexical, ...channels.vector].some((candidate) =>
+        !scopes.some((item) => item.workspaceId === candidate.workspaceId && item.sourceRevision === candidate.sourceRevision))) {
+        throw new SearchQueryError("search_scope_unavailable");
+      }
       let candidates = fuseSearchCandidates(channels).map(({ candidate }) => candidate);
       if (requested && candidates.length >= 2) {
         rerank = { requested, applied: false, reason: "unavailable" };
         if (this.options.reranker) {
           try {
-            const ranked = await call(() => this.options.reranker!.rerank(query, candidates, { signal: controller.signal }));
+            const ranked = await call(() => this.options.reranker!.rerank(query, candidates, { signal: controller.signal, ...(scope ? { recheck: scope.recheck } : {}) }));
+            // A reranker may reorder the supplied objects, not introduce content.
+            if (scope && ranked.candidates.some((candidate) => !candidates.includes(candidate))) {
+              throw new SearchQueryError("search_scope_unavailable");
+            }
             candidates = [...ranked.candidates];
             rerank = { requested, applied: ranked.applied, reason: ranked.reason };
           } catch (error) {
             check();
-            if (error instanceof SearchQueryError && ["search_cancelled", "search_timeout"].includes(error.code)) throw error;
+            if (error instanceof SearchQueryError && ["search_cancelled", "search_timeout", "search_scope_unavailable"].includes(error.code)) throw error;
             // Optional ordering failures must not turn a usable local query into a database outage.
           }
         }

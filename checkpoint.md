@@ -6,8 +6,9 @@ The user requested: read `./design.md`, start implementation, and work increment
 The complete design has been read. It specifies built-in authentication, workspace
 RBAC, scoped retrieval, persistent message attribution, and browser/deployment changes.
 
-Seven increments now implement **part of work packages 1–2 plus workspace-bound agent
-history tools from package 4 and local real-sandbox credential-path verification**. Account/session primitives, membership storage,
+Eight increments now implement **part of work packages 1–2 plus workspace-bound agent
+history tools and an unmounted authorized browser retrieval adapter from package 4,
+and local real-sandbox credential-path verification**. Account/session primitives, membership storage,
 authorization helpers, auth-file path protection, HTTP/WebSocket auth admission,
 and own-workspace agent retrieval are verified. The v10 migration, workspace guards,
 configured credential-path protection, and workspace-bound tools are integrated;
@@ -37,6 +38,11 @@ Continue incrementally.
   workers, including relocated/global mounts and initial/replacement admission races.
   This is not ordinary-user/authenticated transport verification; repeat after auth
   integration and on deployment targets.
+- `BrowserConversationHistory` now provides standalone authenticated-scope search,
+  cache read and status with generation checks before retrieval/reranking/completion.
+  It is **not mounted** by existing HTTP routes. Its results include server-only
+  final-delivery `recheck()` callbacks that future callers must invoke immediately
+  before sending. Existing browser search/status remain global and unchanged.
 - Do not expose this intermediate state as an authenticated multi-user application.
 - Do not introduce an absent-auth-service anonymous-admin fallback during integration.
 
@@ -334,6 +340,51 @@ New tests pass a separate strict NodeNext typecheck (normal test tsconfig exclud
 integration/unit files). Updated auth progress and Bubblewrap operations/acceptance
 mapping; no dependency changes beyond adding the test to a package script.
 
+### Increment 8: authorized browser retrieval prerequisite (not production-mounted)
+
+- `src/server/auth/authorization.ts`: new immutable workspace-list receipts backed
+  by a private WeakMap, capturing current authorized IDs only. Empty sets and
+  multi-workspace results now have session/membership-generation and complete
+  visible-workspace fingerprint rechecks. Users require membership, usable effective
+  sandbox policy and actual readiness; admins retain global workspace access.
+- New `src/server/search/access-scope.ts`: parent-only workspace IDs/recheck option,
+  separate from closed browser/model JSON. Snapshots/freeze arrays and callbacks,
+  rejects invalid/duplicate IDs, and redacts policy failures. The existing raw
+  parent service API is trusted internal access, not an absent-auth admin fallback.
+- New `src/server/search/browser-service.ts`: required authorization dependency and
+  active session digest handle on every search/read/status. Foreign explicit scopes
+  fail before cache/provider IO. Omitted search scope means the captured authorized
+  set; no grants yields empty results/counts and no embedding/cache/provider IO.
+  Cached read identities and cursors reauthorize each request; cached ownership is
+  not authority to open a live runtime or filesystem history. Returns `{ response,
+  recheck }`: future transport callers must recheck immediately before final send.
+- `src/server/search/query.ts`: scopes intersect registrations before lexical/vector
+  retrieval. Stage checks before downstream IO/after awaits prevent revoked excerpts
+  from reaching rerankers. Rejects foreign workspace/revision candidates before
+  fusion/reranking and unsubmitted reranker objects before serialization.
+- `src/server/search/rerank.ts`: passes the scope recheck through actual pinned-Pi
+  deferred provider dispatch, closing the microtask gap after query admission.
+  Rechecks on completion/failure; revocation cannot become optional local fallback.
+- `src/server/search/service.ts`: propagates scopes, defends read/result identities,
+  scopes status counts by current revisions, skips empty count IO, redacts global
+  diagnostics for scoped status/read. Admin browser status keeps global diagnostics
+  with session/set rechecks. Lifecycle-only freshness remains explicitly undisclosed
+  corpus coverage. Browser response budgets include added freshness metadata.
+- **42 new tests**: `browser-conversation-history.test.ts` (23),
+  `search-access-scope.test.ts` (11), plus six authorization collection tests and two
+  real Pi-reranker dispatch tests. Real SQLite memberships/workspaces and sessions;
+  synthetic cache/embedding/reranking IO. Covers disjoint scopes with duplicate
+  session IDs, no grants, spoofed scope/session, valid cursor denial after revocation,
+  scoped counts, failure redaction, foreign/stale candidates, pre-provider microtask
+  races, and revoke/regrant at embedding/retrieval/rerank/read/count waits. Logout,
+  expiry, sandbox outage/policy changes invalidate completion and final delivery.
+
+No startup/auth mounting, protocol/RBAC/delivery integration, browser UI or attribution
+is added. Existing HTTP search/status routes still use their original trust model;
+this adapter must replace their raw service access during coherent auth integration.
+It does not implement HTTP command RBAC, live conversation ownership or image access.
+Already-admitted/dispatched model work is not cancelled by these authorization checks.
+
 ### Local helper
 
 - `scripts/hash-password.mjs`
@@ -374,7 +425,25 @@ Login admission tests mock native password work; separate tests exercise the rea
 
 ## Verification completed
 
-Latest checks for increment 7:
+Latest checks for increment 8:
+
+- `npm run test:unit`: **97 files, 1,682 tests passed**.
+- `npm run typecheck` and `npm run build:server`: passed.
+- Additional strict NodeNext typecheck: both new test files and touched authorization,
+  query, service and reranker tests passed using the flags documented below.
+- Targeted integration: conversation-runtime, workspace-startup, server-protocol,
+  server-smoke, jobs-protocol and search-api: **6 files, 54 tests passed**.
+- `npm run test:sandbox-real`: **7 files, 37 passed / 1 skipped** (opt-in stress),
+  including all 16 credential-path cases and own-workspace history tools.
+- `git diff --check`: passed.
+
+Not run: full integration/browser/SDK/native/PostgreSQL suites, opt-in resource stress,
+Node 22 or arm64. Native helper/worker rebuilt by the sandbox script. No `.env` reads
+or changes, production account/database/provider access, restart or deployment.
+Production authentication/RBAC remains unwired; these are prerequisite and regression
+checks, not evidence of authenticated ordinary-user HTTP/WebSocket isolation.
+
+Historical checks for increment 7:
 
 - `npm run test:sandbox-real`: **7 files, 37 tests passed / 1 skipped**. This includes
   all **16 new credential-path cases**; the skipped test is the opt-in resource stress
@@ -528,19 +597,34 @@ Begin required startup plus transport authentication, continuing incrementally:
 
 Then integrate required startup and the standalone HTTP/WebSocket auth boundary with
 explicit production test accounts/principals, per-command RBAC, role-safe projections,
-trusted object access, scoped retrieval and audience-aware final delivery. The new
+trusted object access, the new `BrowserConversationHistory` adapter and audience-aware
+final delivery. The adapter requires an AuthTransport-derived session handle on each
+call; its `{ response, recheck }` envelope must be checked immediately before sending.
+Existing refresh/rebuild routes must become admin-only. Do not pass client-owned
+scope options to the raw search service. The new
 boundary already implements cookie/origin/CSRF admission and session socket teardown;
 call its recheck helpers at command execution and final delivery in addition to current
 workspace authorization.
 Membership revocation and asynchronous delivery checks are essential, not UI-only work.
 
-Subsequent packages remain as specified in `design.md`: scoped browser search with
-trusted membership/session scopes, pre-rerank/final-delivery generation checks and
-scoped status/counts; pinned-SDK attribution adapter with exact message correlation/
+Subsequent packages remain as specified in `design.md`: mount and verify authorized
+browser search (the standalone scoped/generation-aware service is now available),
+including real HTTP/PostgreSQL and final-delivery races; pinned-SDK attribution adapter with exact message correlation/
 fork tests; browser integration; and deployment/release gates. Own-workspace agent
 tools are now integrated; do not regress them to principal-based/global scope.
 
 ## Working-tree notes
+
+Increment 8 began with a clean working tree containing prior increments. No commits
+were made. New files: `src/server/search/access-scope.ts`,
+`src/server/search/browser-service.ts`, `tests/unit/search-access-scope.test.ts`,
+`tests/unit/browser-conversation-history.test.ts`. Targeted changes: authorization,
+query/service/reranker source, authorization/reranker tests,
+`docs/auth-implementation.md`, and this checkpoint. No dependencies, `design.md`,
+deployment config or browser code changed. `.env` was neither read nor changed;
+no service restart/deployment or production data/provider access.
+
+Historical working-tree notes:
 
 Increment 7 began with a clean working tree containing prior increments. No commits
 were made. New file: `tests/integration/sandbox-auth-paths.test.ts`. Targeted changes:

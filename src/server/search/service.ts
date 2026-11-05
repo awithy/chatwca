@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import type { PublicSearchConfig, SearchAvailability, SearchCounts, SearchFreshness, SearchStatus } from "../../shared/search.js";
 import type { SearchConfig } from "./config.js";
+import { captureSearchScope, type ScopedSearchOptions } from "./access-scope.js";
 import type { SearchRepositoryOptions } from "./database.js";
 import { OllamaSearchEmbeddings } from "./embeddings.js";
 import { ConversationReadError, SearchQueryError, SearchRepositoryError, type SearchQueryErrorCode } from "./errors.js";
@@ -16,6 +17,7 @@ import { validateConversationReadRequest, type ConversationReadPage, type Conver
 import { conversationReadPageBudget, MAX_CONVERSATION_CONCURRENT_READS, PostgresConversationReader, type ConversationReadOptions, type ConversationReadRepository } from "./read-repository.js";
 
 export const MAX_CONVERSATION_READ_TIMEOUT_MS = 10_000;
+export interface ScopedConversationReadOptions extends ConversationReadOptions, ScopedSearchOptions {}
 export interface ConversationReadResponse extends ConversationReadPage {
   readonly freshness: SearchFreshness;
 }
@@ -31,9 +33,9 @@ export interface SearchServicePort {
   capability(): PublicSearchConfig;
   /** Workspace callers receive lifecycle availability only, never global corpus diagnostics. */
   freshness(workspaceId?: string): SearchFreshness;
-  status(options?: SearchRepositoryOptions): Promise<SearchServiceStatus>;
-  search(request: SearchQueryRequest, options?: SearchRepositoryOptions): Promise<SearchQueryResponse>;
-  read(request: ConversationReadRequest, options?: ConversationReadOptions): Promise<ConversationReadResponse>;
+  status(options?: ScopedSearchOptions): Promise<SearchServiceStatus>;
+  search(request: SearchQueryRequest, options?: ScopedSearchOptions): Promise<SearchQueryResponse>;
+  read(request: ConversationReadRequest, options?: ScopedConversationReadOptions): Promise<ConversationReadResponse>;
   requestRefresh(request?: SearchRefreshRequest): void;
   /** Synchronous admission/cancellation boundary; returned promise includes pool closure. */
   close(): Promise<void>;
@@ -128,36 +130,52 @@ export class SearchService implements SearchServicePort {
       errorCode: this.errorCode ?? status?.errors[0]?.code ?? (workerUnavailable ? "search_database_unavailable" : null),
       errorCount: (status?.errorCount ?? 0) + (this.errorCode ? 1 : 0) };
   }
-  async status(options: SearchRepositoryOptions = {}): Promise<SearchServiceStatus> {
+  async status(options: ScopedSearchOptions = {}): Promise<SearchServiceStatus> {
+    const scope = captureSearchScope(options.scope);
     let counts: SearchCounts | null = null; let errorCode: string | null = null;
     if (this.initialized && this.state !== "closed") {
       try {
-        const scopes = this.options.registrations.list().map((workspace) => ({ workspaceId: workspace.id, sourceRevision: workspaceSourceRevision(workspace, this.options.piAgentDirectory) }));
-        counts = await this.resources!.readCounts(scopes, { ...options, signal: options.signal ? AbortSignal.any([options.signal, this.controller.signal]) : this.controller.signal });
+        const scopes = this.options.registrations.list().filter((workspace) => !scope || scope.workspaceIds.includes(workspace.id))
+          .map((workspace) => ({ workspaceId: workspace.id, sourceRevision: workspaceSourceRevision(workspace, this.options.piAgentDirectory) }));
+        scope?.recheck();
+        counts = scopes.length ? await this.resources!.readCounts(scopes, { signal: options.signal ? AbortSignal.any([options.signal, this.controller.signal]) : this.controller.signal }) : { documents: 0, chunks: 0 };
+        scope?.recheck();
         if (this.errorCode === "search_database_unavailable") this.errorCode = null;
-      } catch (error) { errorCode = safeFailure(error); }
+      } catch (error) {
+        scope?.recheck();
+        errorCode = safeFailure(error);
+      }
     }
-    const freshness = this.freshness();
+    scope?.recheck();
+    const freshness = scope ? this.freshness("") : this.freshness();
     return { ...freshness, state: errorCode === "search_database_unavailable" ? "unavailable" : freshness.state, errorCode: errorCode ?? freshness.errorCode,
-      mode: this.options.config.mode, available: errorCode === "search_database_unavailable" ? false : this.capability().available, counts, indexer: this.resources?.indexer.status() ?? null };
+      mode: this.options.config.mode, available: errorCode === "search_database_unavailable" ? false : freshness.state === "ready", counts, indexer: scope ? null : this.resources?.indexer.status() ?? null };
   }
-  async search(request: SearchQueryRequest, options: SearchRepositoryOptions = {}): Promise<SearchQueryResponse> {
+  async search(input: SearchQueryRequest, options: ScopedSearchOptions = {}): Promise<SearchQueryResponse> {
+    const scope = captureSearchScope(options.scope);
     this.requireReady();
-    request = validateSearchQueryRequest(request);
+    const request = validateSearchQueryRequest(input);
+    if (scope && request.workspaceId !== null && !scope.workspaceIds.includes(request.workspaceId)) throw new SearchQueryError("search_scope_unavailable");
     try {
-      const result = await this.resources!.queries.search(request, { signal: options.signal ? AbortSignal.any([options.signal, this.controller.signal]) : this.controller.signal });
+      const result = await this.resources!.queries.search(request, { ...(scope ? { scope } : {}), signal: options.signal ? AbortSignal.any([options.signal, this.controller.signal]) : this.controller.signal });
+      scope?.recheck();
+      if (scope && result.results.some((group) => !scope.workspaceIds.includes(group.workspaceId) ||
+        (request.workspaceId !== null && group.workspaceId !== request.workspaceId))) throw new SearchQueryError("search_scope_unavailable");
       this.errorCode = null;
       return result;
     } catch (error) {
+      scope?.recheck();
       const code = safeFailure(error);
       if (code === "search_database_unavailable") this.errorCode = code;
       throw new SearchQueryError(code);
     }
   }
-  async read(input: ConversationReadRequest, options: ConversationReadOptions = {}): Promise<ConversationReadResponse> {
+  async read(input: ConversationReadRequest, options: ScopedConversationReadOptions = {}): Promise<ConversationReadResponse> {
+    const accessScope = captureSearchScope(options.scope);
     this.requireReady();
     if (options.signal?.aborted) throw new SearchQueryError("search_cancelled");
     const request = validateConversationReadRequest(input);
+    if (accessScope && !accessScope.workspaceIds.includes(request.workspaceId)) throw new SearchQueryError("search_scope_unavailable");
     const maximumPageBytes = conversationReadPageBudget(options);
     if (this.activeReads.size >= MAX_CONVERSATION_CONCURRENT_READS) throw new SearchQueryError("search_busy");
     const controller = new AbortController(); this.activeReads.add(controller);
@@ -171,6 +189,7 @@ export class SearchService implements SearchServicePort {
     const check = (): void => {
       if (performance.now() >= expiresAt && !controller.signal.aborted) controller.abort(new SearchQueryError("search_timeout"));
       if (controller.signal.aborted) throw controller.signal.reason;
+      accessScope?.recheck();
     };
     let cancel: (() => void) | undefined;
     try {
@@ -191,8 +210,11 @@ export class SearchService implements SearchServicePort {
         if (controller.signal.aborted) cancel();
       });
       check();
+      if (accessScope && (result.workspaceId !== request.workspaceId || result.sessionId !== request.sessionId)) {
+        throw new SearchQueryError("search_scope_unavailable");
+      }
       this.errorCode = null;
-      return { ...result, freshness: this.freshness() };
+      return { ...result, freshness: accessScope ? this.freshness(request.workspaceId) : this.freshness() };
     } catch (error) {
       check();
       if (error instanceof ConversationReadError) throw error;

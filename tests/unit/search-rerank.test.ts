@@ -20,6 +20,29 @@ function fixture(overrides: Partial<SearchRerankerOptions> = {}) {
 }
 afterEach(() => vi.useRealTimers());
 
+describe("Pi reranker authorization dispatch boundary", () => {
+  it("rechecks immediately before the deferred provider dispatch", async () => {
+    const f = fixture(); let allowed = true;
+    const recheck = vi.fn(() => { if (!allowed) throw new SearchQueryError("search_scope_unavailable"); });
+    const pending = f.reranker.rerank("query", candidates, { recheck });
+    // rerank's initial admission and serialization have completed, but its
+    // provider dispatch is deliberately in a separate microtask.
+    allowed = false;
+    await expect(pending).rejects.toThrow("search_scope_unavailable");
+    expect(recheck.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(f.runtime.completeSimple).not.toHaveBeenCalled();
+  });
+
+  it("does not turn post-provider revocation into optional local fallback", async () => {
+    const f = fixture(); let allowed = true;
+    f.runtime.completeSimple.mockImplementation(async () => { allowed = false; return fauxAssistantMessage('["c1","c0"]'); });
+    await expect(f.reranker.rerank("query", candidates, {
+      recheck: () => { if (!allowed) throw new SearchQueryError("search_scope_unavailable"); },
+    })).rejects.toThrow("search_scope_unavailable");
+    expect(f.runtime.completeSimple).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("Pi reranker model selection and safe projection", () => {
   it.each(["openai-responses", "openai-completions", "openai-codex-responses"])("accepts native %s with Pi-owned configured auth", async (api) => {
     const f = fixture();

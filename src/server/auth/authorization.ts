@@ -15,7 +15,7 @@ export interface AuthorizationOptions {
   readonly accounts: AccountDirectory;
   readonly sessions: Pick<SessionService, "active">;
   readonly memberships: Pick<MembershipRepository, "has" | "replace" | "subscribe">;
-  readonly workspaces: Pick<WorkspaceRepository, "get" | "requireAvailable" | "requireUsable">;
+  readonly workspaces: Pick<WorkspaceRepository, "list" | "get" | "requireAvailable" | "requireUsable">;
   readonly registry: { get(conversationId: string): LiveConversation | undefined };
   readonly history: Pick<SessionHistory, "resolve">;
   /** Mandatory server-owned readiness source; never infer readiness from membership. */
@@ -32,6 +32,18 @@ export interface ConversationAccess extends WorkspaceAccess {
   readonly conversationId: string;
   /** Only persisted resolution returns a freshly admitted canonical file. */
   readonly sessionFile?: string;
+}
+
+/** A server-owned collection snapshot, including the empty set; never client scope. */
+export interface WorkspaceListAccess {
+  readonly principal: Principal;
+  readonly workspaceIds: readonly string[];
+}
+
+interface ListAccessRecord {
+  readonly sessionId: string;
+  readonly generation: bigint;
+  readonly fingerprint: string;
 }
 
 interface AccessRecord {
@@ -56,6 +68,7 @@ interface AccessRecord {
 export class AuthorizationService {
   readonly #options: AuthorizationOptions;
   readonly #receipts = new WeakMap<WorkspaceAccess, AccessRecord>();
+  readonly #listReceipts = new WeakMap<WorkspaceListAccess, ListAccessRecord>();
   readonly #unsubscribe: () => void;
   // A single conservative generation is bounded and detects revoke/regrant races.
   // Unrelated membership changes may require an ordinary user's request to retry.
@@ -107,6 +120,26 @@ export class AuthorizationService {
       // A close/open/replacement of the registry identity requires new admission.
       if (current !== record.conversation.live) throw new AppError(ERROR_CODES.ACCESS_CHANGED);
       if (current) this.#requireLivePolicy(principal, access.workspaceId, current);
+    }
+  }
+
+  /** Capture the whole current authorized set, not a client-selected list or cached grants. */
+  requireWorkspaceListAccess(sessionId: string): WorkspaceListAccess {
+    const principal = this.requirePrincipal(sessionId);
+    const summaries = this.#visibleWorkspaces(principal);
+    const access = Object.freeze({ principal, workspaceIds: Object.freeze(summaries.map((summary) => summary.id)) });
+    this.#listReceipts.set(access, { sessionId, generation: this.#generation, fingerprint: JSON.stringify(summaries) });
+    return access;
+  }
+
+  /** Empty and multi-workspace responses need generation checks too. */
+  recheckWorkspaceList(access: WorkspaceListAccess): void {
+    const record = this.#listReceipts.get(access);
+    if (!record) throw new AppError(ERROR_CODES.FORBIDDEN);
+    const principal = this.requirePrincipal(record.sessionId);
+    if ((principal.role !== "admin" && record.generation !== this.#generation) ||
+      JSON.stringify(this.#visibleWorkspaces(principal)) !== record.fingerprint) {
+      throw new AppError(ERROR_CODES.ACCESS_CHANGED);
     }
   }
 
@@ -221,6 +254,13 @@ export class AuthorizationService {
       throw new AppError(ERROR_CODES.WORKSPACE_NOT_FOUND);
     }
     return summary;
+  }
+
+  #visibleWorkspaces(principal: Principal): WorkspaceSummary[] {
+    return this.#options.workspaces.list().filter((summary) => principal.role === "admin" ||
+      (this.#options.memberships.has(summary.id, principal.id) &&
+        summary.effectiveSecurityProfile === "workspace-sandboxed" && summary.usable && this.#options.sandboxReady()))
+      .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   }
 
   #requireAssignable(summary: WorkspaceSummary): void {

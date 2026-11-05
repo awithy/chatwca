@@ -67,9 +67,10 @@ export class PiSearchReranker {
     for (const controller of this.active) controller.abort(new SearchQueryError("search_cancelled"));
   }
 
-  async rerank<T extends SearchRerankCandidate>(query: string, candidates: readonly T[], options: { readonly signal?: AbortSignal } = {}): Promise<SearchRerankResult<T>> {
+  async rerank<T extends SearchRerankCandidate>(query: string, candidates: readonly T[], options: { readonly signal?: AbortSignal; readonly recheck?: () => void } = {}): Promise<SearchRerankResult<T>> {
     const fallback = (reason: SearchRerankReason): SearchRerankResult<T> => ({ candidates, applied: false, reason });
     const callerCheck = (): void => {
+      options.recheck?.();
       if (this.closed || options.signal?.aborted) {
         throw options.signal?.reason instanceof SearchQueryError ? options.signal.reason : new SearchQueryError("search_cancelled");
       }
@@ -80,6 +81,7 @@ export class PiSearchReranker {
     const resolved = this.resolveModel();
     if (!resolved.model) return fallback(resolved.reason);
 
+    callerCheck();
     // Uniform allocation keeps every submitted candidate represented in the permutation.
     // Opaque request-local IDs cannot expose chunk/session/workspace identities or paths.
     const perCandidate = Math.min(MAX_RERANK_CANDIDATE_CHARACTERS, Math.floor(MAX_RERANK_TOTAL_CHARACTERS / candidates.length));

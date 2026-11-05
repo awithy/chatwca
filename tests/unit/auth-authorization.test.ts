@@ -85,6 +85,61 @@ function addHistory(s: ReturnType<typeof setup>) {
   return file;
 }
 
+describe("AuthorizationService workspace collections", () => {
+  it("captures sorted immutable server-owned sets for disjoint users and admins", () => {
+    const s = setup();
+    const alice = s.authorization.requireWorkspaceListAccess(s.alice.session.id);
+    const bob = s.authorization.requireWorkspaceListAccess(s.bob.session.id);
+    const admin = s.authorization.requireWorkspaceListAccess(s.admin.session.id);
+    expect(alice.workspaceIds).toEqual([s.one.id]);
+    expect(bob.workspaceIds).toEqual([s.two.id]);
+    expect(admin.workspaceIds).toEqual([s.one.id, s.two.id, s.open.id]);
+    expect(Object.isFrozen(alice)).toBe(true);
+    expect(Object.isFrozen(alice.workspaceIds)).toBe(true);
+    expect(JSON.stringify(alice)).not.toMatch(/path|mounts|password|sessionId/u);
+    s.authorization.recheckWorkspaceList(alice);
+    expect(() => s.authorization.recheckWorkspaceList({ ...alice })).toThrow(error(ERROR_CODES.FORBIDDEN));
+  });
+
+  it("generation-checks empty sets and revoke/regrant without retaining stale grants", () => {
+    const s = setup();
+    s.memberships.replace(s.one.id, []);
+    const empty = s.authorization.requireWorkspaceListAccess(s.alice.session.id);
+    expect(empty.workspaceIds).toEqual([]);
+    s.memberships.replace(s.one.id, [ALICE]);
+    s.memberships.replace(s.one.id, []);
+    expect(() => s.authorization.recheckWorkspaceList(empty)).toThrow(error(ERROR_CODES.ACCESS_CHANGED));
+    const admin = s.authorization.requireWorkspaceListAccess(s.admin.session.id);
+    s.memberships.replace(s.one.id, [ALICE]);
+    expect(() => s.authorization.recheckWorkspaceList(admin)).not.toThrow();
+  });
+
+  it("detects policy/readiness changes and new admin workspace registrations", () => {
+    const s = setup();
+    const alice = s.authorization.requireWorkspaceListAccess(s.alice.session.id);
+    s.sandboxReady.mockReturnValue(false);
+    expect(s.authorization.requireWorkspaceListAccess(s.alice.session.id).workspaceIds).toEqual([]);
+    expect(() => s.authorization.recheckWorkspaceList(alice)).toThrow(error(ERROR_CODES.ACCESS_CHANGED));
+    s.sandboxReady.mockReturnValue(true);
+    const admin = s.authorization.requireWorkspaceListAccess(s.admin.session.id);
+    s.workspaces.update(s.one.id, { name: "Changed" });
+    expect(() => s.authorization.recheckWorkspaceList(admin)).toThrow(error(ERROR_CODES.ACCESS_CHANGED));
+    const fresh = s.authorization.requireWorkspaceListAccess(s.admin.session.id);
+    s.workspaces.delete(s.open.id);
+    expect(() => s.authorization.recheckWorkspaceList(fresh)).toThrow(error(ERROR_CODES.ACCESS_CHANGED));
+  });
+
+  it.each(["logout", "expiry", "dispose"] as const)("rejects collection delivery after %s", (operation) => {
+    const s = setup();
+    const access = s.authorization.requireWorkspaceListAccess(s.alice.session.id);
+    if (operation === "logout") s.sessions.logout(s.alice.token);
+    else if (operation === "expiry") s.expire();
+    else s.authorization.dispose();
+    expect(() => s.authorization.recheckWorkspaceList(access)).toThrow(error(ERROR_CODES.AUTHENTICATION_REQUIRED));
+    expect(() => s.authorization.requireWorkspaceListAccess(s.alice.session.id)).toThrow(error(ERROR_CODES.AUTHENTICATION_REQUIRED));
+  });
+});
+
 describe("AuthorizationService", () => {
   it("accepts only active server session handles, not raw tokens or client principals", () => {
     const s = setup();

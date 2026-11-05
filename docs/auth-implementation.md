@@ -388,6 +388,55 @@ resource-stress case); unit suite **95 files, 1,640 passed**; normal typecheck, 
 build, and an additional strict NodeNext check of the new integration test passed.
 No runtime/authentication behavior or dependencies changed in this increment.
 
+## Increment 8: authorized browser retrieval prerequisite
+
+`src/server/search/browser-service.ts` adds a parent-owned `BrowserConversationHistory`
+with mandatory authorization and session-handle inputs. **It is not mounted by the
+production HTTP routes.** Startup/HTTP/WebSocket/command/delivery enforcement must
+still be integrated together before ordinary-user traffic is enabled.
+
+- Authorization now issues private-WeakMap-backed workspace-list receipts. Each
+  captures the current, sorted authorized set, including an empty set. Rechecks
+  validate session activity, membership generation (including revoke/regrant),
+  sandbox readiness, and current workspace-summary fingerprints. Forged/copied
+  receipts fail; no paths or settings are projected in the receipt.
+- Browser search/read/status capture a fresh set per request; client JSON cannot
+  supply a principal or trusted scope. Explicit foreign filters fail before cache
+  or provider IO. A zero-grant query returns empty results, never global search,
+  without embedding, database retrieval, reranking, or count IO.
+- `search/access-scope.ts` supplies a separate parent-only scope/recheck option to
+  the service/query layer. Query registration revisions are intersected with the
+  authorized set **before lexical/vector retrieval**. Foreign/stale candidates fail
+  before fusion/reranking. Rerankers may reorder submitted candidates, not introduce
+  unsubmitted objects. Existing trusted parent/tool APIs remain available; absence
+  of this internal option is not browser authorization or an anonymous principal.
+- Query/service rechecks follow asynchronous waits and precede downstream IO.
+  The pinned-Pi reranker also rechecks immediately before its deferred provider
+  dispatch, not just when called. Revocation is never converted to embedding or
+  optional-reranking fallback. Already-dispatched provider work cannot be retracted.
+- Cached reads and cursor continuations reauthorize every call. Identity mismatches
+  are suppressed; workspace-scoped cache data remains derived content, not authority
+  to open a live runtime or filesystem session. Runtime/history/image routes still
+  need their own trusted-object checks.
+- User status counts use only authorized current revisions, with no global indexer
+  diagnostics. Freshness is lifecycle-only, not an assertion of index coverage.
+  Admin status retains global diagnostics after session/set rechecks. Existing
+  production search routes/status remain unchanged and unsafe for multi-user use.
+- Each browser adapter response carries a server-only `recheck()` callback. Future
+  HTTP/queue callers **must call it immediately before final delivery**, including
+  after their own awaits. Completing the service promise alone is not delivery
+  authorization. Callbacks/receipts must never be serialized into provider inputs.
+
+Verification: **42 new tests**, including real SQLite memberships/workspaces and
+sessions with synthetic cache/provider IO, stage-controlled revocation races, forged
+scope/candidate defenses, zero-grant behavior, scoped counts, and actual Pi-reranker
+pre-dispatch microtask checks. Full unit suite: **97 files, 1,682 tests**. Normal
+typecheck/server build, additional strict NodeNext checks of new/touched focused
+tests, six targeted integration files (**54 tests**), and the full real-sandbox suite
+(**37 passed / 1 opt-in stress test skipped**) passed. No production auth mounting,
+browser UI, dependencies, deployments, or attribution changed. Disposable PostgreSQL,
+full integration/browser/SDK/native suites, Node 22 and arm64 were not verified here.
+
 ### Next increments (not implemented)
 
 1. Required startup integration with one validated account/path identity, startup
@@ -398,8 +447,10 @@ No runtime/authentication behavior or dependencies changed in this increment.
    anonymous-admin fallback.
 2. Per-command RBAC, safe role-aware projections, audience-aware buffered delivery,
    authorization generations, and membership revocation.
-3. Trusted browser-search scopes, scoped status/counts, and generation-aware
-   pre-rerank/final-delivery checks. Preserve the integrated own-workspace agent tools.
+3. Mount the new authorized browser-search adapter with authenticated HTTP routes,
+   admin-only refresh/rebuild, and explicit final-response rechecks. Add real HTTP
+   and disposable PostgreSQL adversarial verification. Preserve the integrated
+   own-workspace agent tools.
 4. Prove the pinned-SDK attribution seam and fork/queue behavior before attribution UI work.
 5. Browser authentication/roles/membership/attribution, then deployment documentation
    and adversarial integration/browser/SDK/native/sandbox release gates.

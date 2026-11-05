@@ -588,6 +588,54 @@ NodeNext check for the new test file and six targeted integration files (**54 te
 passed. Full integration/browser/SDK/native/PostgreSQL/real-sandbox release suites were
 not run; production behavior and worker/path protection are unchanged.
 
+## Increment 12: guarded history command execution (not production-mounted)
+
+`src/server/auth/history-commands.ts` adds a bounded `HistoryCommandExecutor` for
+**`history.list` and `conversation.delete` only**. It requires a genuine
+`CommandAuthorization` receipt and the same trusted workspace/history services.
+Copied/foreign receipts and unsupported commands fail closed; there is no legacy
+fallback, client principal or absent-auth-service mode. Other command execution is
+still unimplemented in the authorized path.
+
+- Executes the frozen admitted command, rechecking after socket-queue waits, before
+  protected IO, after successful/failed awaits, before serialization and at final
+  delivery through the returned `{ response, recheck }` envelope. Delete also returns
+  scoped refreshed history for future explicitly authorized broadcasts; callers must
+  preserve the original recheck for those deliveries too.
+- `SessionHistory` now accepts a parent-only synchronous operation guard on list,
+  refresh, resolve and delete. Captures the callback before IO and rechecks around
+  canonicalization, before Pi listing, after listing/normalization, before cache
+  publication and immediately before `unlink`. Async/non-void guards fail closed.
+  Existing unguarded APIs remain trusted internal access, not authenticated entry
+  points or an anonymous-admin fallback.
+- Persisted conversation admission also passes its original workspace receipt into
+  history resolution. Revoked listings cannot publish their results into the shared
+  latest-snapshot cache; that cache remains discovery, never authorization.
+- Persisted deletion compares the fresh canonical target with the original admitted
+  file. An ID remapped to a different file cannot delete the replacement. Registry
+  identity changes, live writers and existing job-owner restrictions still reject.
+- Result payloads are detached and recursively frozen, including refreshed history.
+  Original session/membership generations survive revoke/regrant until final send.
+  Revocation after an already-admitted unlink suppresses completion/refresh/delivery;
+  it does not attempt to undo the shared deletion.
+
+Verification: **38 new tests** in `tests/unit/auth-history-commands.test.ts`, using
+real SQLite workspaces/memberships and sessions, real pinned-Pi JSONL persistence
+and workspace-local listing, controlled listing waits and unlink faults, and trusted
+registry lookup fixtures (not real runtime construction). Covers disjoint/admin access,
+shared deletion, frozen snapshots, receipt forgery, queued and IO revoke/regrant,
+logout/expiry/outage/settings changes, canonical target remapping, runtime appearance,
+live/job rules, final-unlink checks, stale cache suppression, post-unlink revocation,
+and retained delivery receipts. Full unit suite: **101 files, 1,838 tests passed**.
+Typecheck/server build, strict NodeNext checks of the new suite plus authorization,
+admission and history suites, and six targeted integration files (**54 tests**) passed.
+
+No production dispatcher, startup/HTTP/WebSocket mounting, outbound integration,
+registry-transition execution, membership commands, UI or attribution was added.
+This increment is not evidence of authenticated ordinary-user runtime isolation.
+Full integration/browser/SDK/native/PostgreSQL/real-sandbox release gates were not run;
+no workers/path protection, dependencies, deployment configuration or `.env` changed.
+
 ### Next increments (not implemented)
 
 1. Required startup integration with one validated account/path identity, startup
@@ -596,9 +644,10 @@ not run; production behavior and worker/path protection are unchanged.
    make ordinary-user traffic available with authentication alone. Existing
    production fixtures must supply explicit identities—never add an absent-service
    anonymous-admin fallback.
-2. Integrate `CommandAuthorization` with an authorized executor that rechecks at
-   protected IO/mutation boundaries and handles intentional registry transitions
-   without losing original generations; admission alone is not safe dispatch.
+2. Extend authorized execution beyond the two guarded history commands. Integrate
+   `CommandAuthorization` at registry-internal protected IO/mutation boundaries and
+   handle intentional registry transitions without losing original generations;
+   admission alone is not safe dispatch. Add real registry/runtime race tests.
    Add admin membership commands. Mount `RoleProjections` for HTTP config
    and per-principal workspace lists (including command response typing and browser
    rendering), preserving each original final-delivery recheck. Wire

@@ -6,10 +6,11 @@ The user requested: read `./design.md`, start implementation, and work increment
 The complete design has been read. It specifies built-in authentication, workspace
 RBAC, scoped retrieval, persistent message attribution, and browser/deployment changes.
 
-Eleven increments now implement **part of work packages 1–2 plus workspace-bound agent
+Twelve increments now implement **part of work packages 1–2 plus workspace-bound agent
 history tools and an unmounted authorized browser retrieval adapter from package 4,
-unmounted explicit-audience outbound, role-safe projection and command-admission adapters
-from package 3, and local real-sandbox credential-path verification**. Account/session primitives,
+unmounted explicit-audience outbound, role-safe projection, command-admission and bounded
+history-command execution adapters from package 3, and local real-sandbox credential-path
+verification**. Account/session primitives,
 membership storage, authorization helpers, auth-file path protection, HTTP/WebSocket auth admission,
 and own-workspace agent retrieval are verified. The v10 migration, workspace guards,
 configured credential-path protection, and workspace-bound tools are integrated;
@@ -62,6 +63,12 @@ Continue incrementally.
   an authorized executor: guarded IO/side effects, intentional registry transitions,
   membership commands and original final-delivery enforcement remain integration work.
   Users cannot use its conversation-abort admission to control job-owned runs.
+- `HistoryCommandExecutor` now executes **history.list and conversation.delete only**
+  with original command receipts at internal history IO/cache/unlink boundaries and
+  final-delivery callbacks. It is **not called by production dispatch**. All other
+  authorized execution, registry transitions and runtime race coverage remain undone.
+  Raw SessionHistory APIs without guards remain trusted internal operations, not an
+  authenticated transport path. An already-admitted unlink is not undone on revocation.
 - Do not expose this intermediate state as an authenticated multi-user application.
 - Do not introduce an absent-auth-service anonymous-admin fallback during integration.
 
@@ -528,6 +535,43 @@ wiring, membership commands or subscription/access-change notices are introduced
 No authenticated multi-user rollout is enabled, and real authenticated ordinary-user
 runtime/HTTP/image boundaries remain unverified.
 
+### Increment 12: guarded history command execution (not production-mounted)
+
+- New `src/server/auth/history-commands.ts`: `HistoryCommandExecutor` requires genuine
+  `CommandAuthorization` receipts and the same trusted workspace/history services.
+  Executes **history.list and conversation.delete only** using the frozen admitted
+  command. Unsupported commands, copied and foreign-service receipts fail closed;
+  there is no legacy fallback or client/absent-service principal path.
+  - Rechecks queued admissions before IO, on successful/failed waits, before result
+    serialization and through returned original-receipt `recheck()` callbacks. Returns
+    detached recursively frozen response/history data for future authorized delivery.
+    Callers must preserve the original check for deletion's refreshed-history broadcasts.
+  - Persisted delete pins the original canonical file; a fresh ID resolving to another
+    file cannot delete its replacement. Registry identity changes and live writers
+    reject; job-owner rules from admission remain enforced.
+- `src/server/session-history.ts`: optional parent-only synchronous operation guards
+  for list/refresh/resolve/delete, captured before IO. Rechecks around canonicalization,
+  before Pi listing, after listing/normalization, before publishing latest snapshots,
+  and immediately before `unlink`, including failed-IO paths. Async/non-void guards
+  fail closed without unhandled native promises. Raw guardless APIs are still trusted
+  internal operations, not permission for browsers to use them without authentication.
+- `src/server/auth/authorization.ts`: persisted conversation resolution now passes its
+  original workspace receipt into internal history IO/cache publication as well.
+- **38 new tests** in `tests/unit/auth-history-commands.test.ts`: real SQLite memberships,
+  accounts/sessions and pinned-Pi native JSONL persistence/workspace-local listing,
+  controlled listing waits/unlink faults, and trusted registry lookup fixtures.
+  Covers shared/disjoint/admin access, queued revoke/regrant/logout/expiry/outage/settings
+  changes, successful/failed IO, stale-cache suppression, canonical target remapping,
+  runtime appearance, live/job rules, final synchronous unlink admission, post-unlink
+  revocation/failure, frozen snapshots and retained original delivery checks.
+
+No production startup/HTTP/protocol/outbound mounting, registry-transition executor,
+worker/runtime construction, membership commands, UI or attribution was added. Other
+commands remain unsupported by this authorized executor. These are not real authenticated
+ordinary-user runtime/HTTP tests. Revocation after an admitted unlink suppresses later
+completion/refresh/delivery; it cannot undo that shared side effect. Full application
+command enforcement and all prior multi-user rollout warnings remain in force.
+
 ### Local helper
 
 - `scripts/hash-password.mjs`
@@ -568,7 +612,24 @@ Login admission tests mock native password work; separate tests exercise the rea
 
 ## Verification completed
 
-Latest checks for increment 11:
+Latest checks for increment 12:
+
+- `npm run test:unit`: **101 files, 1,838 tests passed**.
+- `npm run typecheck` and `npm run build:server`: passed.
+- Additional strict NodeNext typecheck for new `auth-history-commands.test.ts` plus
+  `auth-authorization.test.ts`, `auth-commands.test.ts` and `session-history.test.ts`:
+  passed using the flags documented below.
+- Targeted integration: conversation-runtime, workspace-startup, server-protocol,
+  server-smoke, jobs-protocol and search-api: **6 files, 54 tests passed**.
+- `git diff --check`: passed.
+
+Not run: full integration/browser/SDK/native/PostgreSQL/real-sandbox release suites,
+opt-in stress, Node 22 or arm64. No worker/path-protection changes or sandbox gate rerun.
+No `.env` reads/changes, production accounts/database/provider access, restart or
+deployment. Production auth/RBAC/command/outbound integration remains undone.
+Standalone guarded history execution is not complete ordinary-user runtime verification.
+
+Historical checks for increment 11:
 
 - `npm run test:unit`: **100 files, 1,800 tests passed**.
 - `npm run typecheck` and `npm run build:server`: passed.
@@ -767,10 +828,10 @@ increment; do not silently fold a broad Pi upgrade into attribution implementati
 ## Next recommended increment
 
 Continue toward required startup/transport authentication, incrementally. A bounded
-next step is an authorized command executor using `CommandAuthorization`: replace the
-legacy dispatcher's unguarded async IO/action gaps, explicitly handle intentional
-registry transitions while preserving original access generations, and test real
-registry/history mutation races. Do not mount admission alone around the legacy
+next step is extending authorized execution beyond the two guarded history commands
+using `CommandAuthorization`: replace registry-internal unguarded async IO/action gaps,
+explicitly handle intentional registry transitions while preserving original access
+generations, and test real registry/runtime mutation races. Do not mount admission alone around the legacy
 dispatcher. Admin membership commands and subscription revocation remain missing.
 Then integrate all boundaries coherently before enabling authenticated multi-user traffic:
 
@@ -826,6 +887,16 @@ fork tests; browser integration; and deployment/release gates. Own-workspace age
 tools are now integrated; do not regress them to principal-based/global scope.
 
 ## Working-tree notes
+
+Increment 12 began with a clean working tree containing the previous increments.
+No commits were made. New files: `src/server/auth/history-commands.ts` and
+`tests/unit/auth-history-commands.test.ts`. Targeted changes: `SessionHistory`,
+`AuthorizationService`, `docs/auth-implementation.md` and this checkpoint. Production
+startup/HTTP/protocol/outbound wiring, shared schemas, dependencies, `design.md`,
+deployment configuration and browser code are unchanged. `.env` was neither read
+nor changed; no production accounts/database/provider access, restart or deployment.
+
+Historical working-tree notes:
 
 Increment 11 began with all uncommitted increment-9/10 changes below already present;
 they were preserved. No commits were made. New files: `src/server/auth/commands.ts`

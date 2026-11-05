@@ -190,7 +190,9 @@ export class AuthorizationService {
       const workspace: SessionHistoryWorkspace = this.#options.workspaces.requireAvailable(ownerId);
       let listed;
       try {
-        listed = await this.#options.history.resolve(workspace, conversationId);
+        listed = await this.#options.history.resolve(workspace, conversationId, {
+          recheck: () => this.recheck(access),
+        });
       } catch (error) {
         // Recheck even on failure: logout/revocation must supersede old IO results.
         this.recheck(access);

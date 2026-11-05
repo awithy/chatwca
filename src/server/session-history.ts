@@ -57,6 +57,46 @@ export interface SessionHistoryOptions {
   readonly getLiveStatus?: SessionHistoryLiveStatusLookup;
 }
 
+/**
+ * Parent-owned operation receipt, never a wire option. Rechecked before protected
+ * IO, after waits (including failures), cache publication and deletion. Omission
+ * is reserved for existing trusted internal callers, not authenticated requests.
+ */
+export interface SessionHistoryGuard {
+  recheck(): void;
+  /** Delete only the canonical file authorized by the originating admission. */
+  readonly expectedSessionFile?: string;
+}
+
+function captureGuard(guard: SessionHistoryGuard | undefined): () => void {
+  if (guard === undefined) return () => undefined;
+  if (!guard || typeof guard.recheck !== "function") throw new AppError(ERROR_CODES.FORBIDDEN);
+  const callback = guard.recheck.bind(guard);
+  const recheck = () => {
+    const result: unknown = callback();
+    if (result !== undefined) {
+      // Guards must be synchronous. Do not admit IO while an async guard runs,
+      // and do not leave a rejected native promise unhandled.
+      if (result instanceof Promise) void result.catch(() => undefined);
+      throw new AppError(ERROR_CODES.FORBIDDEN);
+    }
+  };
+  recheck();
+  return recheck;
+}
+
+async function checked<T>(recheck: () => void, operation: () => Promise<T>): Promise<T> {
+  recheck();
+  try {
+    const result = await operation();
+    recheck();
+    return result;
+  } catch (error) {
+    recheck();
+    throw error;
+  }
+}
+
 export interface ListedConversation {
   readonly info: SessionInfo;
   readonly summary: ConversationSummary;
@@ -147,15 +187,23 @@ export class SessionHistory {
   /** Return summaries from a fresh workspace-scoped Pi listing, newest first. */
   async list(
     workspace: SessionHistoryWorkspace,
+    guard?: SessionHistoryGuard,
   ): Promise<readonly ConversationSummary[]> {
-    return (await this.#refreshIndex(workspace)).snapshot.conversations;
+    const recheck = captureGuard(guard);
+    const index = await checked(recheck, () => this.#refreshIndex(workspace, recheck));
+    recheck();
+    return index.snapshot.conversations;
   }
 
   /** Refresh one workspace's summaries and canonical file allow-set atomically. */
   async refresh(
     workspace: SessionHistoryWorkspace,
+    guard?: SessionHistoryGuard,
   ): Promise<SessionHistorySnapshot> {
-    return (await this.#refreshIndex(workspace)).snapshot;
+    const recheck = captureGuard(guard);
+    const index = await checked(recheck, () => this.#refreshIndex(workspace, recheck));
+    recheck();
+    return index.snapshot;
   }
 
   /** Last completed snapshot for one workspace; never use this for authorization. */
@@ -167,8 +215,11 @@ export class SessionHistory {
   async resolve(
     workspace: SessionHistoryWorkspace,
     conversationId: string,
+    guard?: SessionHistoryGuard,
   ): Promise<ListedConversation> {
-    const index = await this.#refreshIndex(workspace);
+    const recheck = captureGuard(guard);
+    const index = await checked(recheck, () => this.#refreshIndex(workspace, recheck));
+    recheck();
     const listed = index.byId.get(conversationId);
     if (listed === undefined) {
       throw new AppError(ERROR_CODES.SESSION_NOT_LISTED);
@@ -183,8 +234,15 @@ export class SessionHistory {
   async delete(
     workspace: SessionHistoryWorkspace,
     conversationId: string,
+    guard?: SessionHistoryGuard,
   ): Promise<readonly ConversationSummary[]> {
-    const listed = await this.resolve(workspace, conversationId);
+    const recheck = captureGuard(guard);
+    const expectedSessionFile = guard?.expectedSessionFile;
+    const listed = await checked(recheck, () => this.resolve(workspace, conversationId, { recheck }));
+    recheck();
+    if (expectedSessionFile !== undefined && listed.summary.sessionFile !== expectedSessionFile) {
+      throw new AppError(ERROR_CODES.ACCESS_CHANGED);
+    }
     const identity = {
       id: listed.summary.id,
       workspaceId: workspace.id,
@@ -196,19 +254,25 @@ export class SessionHistory {
       throw new AppError(ERROR_CODES.LIVE_SESSION_DELETE);
     }
 
+    recheck();
     try {
+      // No await between this final receipt/live-writer check and unlink admission.
       await unlink(listed.summary.sessionFile);
     } catch (error) {
+      recheck();
       throw toAppError(error, { source: "filesystem", target: "session" });
     }
+    recheck();
 
-    return this.list(workspace);
+    return checked(recheck, () => this.list(workspace, { recheck }));
   }
 
   async #refreshIndex(
     workspace: SessionHistoryWorkspace,
+    recheck: () => void,
   ): Promise<HistoryIndex> {
-    const canonicalWorkspace = await requireCanonicalSessionWorkspace(workspace);
+    const canonicalWorkspace = await checked(recheck, () => requireCanonicalSessionWorkspace(workspace));
+    recheck();
     let sessions: readonly SessionInfo[];
     try {
       sessions = canonicalWorkspace.sessionDirectory == null
@@ -218,14 +282,16 @@ export class SessionHistory {
             canonicalWorkspace.sessionDirectory,
           );
     } catch (error) {
+      recheck();
       throw toAppError(error, { source: "filesystem", target: "session" });
     }
+    recheck();
 
-    const listed = await Promise.all(
+    const listed = await checked(recheck, () => Promise.all(
       sessions.map((info) =>
-        this.#normalizeListedSession(canonicalWorkspace, info)
+        this.#normalizeListedSession(canonicalWorkspace, info, recheck)
       ),
-    );
+    ));
     const available = listed.filter(
       (item): item is ListedConversation => item !== undefined,
     );
@@ -247,6 +313,7 @@ export class SessionHistory {
       snapshot: { conversations, allowedSessionFiles },
       byId,
     };
+    recheck();
     this.#latestByWorkspace.set(workspace.id, index);
     return index;
   }
@@ -254,17 +321,23 @@ export class SessionHistory {
   async #normalizeListedSession(
     workspace: SessionHistoryWorkspace,
     info: SessionInfo,
+    recheck: () => void,
   ): Promise<ListedConversation | undefined> {
+    recheck();
     let canonicalFile: string;
     try {
       // A listing/open race removes the item from this allow-set. It will either
       // reappear on a later refresh or resolve() will return session_not_listed.
       canonicalFile = await realpath(info.path);
     } catch {
+      recheck();
       return undefined;
     }
+    recheck();
 
-    if (!await storedCwdOwnsWorkspace(info.cwd, workspace)) {
+    const owned = await checked(recheck, () => storedCwdOwnsWorkspace(info.cwd, workspace));
+    recheck();
+    if (!owned) {
       // SessionManager.list() is treated as discovery, not authority. A corrupt
       // or injected cross-workspace result cannot enter this workspace's cache.
       return undefined;

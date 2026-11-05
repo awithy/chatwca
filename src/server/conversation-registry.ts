@@ -184,17 +184,26 @@ export interface ConversationOperationGuard {
   recheck(): void;
 }
 
-function captureOperationGuard(guard: ConversationOperationGuard | undefined): () => void {
-  if (guard === undefined) return () => undefined; // Trusted internal callers only.
-  if (!guard || typeof guard.recheck !== "function") throw new AppError(ERROR_CODES.FORBIDDEN);
-  const callback = guard.recheck.bind(guard);
-  const recheck = () => {
+/** Parent-only close transition. closed() runs after removal, before request refresh. */
+export interface ConversationCloseGuard extends ConversationOperationGuard {
+  /** Retain the registry's original absence check through final delivery. */
+  closed(recheckIdentity: () => void): void;
+}
+
+function synchronousOperationCheck(callback: () => void): () => void {
+  return () => {
     const result: unknown = callback();
     if (result !== undefined) {
       if (result instanceof Promise) void result.catch(() => undefined);
       throw new AppError(ERROR_CODES.FORBIDDEN);
     }
   };
+}
+
+function captureOperationGuard(guard: ConversationOperationGuard | undefined): () => void {
+  if (guard === undefined) return () => undefined; // Trusted internal callers only.
+  if (!guard || typeof guard.recheck !== "function") throw new AppError(ERROR_CODES.FORBIDDEN);
+  const recheck = synchronousOperationCheck(guard.recheck.bind(guard));
   recheck();
   return recheck;
 }
@@ -345,6 +354,8 @@ export class ConversationRegistry {
   readonly #onListenerError: (error: unknown) => void;
   readonly #refreshHistoryCallback: NonNullable<ConversationRegistryOptions["refreshHistory"]>;
   readonly #byId = new Map<string, ConversationRecord>();
+  // Bounded conservative epoch prevents post-close absence ABA (reopen/close).
+  #identityGeneration = 0n;
   readonly #bySessionFile = new Map<string, ConversationRecord>();
   readonly #pendingOpens = new Map<string, Promise<ConversationRecord>>();
   readonly #pendingCloses = new WeakMap<ConversationRecord, Promise<void>>();
@@ -1208,13 +1219,45 @@ export class ConversationRegistry {
   }
 
   /** Close one idle/error conversation while retaining its persisted history. */
-  async close(conversationId: string): Promise<void> {
+  async close(conversationId: string, guard?: ConversationCloseGuard): Promise<void> {
+    // Capture both callbacks before any wait; never join another request's close
+    // with a different transition receipt. Guardless calls remain trusted work.
+    const checkAccess = captureOperationGuard(guard);
+    if (guard !== undefined && typeof guard.closed !== "function") throw new AppError(ERROR_CODES.FORBIDDEN);
+    const closed = guard === undefined ? undefined : guard.closed.bind(guard);
     const record = this.#required(conversationId);
+    const session = record.session;
+    const sessionFile = record.sessionFile;
+    let removed = false;
+    let closedGeneration: bigint | undefined;
+    const recheckIdentity = () => {
+      if (record.id !== conversationId || record.session !== session || record.sessionFile !== sessionFile ||
+        (removed ? this.#byId.has(conversationId) || this.#identityGeneration !== closedGeneration
+          : this.#byId.get(conversationId) !== record)) {
+        throw new AppError(ERROR_CODES.ACCESS_CHANGED);
+      }
+    };
+    const recheck = () => {
+      // The request guard switches from original live to original workspace
+      // checks only in closed(). Independently pin the registry's own identity.
+      checkAccess();
+      recheckIdentity();
+    };
     this.#assertInteractiveMutation(record);
-    if (isBusy(record) || this.#hasForkReservation(record)) {
+    if (isBusy(record) || this.#hasForkReservation(record) ||
+      (guard !== undefined && this.#pendingCloses.has(record))) {
       throw new AppError(ERROR_CODES.CONVERSATION_BUSY);
     }
-    await this.#disposeRecord(record, "close");
+    if (guard !== undefined) recheck();
+    await this.#disposeRecord(record, "close", guard === undefined || closed === undefined ? undefined : {
+      recheck,
+      closed: () => {
+        removed = true;
+        closedGeneration = this.#identityGeneration;
+        synchronousOperationCheck(() => closed(recheckIdentity))();
+        recheck();
+      },
+    });
   }
 
   /** Dispose every owned runtime. Active runs are allowed for shutdown cleanup. */
@@ -1407,6 +1450,7 @@ export class ConversationRegistry {
       return raced;
     }
 
+    this.#identityGeneration += 1n;
     this.#byId.set(record.id, record);
     this.#bySessionFile.set(record.sessionFile, record);
     try {
@@ -1739,10 +1783,15 @@ export class ConversationRegistry {
   #disposeRecord(
     record: ConversationRecord,
     reason: "close" | "evict" | "dispose",
+    guard?: ConversationOperationGuard & { closed(): void },
   ): Promise<void> {
     const existing = this.#pendingCloses.get(record);
     if (existing !== undefined) return existing;
 
+    // Final synchronous side-effect admission, before recording a pending close
+    // or detaching anything. The entire teardown is then admitted shared cleanup;
+    // it MUST finish despite later revocation, including during native disposal.
+    guard?.recheck();
     const closing = (async () => {
       let disposalError: unknown;
       record.unsubscribe();
@@ -1765,8 +1814,16 @@ export class ConversationRegistry {
         if (this.#bySessionFile.get(record.sessionFile) === record) {
           this.#bySessionFile.delete(record.sessionFile);
         }
+        let transitionError: unknown;
+        try { guard?.closed(); } catch (error) { transitionError = error; }
+        // Shared lifecycle cleanup/publication is not cancelled by a submitter's
+        // revocation. Production delivery still needs per-recipient authorization.
         this.#emit({ type: "conversation.closed", record, reason });
-        if (reason !== "dispose") await this.#refreshHistory(record.workspaceId);
+        // Observers may synchronously change access or replace the identity.
+        // A failed/malformed transition must not publish a request history cache.
+        guard?.recheck();
+        if (transitionError !== undefined) throw transitionError;
+        if (reason !== "dispose") await this.#refreshHistory(record.workspaceId, guard);
       }
 
       if (disposalError !== undefined) {
@@ -1852,6 +1909,7 @@ export class ConversationRegistry {
     this.#normalizers.set(record, this.#createNormalizer(record));
     record.revision = nextRevision(record.revision);
     this.#touch(record);
+    this.#identityGeneration += 1n;
     this.#byId.set(record.id, record);
     this.#bySessionFile.set(record.sessionFile, record);
     this.#emit({ type: "conversation.replaced", record, replacement });

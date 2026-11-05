@@ -6,10 +6,10 @@ The user requested: read `./design.md`, start implementation, and work increment
 The complete design has been read. It specifies built-in authentication, workspace
 RBAC, scoped retrieval, persistent message attribution, and browser/deployment changes.
 
-Fourteen increments now implement **part of work packages 1–2 plus workspace-bound agent
+Fifteen increments now implement **part of work packages 1–2 plus workspace-bound agent
 history tools and an unmounted authorized browser retrieval adapter from package 4,
 unmounted explicit-audience outbound, role-safe projection, command-admission and bounded
-history/live-state/rename/admin-membership execution adapters from package 3, and local real-sandbox credential-path
+history/live-state/rename/close/admin-membership execution adapters from package 3, and local real-sandbox credential-path
 verification**. Account/session primitives,
 membership storage, authorization helpers, auth-file path protection, HTTP/WebSocket auth admission,
 and own-workspace agent retrieval are verified. The v10 migration, workspace guards,
@@ -85,6 +85,15 @@ Continue incrementally.
   explicitly rejects both commands. Production dispatch, subscription removal,
   access-change/resync and membership UI are still undone. Existing user queues are
   pruned by committed mutations in standalone tests, never by aborting shared work.
+- `CloseCommandExecutor` now executes **conversation.close only** with original
+  workspace/session/generation checks captured at admission, exact live identity until
+  teardown and an explicit registry-owned live-to-absent transition. Guarded history
+  IO and final ack/refresh delivery retain those original checks. A bounded conservative
+  identity epoch prevents old close receipts reviving after reopen/close; unrelated
+  runtime registrations/replacements can stale completed closes too. Admitted teardown
+  always finishes despite revocation; shared lifecycle publication is not submitter-
+  scoped. It is **not called by production dispatch**. Other transitions, prompt/abort,
+  role-safe conversation views, subscriptions/resync and production wiring remain undone.
 - Do not expose this intermediate state as an authenticated multi-user application.
 - Do not introduce an absent-auth-service anonymous-admin fallback during integration.
 
@@ -669,6 +678,43 @@ attribution remain undone. This is not authenticated ordinary-user runtime/HTTP 
 verification. Workers, protected paths, dependencies and deployment config are unchanged.
 No authenticated multi-user rollout is enabled.
 
+### Increment 15: guarded close transition (not production-mounted)
+
+- New `src/server/auth/close-command.ts`: `CloseCommandExecutor` executes
+  **conversation.close only** from genuine frozen `CommandAuthorization` admissions.
+  Copied/foreign receipts and unsupported commands fail closed; no legacy fallback.
+  Pins original live record/Pi/file identity and retains an additional original
+  workspace receipt captured during admission, never a new post-IO grant.
+- `src/server/conversation-registry.ts`: optional synchronous `ConversationCloseGuard`
+  checks immediately before admitted teardown, refuses to join another request's
+  pending close, and explicitly notifies the executor after removal, before guarded
+  history refresh. Busy, job ownership and fork reservations remain enforced.
+  Once admitted, resource disposal and shared lifecycle events finish despite logout/
+  revocation; stale request refresh/cache publication/completion is suppressed. Native
+  disposal faults still remove the record under existing semantics and return errors.
+- Original post-close authorization plus a registry-owned absence receipt survive final
+  delivery. A bounded conservative identity epoch detects reopen/close ABA; any runtime
+  registration/replacement, even unrelated, can stale earlier close results. Future
+  transport must retry/resync discarded results rather than revive them with new grants.
+  Guard callbacks are captured before waits and async/non-void checks fail closed.
+  Guardless registry operations remain trusted internal APIs, not an authenticated path.
+- Returns detached/frozen ack, affected workspace and original `recheck()` callback for
+  future authorized response and request-derived refresh delivery. Registry lifecycle
+  events remain shared trusted events; production recipients still need authorization.
+- **41 new tests** in `tests/unit/auth-close-command.test.ts`: actual SQLite/memberships/
+  accounts/sessions/registry and pinned-Pi persistence; synthetic worker startup/model
+  output. Shared/disjoint/admin access, invalid/forged receipts, frozen snapshots,
+  queued and disposal/history waits with revoke/regrant/logout/expiry/outage/settings
+  changes, shared cleanup after revocation, native faults, guarded history publication,
+  final teardown checks, same-record identity races, busy/job/fork/pending-close rules,
+  reopen/close ABA, malformed/captured guards and guarded outbound backpressure.
+
+Production startup/HTTP/WS/dispatcher/outbound remains unmounted; other registry
+transitions, prompt/abort execution, role-safe conversation projection, subscriptions/
+access-change/resync, browser UI and attribution remain undone. These are not real
+ordinary-user sandbox/HTTP verification. Workers/path protection, dependencies and
+deployment configuration are unchanged. No authenticated multi-user rollout is enabled.
+
 ### Local helper
 
 - `scripts/hash-password.mjs`
@@ -709,7 +755,24 @@ Login admission tests mock native password work; separate tests exercise the rea
 
 ## Verification completed
 
-Latest checks for increment 14:
+Latest checks for increment 15:
+
+- `npm run test:unit`: **104 files, 1,959 tests passed**.
+- `npm run typecheck` and `npm run build:server`: passed.
+- Additional strict NodeNext typecheck for `auth-close-command.test.ts`,
+  `auth-live-commands.test.ts`, `auth-commands.test.ts` and
+  `auth-authorization.test.ts`: passed with the flags below.
+- Targeted integration: conversation-runtime, workspace-startup, server-protocol,
+  server-smoke, jobs-protocol and search-api: **6 files, 54 tests passed**.
+- `git diff --check`: passed.
+
+Not run: full integration/browser/SDK/native/PostgreSQL/real-sandbox release suites,
+opt-in stress, Node 22 or arm64. Workers/path protection unchanged; sandbox gates were
+not rerun. No `.env` reads/changes, production accounts/database/provider access,
+restart or deployment. Production authentication/RBAC remains unmounted. Standalone
+close execution/queue tests are not complete authenticated runtime verification.
+
+Historical checks for increment 14:
 
 - `npm run test:unit`: **103 files, 1,918 tests passed**.
 - `npm run typecheck` and `npm run build:server`: passed.
@@ -961,10 +1024,13 @@ increment; do not silently fold a broad Pi upgrade into attribution implementati
 ## Next recommended increment
 
 Continue toward required startup/transport authentication, incrementally. A bounded
-next step is extending authorized execution beyond guarded history and live state/rename
-using `CommandAuthorization`: replace remaining registry-internal unguarded async IO/action
-gaps, explicitly handle intentional registry transitions while preserving original access
-generations, and extend real registry/runtime mutation races. Do not mount admission alone
+next step is extending authorized execution beyond guarded history, live state/rename
+and close using `CommandAuthorization`: replace remaining registry-internal unguarded
+async IO/action gaps, explicitly handle creation/open/fork/rewind transitions while
+preserving original access generations, and extend real registry/runtime mutation races.
+Close now provides an explicit live-to-absent transition plus original workspace and
+registry absence receipts; preserve those through refresh/ack delivery and resync if
+conservative identity invalidation discards a completed close. Do not mount admission alone
 around the legacy dispatcher. Admin membership execution now exists standalone; production
 membership dispatch and subscription revocation/resync remain missing.
 Then integrate all boundaries coherently before enabling authenticated multi-user traffic:
@@ -1021,6 +1087,17 @@ fork tests; browser integration; and deployment/release gates. Own-workspace age
 tools are now integrated; do not regress them to principal-based/global scope.
 
 ## Working-tree notes
+
+Increment 15 began with a clean working tree containing previous increments. No commits
+were made. New files: `src/server/auth/close-command.ts` and
+`tests/unit/auth-close-command.test.ts`. Targeted changes: command admission,
+`ConversationRegistry`, `docs/auth-implementation.md` and this checkpoint. Production
+startup/HTTP/WS/dispatcher/outbound wiring, dependencies, shared schemas, `design.md`,
+workers/path protection, deployment config and browser code are unchanged. `.env` was
+neither read nor changed; no production accounts/database/provider access, restart or
+deployment. Production authentication/authorized dispatch remains unmounted.
+
+Historical working-tree notes:
 
 Increment 14 began with a clean working tree containing previous increments. No commits
 were made. New files: `src/server/auth/membership-commands.ts` and

@@ -742,6 +742,57 @@ release suites were not run. Worker/path protection, dependencies and deployment
 configuration are unchanged; no `.env` reads/changes, production accounts/database/
 provider access, restart or deployment.
 
+## Increment 15: guarded close and intentional removal (not production-mounted)
+
+`src/server/auth/close-command.ts` adds `CloseCommandExecutor` for
+**`conversation.close` only**, using genuine frozen `CommandAuthorization` admissions
+and the same trusted registry. It does not wrap or fall back to legacy dispatch.
+
+- Admission captures an additional **original** workspace/session/policy/generation
+  check in the same synchronous turn as the original conversation recheck. The
+  close-only parent API cannot be used for other commands. The executor retains
+  full live identity and job-owner checks until teardown is admitted; it never
+  substitutes a fresh post-IO grant for the original access.
+- The registry's optional synchronous `ConversationCloseGuard` pins record/Pi/file
+  identity, rejects a second guarded request joining an existing close, and checks
+  immediately before detaching/disposing. Once teardown starts, it is admitted
+  shared cleanup: revocation cannot abandon disposal or suppress lifecycle events
+  needed by remaining members. Busy, job-owner and fork reservations still apply.
+- After removing the record, the registry explicitly commits the request's
+  live-to-absent transition **before** guarded history IO. The executor retains
+  original workspace authorization plus a registry-owned absence receipt through
+  refresh, completion and final delivery. A bounded conservative identity epoch
+  detects reopen/close ABA; any runtime registration/replacement can stale earlier
+  close completions, even in an unrelated workspace. Such results require retry or
+  resynchronization during future transport integration, never a fresh grant that
+  revives old buffered bytes.
+- Callback identities are captured before waits, non-void/async checks fail closed,
+  and revocation on successful/failed disposal or history waits suppresses request
+  refresh/publication/completion. Shared teardown and already-admitted effects are
+  not rolled back. Guardless close/cleanup APIs remain trusted internal operations.
+- Results are detached/frozen acknowledgements with `{ response,
+  affectedWorkspaceId, recheck }`. Callers must retain the original check through
+  ack and request-derived history/search-refresh delivery. Production audience-aware
+  lifecycle delivery, subscriptions and resynchronization remain integration work.
+
+Verification: **41 new tests** in `tests/unit/auth-close-command.test.ts`, using actual
+SQLite/accounts/sessions/registry and pinned-Pi JSONL, with synthetic worker startup
+and model output. Covers shared/disjoint/admin access, invalid/forged/foreign receipts,
+queued and in-flight revoke/regrant/logout/expiry/outage/settings races, native
+teardown faults, shared cleanup, guarded history-cache publication, final side-effect
+admission, same-record replacement, busy/job/fork/pending-close rules, frozen inputs
+and outputs, reopen/close ABA, captured/malformed guards and original outbound-queue
+checks. Full unit suite: **104 files, 1,959 tests passed**. Normal typecheck/server
+build, strict NodeNext checks of close/live/admission/authorization tests and six
+targeted integration files (**54 tests**) passed.
+
+This does not enable application authentication or production authorized dispatch.
+Creation/open/fork/rewind, prompt/abort execution, role-safe conversation projections,
+subscription revocation/resync, UI and attribution remain undone. Full integration/
+browser/SDK/native/PostgreSQL/real-sandbox release suites were not run. No worker/path
+protection, dependencies, deployment config or browser changes; no `.env` access,
+production accounts/database/provider access, restart or deployment.
+
 ### Next increments (not implemented)
 
 1. Required startup integration with one validated account/path identity, startup
@@ -750,7 +801,7 @@ provider access, restart or deployment.
    make ordinary-user traffic available with authentication alone. Existing
    production fixtures must supply explicit identities—never add an absent-service
    anonymous-admin fallback.
-2. Extend authorized execution beyond guarded history and live state/rename. Integrate
+2. Extend authorized execution beyond guarded history, live state/rename and close. Integrate
    `CommandAuthorization` at remaining registry-internal protected IO/mutation boundaries
    and handle intentional registry transitions without losing original generations;
    admission alone is not safe dispatch. Extend real registry/runtime race tests.

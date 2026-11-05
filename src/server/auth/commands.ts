@@ -26,6 +26,7 @@ interface AdmissionRecord {
   readonly recheck: () => void;
   readonly policy?: RuntimeWorkspacePolicy;
   readonly sessionFile?: string;
+  readonly closeWorkspaceRecheck?: () => void;
 }
 
 function freeze(value: unknown): void {
@@ -77,6 +78,7 @@ export class CommandAuthorization {
     let workspaceId: string | undefined;
     let policy: RuntimeWorkspacePolicy | undefined;
     let sessionFile: string | undefined;
+    let closeWorkspaceRecheck: (() => void) | undefined;
 
     const workspace = (id: string): void => {
       const access = this.#authorization.requireWorkspaceAccess(sessionId, id);
@@ -104,6 +106,13 @@ export class CommandAuthorization {
       workspaceId = access.workspaceId;
       sessionFile = access.sessionFile;
       recheck();
+      if (command.type === "conversation.close") {
+        // Capture before execution, in the SAME synchronous turn as the original
+        // conversation recheck. An intentional removal may retire live identity,
+        // never the original workspace/session/membership-generation checks.
+        const originalWorkspace = this.#authorization.requireWorkspaceAccess(sessionId, access.workspaceId);
+        closeWorkspaceRecheck = () => this.#authorization.recheck(originalWorkspace);
+      }
       return access.workspaceId;
     };
     const interactive = (id: string): void => {
@@ -198,12 +207,28 @@ export class CommandAuthorization {
       sessionId, recheck,
       ...(policy === undefined ? {} : { policy }),
       ...(sessionFile === undefined ? {} : { sessionFile }),
+      ...(closeWorkspaceRecheck === undefined ? {} : { closeWorkspaceRecheck }),
     });
     return admission;
   }
 
   /** Recheck at execution, after waits and before delivery; copied receipts fail. */
   recheck(admission: CommandAdmission): void { this.#record(admission).recheck(); }
+
+  /**
+   * Original workspace receipt for the close executor's post-removal phase ONLY.
+   * This does not authorize a transition: the executor must pin the live identity,
+   * use recheck(admission) until registry removal commits, then verify absence.
+   * No fresh post-IO grant is acquired. Other command types cannot use this seam.
+   */
+  closeWorkspaceRecheck(admission: CommandAdmission): () => void {
+    const record = this.#record(admission);
+    record.recheck();
+    if (admission.command.type !== "conversation.close" || !record.closeWorkspaceRecheck) {
+      throw new AppError(ERROR_CODES.INVALID_COMMAND);
+    }
+    return record.closeWorkspaceRecheck;
+  }
 
   /** Parent-only session digest handle for guarded executors. NEVER serialize. */
   sessionHandle(admission: CommandAdmission): string {

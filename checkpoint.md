@@ -6,10 +6,11 @@ The user requested: read `./design.md`, start implementation, and work increment
 The complete design has been read. It specifies built-in authentication, workspace
 RBAC, scoped retrieval, persistent message attribution, and browser/deployment changes.
 
-Eight increments now implement **part of work packages 1–2 plus workspace-bound agent
+Eleven increments now implement **part of work packages 1–2 plus workspace-bound agent
 history tools and an unmounted authorized browser retrieval adapter from package 4,
-and local real-sandbox credential-path verification**. Account/session primitives, membership storage,
-authorization helpers, auth-file path protection, HTTP/WebSocket auth admission,
+unmounted explicit-audience outbound, role-safe projection and command-admission adapters
+from package 3, and local real-sandbox credential-path verification**. Account/session primitives,
+membership storage, authorization helpers, auth-file path protection, HTTP/WebSocket auth admission,
 and own-workspace agent retrieval are verified. The v10 migration, workspace guards,
 configured credential-path protection, and workspace-bound tools are integrated;
 authentication and RBAC are **not integrated into the running application**.
@@ -43,6 +44,24 @@ Continue incrementally.
   It is **not mounted** by existing HTTP routes. Its results include server-only
   final-delivery `recheck()` callbacks that future callers must invoke immediately
   before sending. Existing browser search/status remain global and unchanged.
+- `AuthorizedOutbound` now provides standalone explicit audiences, original-request
+  checks and per-frame authorization receipts through flow-control queues. It is
+  **not used by production protocol sends/broadcasts**. Raw outbound flow control now
+  supports synchronous delivery checks, but existing callers still pass none. Membership
+  subscription removal, access-change notices, production role projections and command
+  enforcement remain undone. Bytes already passed to ws/the network cannot be retracted.
+- `RoleProjections` now supplies standalone explicit admin/user configuration and
+  workspace views with original collection receipts, including empty sets. The new
+  `user.workspaces` frame requires its own `workspace-list` audience and the original
+  projection recheck through outbound queues. It is **not sent by production routes/
+  protocol**; current full config/workspace payloads and command response typing are
+  unchanged. Browser rendering and access-change/resync notices remain undone.
+- `CommandAuthorization` now supplies standalone deny-by-default admission for every
+  current command, trusted ownership/runtime checks, detached command snapshots and
+  original receipt rechecks. It is **not called by production dispatch** and is not
+  an authorized executor: guarded IO/side effects, intentional registry transitions,
+  membership commands and original final-delivery enforcement remain integration work.
+  Users cannot use its conversation-abort admission to control job-owned runs.
 - Do not expose this intermediate state as an authenticated multi-user application.
 - Do not introduce an absent-auth-service anonymous-admin fallback during integration.
 
@@ -385,6 +404,130 @@ this adapter must replace their raw service access during coherent auth integrat
 It does not implement HTTP command RBAC, live conversation ownership or image access.
 Already-admitted/dispatched model work is not cancelled by these authorization checks.
 
+### Increment 9: explicit outbound audiences and guarded queues (not production-mounted)
+
+- New `src/server/auth/outbound.ts`: `AuthorizedOutbound` requires an active server
+  session digest handle, authorization, sessions and membership notifications for
+  each socket. No absent-service/anonymous principal or default broadcast audience.
+  - Authenticated-wide frames are limited to ready/shutdown notices; full workspace
+    configuration and all job payloads are admin-only. History/state/conversation
+    events require current workspace access and matching envelope/nested identities.
+    Unknown audiences/types, malformed wire payloads and extra fields fail closed.
+  - Ack/error frames require exact request-recipient correlation and a synchronous
+    original-request recheck. All correlated data results also require the original
+    request's receipt check; a newly acquired grant alone misses IO revoke/regrant.
+    Trusted source resolution and safe role/error projections remain caller duties.
+  - Closed wire snapshots are detached from producer objects before policy selection;
+    queued audience/callback identities are captured. Coalescing cannot retain an old
+    check for new bytes or change payload ownership. Native async checks fail closed
+    without leaving rejected promises unhandled.
+  - Workspace receipts survive enqueue through final synchronous `ws.send` admission.
+    Session revocation disposes its flow; membership notifications eagerly discard
+    stale application frames, including conservative unrelated user generations.
+    Policy/readiness changes are also checked during backpressure and final writes.
+    Admins ignore membership-only generations; other device sessions survive logout.
+- `src/server/outbound-flow.ts`: optional parent-owned synchronous checks at admission
+  and immediately before socket writes, queue pruning while blocked, exact byte
+  accounting during synchronous expiry/disposal, and preserved coalescing/budgets/
+  ordering/slow-client behavior. Existing raw unguarded callers stay on the original
+  constant-time enqueue path; raw flow control is not an authentication service.
+- **32 new tests**: new `auth-outbound.test.ts` (26) and six flow-control cases.
+  Real SQLite memberships/workspaces and real sessions with deterministic pressure;
+  disjoint users/admins/duplicate conversation IDs, missing audiences, role payloads,
+  nested mismatches, stale original receipts, revoke/regrant, logout/rotation/expiry,
+  device isolation, policy/readiness changes, snapshots and coalescing. A real
+  HTTP-upgrade/WebSocket fixture composes `AuthTransport` cookie/session binding and
+  this adapter, proving revoked blocked bytes are not sent and other clients continue.
+  The fixture issues explicit synthetic test sessions; it does not verify passwords.
+
+The adapter is **not mounted** by `WebSocketProtocol`. Existing command execution,
+subscriptions and broadcasts still lack auth/RBAC. No production startup/HTTP/protocol
+wiring, UI, access-change notifications or attribution were added. Future integration
+must route every send/broadcast/shutdown frame through this adapter, supply original
+request receipts, clear revoked subscriptions and resynchronize/retry discarded results.
+This component never aborts shared work; `AuthTransport` owns session socket teardown.
+Bytes already handed to ws/network cannot be recalled. Real authenticated ordinary-user
+runtime/HTTP/image boundaries remain unverified; previous sandbox path gates are not
+repeated by these transport tests.
+
+### Increment 10: role-safe projections and user list delivery (not production-mounted)
+
+- New `src/server/auth/projections.ts`: `RoleProjections` requires authorization,
+  the same trusted workspace repository, and a parent-owned public-settings supplier.
+  Every call takes an active server session digest handle, never client role/scope.
+  - Config returns the new role-discriminated `{ role, config }` contract. Admins
+    retain full public settings. Users receive explicit image limits, search lifecycle
+    capabilities and static disclosure codes, without reading/serializing admin-only
+    settings or copying unexpected nested search diagnostics.
+  - Workspace lists capture the complete authorization collection (sorted by ID).
+    Admins retain full summaries; `user.workspaces` includes identity/name,
+    availability, effective sandbox/network mode, boolean HTTP/history-tool
+    capabilities and stable disclosures. No host/session paths, mounts, policy sets,
+    destination rules, arbitrary tool catalogs or membership/account enumeration.
+  - Closed-schema, detached, recursively frozen snapshots return `{ response,
+    recheck }`. Callers must send only `response` and preserve `recheck` for final
+    delivery. Empty/multi-workspace views keep original generation/fingerprint checks.
+- `src/shared/protocol.ts`: separate user config/workspace schemas, role-config
+  response union, disclosure codes, and distinct closed `user.workspaces` frame.
+  Existing command response mappings remain unchanged until coherent dispatch/UI
+  integration; the production dispatcher still returns its original full views.
+- `src/server/auth/outbound.ts`: explicit `workspace-list` audience for user-only
+  complete-set views. Rejects foreign, duplicate, missing, full-admin and other-audience
+  payloads. Requires original projection rechecks for **every** list, correlated or
+  not, captures another collection receipt at admission, and retains both through
+  final writes. Membership invalidation eagerly drops stale queued/empty lists.
+- **28 new tests**: `auth-projections.test.ts` (18) plus ten outbound collection
+  cases. Real SQLite memberships/workspaces and sessions, deterministic pressure;
+  disjoint/admin/empty scopes, never-touch admin fields, nested allowlists/freeze,
+  sanitized settings errors, original receipts, complete-set validation, pre-enqueue
+  and blocked revoke/regrant, hidden-setting changes, logout/expiry and sandbox outage.
+
+This prerequisite does not mount production startup/auth/config/commands/delivery,
+change browser UI, implement membership commands/subscription removal/access-change
+notices, or add attribution. Stable disclosure codes need future browser text/rendering.
+Conversation/history/image payloads still require trusted object authorization, not
+just role projections. No authentication or ordinary-user rollout is enabled.
+
+### Increment 11: deny-by-default command admission (not production-mounted)
+
+- New `src/server/auth/commands.ts`: `CommandAuthorization` requires authorization,
+  the same trusted registry's job-owner source, and an active server session digest
+  handle on every admission. There is no client principal/scope or absent-service path.
+  - Explicit exhaustive policy for all **25 current commands**: workspace CRUD and
+    every job command/read are admin-only; workspace lists keep complete-set receipts
+    including empty sets; history requires current workspace access.
+  - Conversations use trusted registry/scoped canonical history ownership. Mismatched
+    workspace pairs fail before history/runtime IO; persisted open/delete require
+    explicit workspace scope and cannot use cached listings. Shared members keep all
+    permitted chat actions without per-author ownership checks.
+  - Create/open/fork/rewind require fresh runtime policy admission, checking original
+    receipts on successful and failed IO, policy identity and user sandbox profile.
+    No sandbox failure fallback. Admitted policies/canonical persisted paths remain
+    in private records and are available only through rechecking server-only getters.
+  - Existing interactive job-owner rules are checked at admission and recheck. Users
+    may read job output but cannot use conversation abort to reach the job service;
+    admins retain that abort behavior. Other job-owned mutations stay busy for both.
+  - Closed-schema detached recursively frozen command snapshots, safe principals and
+    private WeakMap receipts. Copied/other-service receipts fail; later rechecks catch
+    logout/expiry, revoke/regrant, policy/outage, registry replacement and job ownership.
+- New `tests/unit/auth-commands.test.ts`: **58 tests**, real SQLite/workspaces/
+  memberships, real accounts/sessions/scoped history, controlled runtime/history IO.
+  Every wire command is exercised for admin/assigned/disjoint users. Covers injection,
+  snapshots, receipt forgery, empty sets, fresh persisted ownership, shared mutations,
+  job control, policy faults and queued/admission races. No command mutation executes
+  in these tests; fake execution callbacks prove stale receipts reject before action.
+
+This is **admission only**, not production command enforcement. The legacy dispatcher
+still lacks guarded reads/mutations after its awaits and must not be wrapped with just
+one pre-dispatch check. Future execution must use the exact frozen command, recheck
+before protected actions/after waits and preserve original receipts through outbound
+queues. Intentional open/close/rewind invalidates conversation identity receipts too;
+handle those transitions explicitly without reacquiring grants and losing original
+session/workspace/generation checks. No startup/HTTP/protocol/delivery/UI/attribution
+wiring, membership commands or subscription/access-change notices are introduced.
+No authenticated multi-user rollout is enabled, and real authenticated ordinary-user
+runtime/HTTP/image boundaries remain unverified.
+
 ### Local helper
 
 - `scripts/hash-password.mjs`
@@ -425,7 +568,58 @@ Login admission tests mock native password work; separate tests exercise the rea
 
 ## Verification completed
 
-Latest checks for increment 8:
+Latest checks for increment 11:
+
+- `npm run test:unit`: **100 files, 1,800 tests passed**.
+- `npm run typecheck` and `npm run build:server`: passed.
+- Additional strict NodeNext typecheck for new `auth-commands.test.ts`: passed using
+  the flags documented below.
+- Targeted integration: conversation-runtime, workspace-startup, server-protocol,
+  server-smoke, jobs-protocol and search-api: **6 files, 54 tests passed**.
+- `git diff --check`: passed.
+
+Not run: full integration/browser/SDK/native/PostgreSQL/real-sandbox release suites,
+opt-in stress, Node 22 or arm64. Existing real-sandbox gates were not repeated; no
+worker/path-protection changes. No `.env` reads/changes, production accounts/database/
+provider access, restart or deployment. Production auth/RBAC/command/outbound wiring
+remains undone. Standalone admission tests are not ordinary-user runtime verification.
+
+Historical checks for increment 10:
+
+- `npm run test:unit`: **99 files, 1,742 tests passed**.
+- `npm run typecheck` and `npm run build:server`: passed.
+- Additional strict NodeNext typecheck for new `auth-projections.test.ts` and touched
+  `auth-outbound.test.ts`: passed using the flags documented below.
+- Targeted integration: conversation-runtime, workspace-startup, server-protocol,
+  server-smoke, jobs-protocol and search-api: **6 files, 54 tests passed**.
+- `git diff --check`: passed.
+
+Not run: full integration/browser/SDK/native/PostgreSQL/real-sandbox release suites,
+opt-in stress, Node 22 or arm64. Existing real-sandbox gates were not repeated; no
+worker/path-protection changes. No `.env` reads/changes, production accounts/database/
+provider access, restart or deployment. Production authentication/RBAC and outbound
+adapters remain unwired. Standalone role projections/queues are not evidence of
+complete ordinary-user HTTP/WebSocket/runtime isolation.
+
+Historical checks for increment 9:
+
+- `npm run test:unit`: **98 files, 1,714 tests passed**.
+- `npm run typecheck` and `npm run build:server`: passed.
+- Additional strict NodeNext typecheck for `auth-outbound.test.ts` and
+  `outbound-flow.test.ts`: passed using the flags documented below. The existing
+  outbound fake socket received two small strict-type fixes (state/optional values).
+- Targeted integration: conversation-runtime, workspace-startup, server-protocol,
+  server-smoke, jobs-protocol and search-api: **6 files, 54 tests passed**.
+- `git diff --check`: passed.
+
+Not run: full integration/browser/SDK/native/PostgreSQL/real-sandbox suites, opt-in
+resource stress, Node 22 or arm64. Previous real-sandbox gates were not repeated;
+workers/path protection are unchanged. No `.env` reads/changes, production accounts/
+databases/provider access, restart or deployment. Production authentication/RBAC and
+outbound enforcement remain unwired. Standalone real-transport coverage is not proof
+of complete authenticated application isolation.
+
+Historical checks for increment 8:
 
 - `npm run test:unit`: **97 files, 1,682 tests passed**.
 - `npm run typecheck` and `npm run build:server`: passed.
@@ -572,7 +766,13 @@ increment; do not silently fold a broad Pi upgrade into attribution implementati
 
 ## Next recommended increment
 
-Begin required startup plus transport authentication, continuing incrementally:
+Continue toward required startup/transport authentication, incrementally. A bounded
+next step is an authorized command executor using `CommandAuthorization`: replace the
+legacy dispatcher's unguarded async IO/action gaps, explicitly handle intentional
+registry transitions while preserving original access generations, and test real
+registry/history mutation races. Do not mount admission alone around the legacy
+dispatcher. Admin membership commands and subscription revocation remain missing.
+Then integrate all boundaries coherently before enabling authenticated multi-user traffic:
 
 1. Read `design.md`, auth primitives/config/path authority, and the new standalone
    `AuthTransport`/wire schemas, then plan a coherent startup/HTTP/WebSocket enforcement
@@ -604,7 +804,19 @@ Existing refresh/rebuild routes must become admin-only. Do not pass client-owned
 scope options to the raw search service. The new
 boundary already implements cookie/origin/CSRF admission and session socket teardown;
 call its recheck helpers at command execution and final delivery in addition to current
-workspace authorization.
+workspace authorization. `AuthorizedOutbound` now supplies explicit audiences and
+per-frame receipt rechecks through application queues. Replace every raw protocol
+send/broadcast/shutdown path with it; correlated responses need the original request
+receipt, not just a fresh audience grant. Mount the new `RoleProjections` views before
+exposing workspace/config payloads to users: preserve `{ response, recheck }`, update
+command response typing/browser rendering, and send user lists only through the
+`workspace-list` audience with their original recheck. Existing full workspaces remain
+admin-only in the adapter. Remove revoked subscriptions and issue minimal access-change/
+resync notices.
+`CommandAuthorization` now provides exhaustive admission and original receipt checks,
+not protected execution. Its admitted command snapshot must be the one executed;
+use its trusted runtime/history context only with subsequent rechecks. Handle deliberate
+registry transitions without treating a new post-IO grant as the original authorization.
 Membership revocation and asynchronous delivery checks are essential, not UI-only work.
 
 Subsequent packages remain as specified in `design.md`: mount and verify authorized
@@ -614,6 +826,36 @@ fork tests; browser integration; and deployment/release gates. Own-workspace age
 tools are now integrated; do not regress them to principal-based/global scope.
 
 ## Working-tree notes
+
+Increment 11 began with all uncommitted increment-9/10 changes below already present;
+they were preserved. No commits were made. New files: `src/server/auth/commands.ts`
+and `tests/unit/auth-commands.test.ts`. Targeted documentation changes:
+`docs/auth-implementation.md` and this checkpoint. Production startup/HTTP/protocol/
+outbound wiring, shared schemas, dependencies, `design.md`, deployment configuration
+and browser code are unchanged by this increment. `.env` was neither read nor changed.
+No restart/deployment or production accounts/database/provider access.
+
+Historical working-tree notes:
+
+Increment 10 began with all uncommitted increment-9 changes below already present;
+they were preserved. No commits were made. New files: `src/server/auth/projections.ts`
+and `tests/unit/auth-projections.test.ts`. Targeted changes: shared protocol schemas,
+previously untracked auth outbound source/tests, `docs/auth-implementation.md` and this
+checkpoint. Production startup/HTTP/protocol dispatch, dependencies, `design.md`,
+deployment configuration and browser code are unchanged. `.env` was neither read nor
+changed. No restart/deployment or production accounts/database/provider access.
+
+Historical working-tree notes:
+
+Increment 9 began with a clean working tree containing prior increments. No commits
+were made. New files: `src/server/auth/outbound.ts`, `tests/unit/auth-outbound.test.ts`.
+Targeted changes: `src/server/outbound-flow.ts`, `tests/unit/outbound-flow.test.ts`,
+`docs/auth-implementation.md`, and this checkpoint. Production startup/HTTP/protocol
+wiring, dependencies, `design.md`, deployment configuration and browser code are
+unchanged. `.env` was neither read nor changed. No service restart/deployment or
+production accounts/database/provider access.
+
+Historical working-tree notes:
 
 Increment 8 began with a clean working tree containing prior increments. No commits
 were made. New files: `src/server/search/access-scope.ts`,

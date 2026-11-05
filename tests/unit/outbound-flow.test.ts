@@ -12,10 +12,10 @@ import {
 import type { ServerMessage } from "../../src/shared/protocol.js";
 
 class FakeSocket implements OutboundSocket {
-  readyState = WebSocket.OPEN;
+  readyState: number = WebSocket.OPEN;
   bufferedAmount = 0;
   readonly sent: ServerMessage[] = [];
-  readonly closes: Array<{ code?: number; reason?: string }> = [];
+  readonly closes: Array<{ code: number | undefined; reason: string | undefined }> = [];
   readonly #callbacks: Array<(error?: Error) => void> = [];
 
   send(data: string, callback: (error?: Error) => void): void {
@@ -84,6 +84,96 @@ afterEach(() => {
 });
 
 describe("outbound WebSocket flow control", () => {
+  it("checks admission before serialization and fails closed on false, throws, and Promise values", async () => {
+    const socket = new FakeSocket();
+    const onError = vi.fn();
+    const flow = new OutboundFlowController(socket, { onError });
+    const toJSON = vi.fn(() => status(1));
+    const message = { ...status(1), toJSON };
+    flow.send(message, () => false);
+    flow.send(message, () => { throw new Error("private authorization detail"); });
+    flow.send(message, (() => Promise.resolve(true)) as unknown as () => boolean);
+    flow.send(message, (async () => { throw new Error("async denial"); }) as unknown as () => boolean);
+    await Promise.resolve();
+    expect(toJSON).not.toHaveBeenCalled();
+    expect(socket.sent).toEqual([]);
+    expect(onError).not.toHaveBeenCalled();
+    flow.dispose();
+  });
+
+  it("rechecks after serialization immediately before a direct socket write", () => {
+    const socket = new FakeSocket();
+    const flow = new OutboundFlowController(socket);
+    let allowed = true;
+    const message = { ...status(1), toJSON: () => { allowed = false; return status(1); } };
+    flow.send(message, () => allowed);
+    expect(socket.sent).toEqual([]);
+    expect(flow.queuedBytes).toBe(0);
+    flow.dispose();
+  });
+
+  it("discards unauthorized frames while blocked without waiting for drain", () => {
+    vi.useFakeTimers();
+    const socket = new FakeSocket();
+    socket.bufferedAmount = 100;
+    const flow = new OutboundFlowController(socket, { highWaterBytes: 100, pollIntervalMs: 10 });
+    let allowed = true;
+    flow.send(status(1), () => allowed);
+    expect(flow.queuedBytes).toBeGreaterThan(0);
+    allowed = false;
+    vi.advanceTimersByTime(10);
+    expect(flow.queuedBytes).toBe(0);
+    socket.bufferedAmount = 0;
+    vi.advanceTimersByTime(10);
+    expect(socket.sent).toEqual([]);
+    flow.dispose();
+  });
+
+  it("does not let revoked data consume the next frame's queue budget", () => {
+    const socket = new FakeSocket();
+    socket.bufferedAmount = 100;
+    const maxQueueBytes = Buffer.byteLength(JSON.stringify(status(1)));
+    const flow = new OutboundFlowController(socket, { highWaterBytes: 100, maxQueueBytes });
+    let allowed = true;
+    flow.send(status(1), () => allowed);
+    allowed = false;
+    flow.send(status(2), () => true);
+    expect(flow.queuedBytes).toBe(maxQueueBytes);
+    expect(socket.closes).toEqual([]);
+    flow.dispose();
+  });
+
+  it("coalescing retains the latest frame's check rather than inheriting an older grant", () => {
+    vi.useFakeTimers();
+    const socket = new FakeSocket();
+    socket.bufferedAmount = 100;
+    const flow = new OutboundFlowController(socket, { highWaterBytes: 100, pollIntervalMs: 10 });
+    let latestAllowed = true;
+    flow.send(toolUpdate(1, "first"), () => true);
+    flow.send(toolUpdate(2, "new"), () => latestAllowed);
+    latestAllowed = false;
+    socket.bufferedAmount = 0;
+    vi.advanceTimersByTime(10);
+    expect(socket.sent).toEqual([]);
+    expect(flow.queuedBytes).toBe(0);
+    flow.dispose();
+  });
+
+  it("handles synchronous disposal during queue pruning without negative accounting", () => {
+    const socket = new FakeSocket();
+    socket.bufferedAmount = 100;
+    const flow = new OutboundFlowController(socket, { highWaterBytes: 100 });
+    let disposeOnCheck = false;
+    flow.send(status(1), () => {
+      if (disposeOnCheck) { flow.dispose(); return false; }
+      return true;
+    });
+    disposeOnCheck = true;
+    flow.discardUnauthorized();
+    expect(flow.queuedBytes).toBe(0);
+    expect(socket.sent).toEqual([]);
+  });
+
   it("tracks ws and application-buffered bytes and drains in order", () => {
     vi.useFakeTimers();
     const socket = new FakeSocket();

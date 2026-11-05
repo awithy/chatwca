@@ -29,7 +29,11 @@ export interface OutboundFlowOptions {
   readonly onError?: (error: unknown) => void;
 }
 
+/** Synchronous parent-owned check. Only literal true permits a socket write. */
+export type OutboundDeliveryCheck = () => boolean;
+
 interface QueuedMessage {
+  readonly canDeliver?: OutboundDeliveryCheck;
   readonly data: string;
   readonly bytes: number;
   readonly coalesceKey?: string;
@@ -86,6 +90,7 @@ export class OutboundFlowController {
   #timer: ReturnType<typeof setTimeout> | undefined;
   #pumping = false;
   #disposed = false;
+  #hasDeliveryChecks = false;
 
   constructor(socket: OutboundSocket, options: OutboundFlowOptions = {}) {
     this.#socket = socket;
@@ -118,8 +123,12 @@ export class OutboundFlowController {
     return this.#queuedBytes;
   }
 
-  send(message: ServerMessage): void {
+  send(message: ServerMessage, canDeliver?: OutboundDeliveryCheck): void {
     if (this.#disposed || this.#socket.readyState !== WebSocket.OPEN) return;
+    if (!this.#allowed(canDeliver) || this.#disposed) return;
+    this.#hasDeliveryChecks ||= canDeliver !== undefined;
+    this.discardUnauthorized();
+    if (this.#disposed) return;
 
     let data: string;
     try {
@@ -128,8 +137,10 @@ export class OutboundFlowController {
       this.#onError(error);
       return;
     }
+    if (this.#disposed) return;
     const key = coalesceKey(message);
     const item: QueuedMessage = {
+      ...(canDeliver === undefined ? {} : { canDeliver }),
       data,
       bytes: Buffer.byteLength(data),
       ...(key === undefined ? {} : { coalesceKey: key }),
@@ -180,6 +191,24 @@ export class OutboundFlowController {
     this.#pump();
   }
 
+  /** Drop revoked application-buffered data, even while ws remains backpressured. */
+  discardUnauthorized(): void {
+    // Keep existing trusted/unguarded flows on their constant-time enqueue path.
+    if (this.#disposed || !this.#hasDeliveryChecks) return;
+    for (let index = 0; index < this.#queue.length;) {
+      const item = this.#queue[index]!;
+      const allowed = this.#allowed(item.canDeliver);
+      // Expiry checks can synchronously dispose this flow through a subscriber.
+      if (this.#disposed) return;
+      if (allowed) {
+        index += 1;
+      } else {
+        this.#queue.splice(index, 1);
+        this.#queuedBytes -= item.bytes;
+      }
+    }
+  }
+
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
@@ -206,6 +235,7 @@ export class OutboundFlowController {
     if (this.#pumping || this.#disposed) return;
     this.#pumping = true;
     try {
+      this.discardUnauthorized();
       while (
         this.#queue.length > 0 &&
         this.#socket.readyState === WebSocket.OPEN &&
@@ -222,7 +252,21 @@ export class OutboundFlowController {
     }
   }
 
+  #allowed(check: OutboundDeliveryCheck | undefined): boolean {
+    // The unguarded API remains trusted internal flow control, not authentication.
+    // Authenticated callers must use AuthorizedOutbound rather than this raw API.
+    if (check === undefined) return true;
+    try {
+      const result: unknown = check();
+      if (result instanceof Promise) void result.catch(() => undefined);
+      return result === true;
+    } catch { return false; }
+  }
+
   #write(item: QueuedMessage): void {
+    // Last synchronous boundary before ws owns these bytes. No await may intervene.
+    if (this.#disposed) return;
+    if (!this.#allowed(item.canDeliver) || this.#disposed || this.#socket.readyState !== WebSocket.OPEN) return;
     try {
       this.#socket.send(item.data, (error) => {
         if (error !== undefined && error !== null) this.#onError(error);

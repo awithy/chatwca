@@ -410,6 +410,29 @@ export const PublicConfigSchema = strictObject({
 });
 export type PublicConfig = Static<typeof PublicConfigSchema>;
 
+/** Stable disclosures, not administrator-defined paths, destinations or tool definitions. */
+export const UserDisclosureSchema = Type.Union([
+  Type.Literal("remote_provider_execution"),
+  Type.Literal("administrator_data_grants"),
+  Type.Literal("managed_egress"),
+]);
+
+/** Deliberately separate from the full, admin-only configuration contract. */
+export const UserConfigSchema = strictObject({
+  maxImages: Type.Integer({ minimum: 1 }),
+  maxImageBytes: Type.Integer({ minimum: 1 }),
+  maxTotalImageBytes: Type.Integer({ minimum: 1 }),
+  search: Type.Optional(PublicSearchConfigSchema),
+  disclosures: Type.Array(UserDisclosureSchema, { uniqueItems: true, maxItems: 3 }),
+});
+export type UserConfig = Static<typeof UserConfigSchema>;
+
+export const RoleConfigResponseSchema = Type.Union([
+  strictObject({ role: Type.Literal("admin"), config: PublicConfigSchema }),
+  strictObject({ role: Type.Literal("user"), config: UserConfigSchema }),
+]);
+export type RoleConfigResponse = Static<typeof RoleConfigResponseSchema>;
+
 export const CONVERSATION_TOOL_NAMES = Object.freeze(["conversation_search", "conversation_read"] as const);
 export const ConversationToolNameSchema = Type.Union([
   Type.Literal("conversation_search"), Type.Literal("conversation_read"),
@@ -476,6 +499,22 @@ export const WorkspaceSummarySchema = strictObject({
   policyIssue: WorkspacePolicyIssueSchema,
 });
 export type WorkspaceSummary = Static<typeof WorkspaceSummarySchema>;
+
+/** Read-only user view. No host paths, mounts, policy sets or tool catalog names. */
+export const UserWorkspaceSummarySchema = strictObject({
+  id: IdentifierSchema,
+  name: NonEmptyStringSchema,
+  available: Type.Boolean(),
+  usable: Type.Boolean(),
+  securityProfile: Type.Literal("workspace-sandboxed"),
+  networkPolicy: Type.Union([SandboxNetworkPolicySchema, Type.Null()]),
+  capabilities: strictObject({
+    httpTools: Type.Boolean(),
+    conversationHistory: Type.Boolean(),
+  }),
+  disclosures: Type.Array(UserDisclosureSchema, { uniqueItems: true, maxItems: 3 }),
+});
+export type UserWorkspaceSummary = Static<typeof UserWorkspaceSummarySchema>;
 
 export const ConversationOwnerSchema = strictObject({
   kind: Type.Literal("scheduled-job"),
@@ -864,6 +903,14 @@ export const WorkspacesMessageSchema = strictObject({
 });
 export type WorkspacesMessage = Static<typeof WorkspacesMessageSchema>;
 
+/** Distinct type prevents accidentally treating a full admin snapshot as a user view. */
+export const UserWorkspacesMessageSchema = strictObject({
+  type: Type.Literal("user.workspaces"),
+  requestId: Type.Optional(RequestIdSchema),
+  workspaces: Type.Array(UserWorkspaceSummarySchema),
+});
+export type UserWorkspacesMessage = Static<typeof UserWorkspacesMessageSchema>;
+
 export const HistoryMessageSchema = strictObject({
   type: Type.Literal("history"),
   requestId: Type.Optional(RequestIdSchema),
@@ -1180,6 +1227,7 @@ export const ServerMessageSchema = Type.Union([
   AcknowledgementMessageSchema,
   ErrorMessageSchema,
   WorkspacesMessageSchema,
+  UserWorkspacesMessageSchema,
   HistoryMessageSchema,
   StateMessageSchema,
   JobsMessageSchema,

@@ -437,6 +437,157 @@ tests, six targeted integration files (**54 tests**), and the full real-sandbox 
 browser UI, dependencies, deployments, or attribution changed. Disposable PostgreSQL,
 full integration/browser/SDK/native suites, Node 22 and arm64 were not verified here.
 
+## Increment 9: explicit outbound audiences and buffered-delivery prerequisite
+
+`src/server/auth/outbound.ts` adds `AuthorizedOutbound`, a required-session,
+per-socket adapter. **It is not mounted by the production protocol.** Existing
+broadcasts and command queues still use the original single-user trust model.
+Do not enable authentication/multi-user traffic until command, object, projection,
+subscription and delivery boundaries are integrated together.
+
+- Every send requires a server-owned audience. Authenticated-wide delivery is
+  restricted to minimal ready/shutdown notices. Full workspace configuration and
+  all job payloads require admin scope. History/state/conversation events require
+  the exact authorized workspace, including matching nested history/state identities.
+  Unknown types/audiences and malformed/extra wire fields fail closed.
+- Ack/error replies require an exact recipient request ID and a synchronous request
+  recheck. All correlated data responses also require the **original** request's
+  receipt check, in addition to fresh audience admission. Acquiring only a fresh
+  workspace grant after an await would miss a revoke/regrant during that wait.
+- Payload snapshots, audience inputs and callbacks are detached/captured before
+  queueing. Mutable producer objects, `toJSON` output or coalescing cannot change
+  queued bytes' workspace or substitute a different delivery check.
+- Workspace receipts remain attached to buffered frames. Session and membership
+  notifications discard unauthorized application-buffered bytes immediately.
+  Rechecks also run while backpressured and at the last synchronous boundary before
+  `ws.send`, catching logout/expiry, revoke/regrant, sandbox outages and policy changes.
+  The existing conservative global membership generation can discard unrelated user
+  frames; admins remain unaffected by membership-only changes. Future protocol/UI
+  integration must resynchronize/retry discarded responses and revision gaps.
+- Raw `OutboundFlowController` now accepts parent-owned synchronous checks and can
+  prune invalid queued frames, preserving byte budgets, adjacent-only coalescing,
+  ordering and slow-client behavior. False/throwing/async checks deny delivery; rejected
+  native promises are consumed without granting access. The existing unguarded API
+  is trusted internal flow control, **not** an anonymous-authentication fallback.
+  Authenticated protocol integration must use `AuthorizedOutbound` on every path.
+- Session revocation disposes only that device's outbound flow. The adapter never
+  aborts shared work or closes sockets on membership changes; `AuthTransport` still
+  owns session socket teardown. Bytes already handed to ws/the network cannot be
+  retracted. Producers still own trusted object resolution and safe payload/error
+  projections; this module does not authorize filesystem/runtime reads.
+
+Verification: **32 new tests** (26 adapter, six flow-control), including real SQLite
+workspaces/memberships and sessions, deterministic backpressure, disjoint users,
+admin-only payloads, nested identities, stale request receipts, coalescing, session
+rotation/device isolation, reentrant expiry/disposal and policy/readiness races.
+A real HTTP-upgrade/WebSocket fixture composes `AuthTransport` cookie/session binding
+with the adapter and verifies revoked blocked deliveries and unaffected clients.
+Passwords are not verified in this fixture; explicit synthetic test sessions are
+issued by the real session service. Full unit suite: **98 files, 1,714 tests**.
+Normal typecheck/server build, additional strict NodeNext checks for both touched
+unit test files and six targeted integration files (**54 tests**) passed. Production
+startup/protocol/HTTP routes, UI, dependencies and attribution remain unchanged.
+
+## Increment 10: role-safe workspace/config projections (not production-mounted)
+
+`src/server/auth/projections.ts` adds `RoleProjections`, requiring the existing
+`AuthorizationService`, the same trusted workspace repository, and a parent-owned
+public-settings supplier. Each call requires an active AuthTransport-derived session
+handle. There is no client role/scope input or absent-service fallback.
+
+- Admin configuration retains the full existing public settings. User configuration
+  explicitly selects image limits, search lifecycle capabilities and stable disclosure
+  codes. It does not touch/serialize admin-only settings or copy unexpected nested
+  search diagnostics. New `RoleConfigResponseSchema` distinguishes the two views.
+- Workspace lists use the authorization service's complete current set, sorted by ID.
+  Admins retain full workspace summaries. The distinct `user.workspaces` wire type
+  contains only identity/name, availability, effective sandbox/network mode, boolean
+  tool capabilities and static disclosures. It omits host/session paths, mount grants,
+  policy-set identifiers/destinations, tool catalog definitions and memberships.
+- Outputs are detached, recursively frozen, closed-schema snapshots. Each result is
+  `{ response, recheck }`; callers must deliver only `response` and run the original
+  `recheck` immediately before sending. Empty lists retain collection receipts too.
+  Logout/expiry, revoke/regrant, policy changes and sandbox outages invalidate views.
+- `AuthorizedOutbound` now accepts an explicit `workspace-list` audience only for
+  closed user workspace-list frames with exactly the recipient's current complete
+  set. Every such frame requires the original projection recheck, including
+  uncorrelated/empty broadcasts. Its own collection receipt survives enqueue through
+  final delivery, and membership notifications eagerly discard stale queued lists.
+  Full workspace frames remain admin-only; other audiences cannot carry user lists.
+
+Disclosure codes intentionally require future browser text/rendering; they are not
+arbitrary administrator-provided warning strings. These views do not sanitize existing
+conversation payloads or historical content. Conversation history/state/images still
+need trusted object authorization. The existing production `/api/config`, command
+response mapping/dispatcher, broadcasts and browser remain unchanged; these new views
+are not sent by them. No membership commands, access-change notices/subscription cleanup,
+startup auth mounting or attribution are introduced by this increment.
+
+Verification: **28 new tests** (18 projection/schema cases, 10 outbound collection
+cases), using real SQLite workspaces/memberships and sessions plus deterministic
+backpressure. Coverage includes disjoint/admin/empty views, strict field allowlists,
+never-touch admin settings, safe invalid settings, frozen nested snapshots, complete-set
+checks, original receipts, revoke/regrant before enqueue and while blocked, logout,
+expiry, sandbox outages and invisible workspace-setting changes. Full unit suite:
+**99 files, 1,742 tests**. Typecheck/server build, strict NodeNext checks for the new
+and touched auth test files, and six targeted integration files (**54 tests**) passed.
+This is standalone projection/queue verification, not authenticated production HTTP
+or ordinary-user runtime isolation. Full browser/SDK/native/real-sandbox/PostgreSQL
+release suites were not run in this increment.
+
+## Increment 11: deny-by-default command admission (not production-mounted)
+
+`src/server/auth/commands.ts` adds `CommandAuthorization`, requiring the existing
+`AuthorizationService` and the same trusted registry's job-ownership source. Every
+admission requires an active AuthTransport-derived session digest handle. It has no
+client principal/scope or absent-service fallback.
+
+- Every one of the **25 current command types** has an explicit policy. Workspace
+  CRUD and all job commands (including reads/diagnostics) require admin. Workspace
+  listings capture complete-set receipts, including empty sets; history listing
+  requires current workspace access. A compile-time exhaustive switch and complete
+  wire-schema test fixtures require deliberate policy updates for new commands.
+- Conversation ownership comes only from live registry identity or fresh scoped
+  canonical history. Explicit workspace/conversation mismatches fail before history
+  or runtime IO. Persisted open/delete need their supplied workspace; live actions
+  cannot guess a persisted ID or use cached history as authority. All members retain
+  permitted shared conversation actions, regardless of the original author.
+- Create/open/fork/rewind require fresh filesystem/runtime policy admission, preserving
+  original receipts across both successful and failed IO. Wrong-workspace or
+  unrestricted user policies fail closed; sandbox errors never become fallback.
+- Existing interactive job-ownership restrictions are checked at admission and on
+  subsequent receipt rechecks. Users may read job conversations, but may not use
+  `conversation.abort` to delegate to the job service. Admins retain that existing
+  abort path; other job-owned interactive mutations remain busy for both roles.
+- Commands are validated, detached and recursively frozen before IO. Future execution
+  must use the receipt's exact snapshot. Private WeakMap records reject copied or
+  other-service receipts and retain admitted runtime policies/canonical history files
+  outside the receipt projection. Server-only context getters recheck access too.
+- Rechecks detect logout/expiry, revoke/regrant, policy/readiness changes, registry
+  replacement and a newly active job owner. The component does not execute commands,
+  read message/image bytes, construct workers or make the legacy dispatcher safe.
+
+**Integration constraint:** call `recheck` before every protected action and after
+relevant waits, not only before calling the current dispatcher. Preserve original
+receipts through outbound queues. Deliberate open/close/rewind transitions invalidate
+conversation identity receipts too; an authorized executor must explicitly handle
+its own transitions while retaining original workspace/session/generation checks.
+Reacquiring fresh access after IO is not a safe substitute. Membership commands,
+production dispatch/HTTP/startup/outbound wiring, subscription cleanup, browser UI and
+attribution remain undone. No authenticated multi-user rollout is enabled.
+
+Verification: **58 new tests** in `tests/unit/auth-commands.test.ts`, using real SQLite
+workspaces/memberships, account/session services and scoped history, with controlled
+policy/history IO. Covers every current command for admin/assigned/disjoint users,
+closed schemas/injected identity/author/scope, snapshot mutation, forged receipts,
+empty lists, trusted persisted paths, shared deletion, job control, runtime policy
+identity/failure and admission/queued-recheck races. These are standalone admission
+checks, not production command execution or real ordinary-user runtime verification.
+Full unit suite: **100 files, 1,800 tests**. Typecheck/server build, an additional strict
+NodeNext check for the new test file and six targeted integration files (**54 tests**)
+passed. Full integration/browser/SDK/native/PostgreSQL/real-sandbox release suites were
+not run; production behavior and worker/path protection are unchanged.
+
 ### Next increments (not implemented)
 
 1. Required startup integration with one validated account/path identity, startup
@@ -445,8 +596,15 @@ full integration/browser/SDK/native suites, Node 22 and arm64 were not verified 
    make ordinary-user traffic available with authentication alone. Existing
    production fixtures must supply explicit identities—never add an absent-service
    anonymous-admin fallback.
-2. Per-command RBAC, safe role-aware projections, audience-aware buffered delivery,
-   authorization generations, and membership revocation.
+2. Integrate `CommandAuthorization` with an authorized executor that rechecks at
+   protected IO/mutation boundaries and handles intentional registry transitions
+   without losing original generations; admission alone is not safe dispatch.
+   Add admin membership commands. Mount `RoleProjections` for HTTP config
+   and per-principal workspace lists (including command response typing and browser
+   rendering), preserving each original final-delivery recheck. Wire
+   `AuthorizedOutbound` into every protocol send/broadcast/shutdown path, remove
+   revoked subscriptions, issue access-change notices, and resynchronize affected
+   clients. Preserve original request receipts across waits and outbound queues.
 3. Mount the new authorized browser-search adapter with authenticated HTTP routes,
    admin-only refresh/rebuild, and explicit final-response rechecks. Add real HTTP
    and disposable PostgreSQL adversarial verification. Preserve the integrated
@@ -456,6 +614,6 @@ full integration/browser/SDK/native suites, Node 22 and arm64 were not verified 
    and adversarial integration/browser/SDK/native/sandbox release gates.
 
 `design.md` remains the specification. The path checks above are not authentication
-or workspace RBAC. Full workspace isolation, outbound revocation and attribution are
-not implemented yet. Credential-path attacks now have local real-sandbox coverage;
+or workspace RBAC. Full workspace isolation, production outbound revocation and
+attribution are not implemented yet. Credential-path attacks now have local real-sandbox coverage;
 repeat these gates after production-auth integration and on each deployment target.

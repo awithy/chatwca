@@ -6,10 +6,10 @@ The user requested: read `./design.md`, start implementation, and work increment
 The complete design has been read. It specifies built-in authentication, workspace
 RBAC, scoped retrieval, persistent message attribution, and browser/deployment changes.
 
-Twelve increments now implement **part of work packages 1–2 plus workspace-bound agent
+Thirteen increments now implement **part of work packages 1–2 plus workspace-bound agent
 history tools and an unmounted authorized browser retrieval adapter from package 4,
 unmounted explicit-audience outbound, role-safe projection, command-admission and bounded
-history-command execution adapters from package 3, and local real-sandbox credential-path
+history/live-state/rename execution adapters from package 3, and local real-sandbox credential-path
 verification**. Account/session primitives,
 membership storage, authorization helpers, auth-file path protection, HTTP/WebSocket auth admission,
 and own-workspace agent retrieval are verified. The v10 migration, workspace guards,
@@ -60,15 +60,22 @@ Continue incrementally.
 - `CommandAuthorization` now supplies standalone deny-by-default admission for every
   current command, trusted ownership/runtime checks, detached command snapshots and
   original receipt rechecks. It is **not called by production dispatch** and is not
-  an authorized executor: guarded IO/side effects, intentional registry transitions,
-  membership commands and original final-delivery enforcement remain integration work.
+  an authorized executor: most guarded IO/side effects, intentional registry transitions,
+  membership commands and production final-delivery enforcement remain integration work.
   Users cannot use its conversation-abort admission to control job-owned runs.
 - `HistoryCommandExecutor` now executes **history.list and conversation.delete only**
   with original command receipts at internal history IO/cache/unlink boundaries and
-  final-delivery callbacks. It is **not called by production dispatch**. All other
-  authorized execution, registry transitions and runtime race coverage remain undone.
+  final-delivery callbacks. It is **not called by production dispatch**. Most other
+  authorized execution and registry transitions remain undone.
   Raw SessionHistory APIs without guards remain trusted internal operations, not an
   authenticated transport path. An already-admitted unlink is not undone on revocation.
+- `LiveCommandExecutor` now executes **conversation.state and conversation.rename only**
+  with internal registry IO/persistence/publication guards and original final-delivery
+  receipts. `AuthorizationService` pins original live Pi session/file identity too,
+  including queued same-record replacements. It is **not called by production dispatch**.
+  Other registry transitions, prompts, abort/job control, role-safe conversation views
+  and production transport/outbound integration remain undone. Already-admitted renames
+  are not rolled back on revocation. Guardless registry methods are trusted internal APIs.
 - Do not expose this intermediate state as an authenticated multi-user application.
 - Do not introduce an absent-auth-service anonymous-admin fallback during integration.
 
@@ -572,6 +579,44 @@ ordinary-user runtime/HTTP tests. Revocation after an admitted unlink suppresses
 completion/refresh/delivery; it cannot undo that shared side effect. Full application
 command enforcement and all prior multi-user rollout warnings remain in force.
 
+### Increment 13: guarded live state and rename (not production-mounted)
+
+- New `src/server/auth/live-commands.ts`: `LiveCommandExecutor` requires genuine
+  `CommandAuthorization` admissions and the same trusted registry. Executes only
+  **conversation.state and conversation.rename**, using frozen commands. Copied or
+  foreign receipts and unsupported commands fail closed with no legacy fallback.
+  - Rechecks before protected work, on successful/failed waits, before serialization
+    and through returned `{ response, recheck }` envelopes. Detached deeply frozen
+    states retain original workspace/session/generation and exact live Pi identity
+    through final-delivery queues. Rename reports the affected workspace for future
+    guarded history/search invalidation; callers retain those integration duties.
+- `src/server/conversation-registry.ts`: optional synchronous parent-only guards on
+  state/rename. Captures callbacks and pins registry record, Pi session and session
+  file across IO. Rechecks around `access`, durability/title/LRU updates, history
+  refresh, serialization and immediately before native Pi `appendSessionInfo`.
+  Async/non-void guards fail closed. History refresh callbacks may receive/forward
+  original guards into `SessionHistory`; revocation is not swallowed as best-effort
+  failure. Background refreshes stay trusted shared work, not submitter-scoped work.
+- `src/server/auth/authorization.ts`: snapshots original live Pi session/file values
+  (not just a mutable record reference), detecting same-record replacements while
+  commands are queued. Intentional transitions still require explicit execution.
+- **37 new tests** in `tests/unit/auth-live-commands.test.ts`: real SQLite workspaces,
+  memberships/accounts/sessions, actual registry and pinned Pi runtimes/JSONL. Model
+  responses and sandbox worker startup are synthetic; no real sandbox processes or
+  production provider access. Shared/disjoint/admin access, queued and successful/
+  failed IO revocation/logout/expiry/outage/settings races, history-cache publication,
+  final append checks/faults, post-rename revocation, no-op rename, close/same-record
+  identity races, frozen snapshots, malformed guards, forged receipts, job rules and
+  original final delivery are covered.
+
+This bounded executor is not mounted by production dispatch and does not implement
+registry transitions, prompt/abort execution, membership commands, subscriptions,
+role-safe conversation projection, startup/HTTP/WS/outbound wiring, UI or attribution.
+An already-admitted rename may persist before revocation; it is not undone, while
+later completion/refresh/delivery is suppressed. Guardless registry calls remain
+trusted internal APIs. These tests are not real ordinary-user sandbox/HTTP isolation
+verification. No authenticated multi-user rollout is enabled.
+
 ### Local helper
 
 - `scripts/hash-password.mjs`
@@ -612,7 +657,24 @@ Login admission tests mock native password work; separate tests exercise the rea
 
 ## Verification completed
 
-Latest checks for increment 12:
+Latest checks for increment 13:
+
+- `npm run test:unit`: **102 files, 1,875 tests passed**.
+- `npm run typecheck` and `npm run build:server`: passed.
+- Additional strict NodeNext typecheck for `auth-live-commands.test.ts` plus
+  `auth-history-commands.test.ts`, `auth-commands.test.ts` and
+  `auth-authorization.test.ts`: passed using the flags documented below.
+- Targeted integration: conversation-runtime, workspace-startup, server-protocol,
+  server-smoke, jobs-protocol and search-api: **6 files, 54 tests passed**.
+- `git diff --check`: passed.
+
+Not run: full integration/browser/SDK/native/PostgreSQL/real-sandbox release suites,
+opt-in stress, Node 22 or arm64. Worker/path protection unchanged; sandbox gates were
+not rerun. No `.env` reads/changes, production accounts/database/provider access,
+restart or deployment. Production authentication/RBAC remains unmounted. Standalone
+live state/rename execution is not complete authenticated runtime verification.
+
+Historical checks for increment 12:
 
 - `npm run test:unit`: **101 files, 1,838 tests passed**.
 - `npm run typecheck` and `npm run build:server`: passed.
@@ -828,11 +890,11 @@ increment; do not silently fold a broad Pi upgrade into attribution implementati
 ## Next recommended increment
 
 Continue toward required startup/transport authentication, incrementally. A bounded
-next step is extending authorized execution beyond the two guarded history commands
-using `CommandAuthorization`: replace registry-internal unguarded async IO/action gaps,
-explicitly handle intentional registry transitions while preserving original access
-generations, and test real registry/runtime mutation races. Do not mount admission alone around the legacy
-dispatcher. Admin membership commands and subscription revocation remain missing.
+next step is extending authorized execution beyond guarded history and live state/rename
+using `CommandAuthorization`: replace remaining registry-internal unguarded async IO/action
+gaps, explicitly handle intentional registry transitions while preserving original access
+generations, and extend real registry/runtime mutation races. Do not mount admission alone
+around the legacy dispatcher. Admin membership commands and subscription revocation remain missing.
 Then integrate all boundaries coherently before enabling authenticated multi-user traffic:
 
 1. Read `design.md`, auth primitives/config/path authority, and the new standalone
@@ -887,6 +949,16 @@ fork tests; browser integration; and deployment/release gates. Own-workspace age
 tools are now integrated; do not regress them to principal-based/global scope.
 
 ## Working-tree notes
+
+Increment 13 began with a clean working tree containing the previous increments.
+No commits were made. New files: `src/server/auth/live-commands.ts` and
+`tests/unit/auth-live-commands.test.ts`. Targeted changes: `ConversationRegistry`,
+`AuthorizationService`, `docs/auth-implementation.md` and this checkpoint. Production
+startup/HTTP/protocol/outbound wiring, shared schemas, dependencies, `design.md`,
+deployment configuration and browser code are unchanged. `.env` was neither read
+nor changed; no production accounts/database/provider access, restart or deployment.
+
+Historical working-tree notes:
 
 Increment 12 began with a clean working tree containing the previous increments.
 No commits were made. New files: `src/server/auth/history-commands.ts` and

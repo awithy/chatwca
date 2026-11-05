@@ -594,8 +594,8 @@ not run; production behavior and worker/path protection are unchanged.
 **`history.list` and `conversation.delete` only**. It requires a genuine
 `CommandAuthorization` receipt and the same trusted workspace/history services.
 Copied/foreign receipts and unsupported commands fail closed; there is no legacy
-fallback, client principal or absent-auth-service mode. Other command execution is
-still unimplemented in the authorized path.
+fallback, client principal or absent-auth-service mode. Other command execution was
+still unimplemented at this checkpoint; increment 13 adds live state/rename below.
 
 - Executes the frozen admitted command, rechecking after socket-queue waits, before
   protected IO, after successful/failed awaits, before serialization and at final
@@ -636,6 +636,59 @@ This increment is not evidence of authenticated ordinary-user runtime isolation.
 Full integration/browser/SDK/native/PostgreSQL/real-sandbox release gates were not run;
 no workers/path protection, dependencies, deployment configuration or `.env` changed.
 
+## Increment 13: guarded live state and rename (not production-mounted)
+
+`src/server/auth/live-commands.ts` adds `LiveCommandExecutor` for
+**`conversation.state` and `conversation.rename` only**. It requires a genuine
+`CommandAuthorization` receipt and the same trusted registry, executes only the
+frozen command, and fails closed on unsupported/copied/foreign admissions. No
+legacy dispatcher fallback or client principal is accepted.
+
+- `ConversationRegistry.getState` and `rename` accept parent-only synchronous
+  operation guards. Recheck before filesystem access, on successful/failed waits,
+  before durability/title/LRU updates and serialization, and immediately before
+  native Pi `appendSessionInfo`. Async/non-void guards fail closed; callbacks are
+  captured before IO. Unguarded methods remain trusted internal operations, not
+  authenticated transport paths.
+- Live records, Pi sessions and canonical session files are pinned across execution
+  and final delivery. `AuthorizationService` also snapshots the original live Pi
+  identity at admission, rejecting same-record session/file replacements while a
+  command is queued, rather than silently capturing the replacement at execution.
+- Registry history-refresh callbacks can accept the original operation guard and
+  must forward it through their own asynchronous IO/publication, e.g. into
+  `SessionHistory.refresh`. Revocation cannot be swallowed as a best-effort refresh
+  fault. Background refreshes remain trusted shared work, not scoped to the most
+  recent submitter; production event delivery still needs audience enforcement.
+- Results are detached and deeply frozen, with `{ response, recheck }` preserving
+  the original session/workspace/generation and exact live identity. Rename reports
+  its affected workspace for future guarded refresh/search invalidation. Callers
+  still own role-safe serialization, authorized subscriptions and final delivery.
+- All workspace members retain shared reads/renames; existing job-owner rules stay
+  intact. Job conversation output is readable, but neither role can interactively
+  rename an active job-owned runtime. An already-admitted rename can persist before
+  revocation; later completion/delivery is suppressed, not rolled back.
+
+Verification: **37 new tests** in `tests/unit/auth-live-commands.test.ts`, using real
+SQLite memberships/accounts/sessions, actual registry and pinned Pi runtimes/native
+JSONL persistence, synthetic model responses and sandbox worker startup (not real
+sandbox processes). Covers shared/disjoint/admin access, queued revoke/regrant,
+logout/expiry/outage/settings changes, successful/failed state IO, guarded history
+refresh/cache publication, final append admission and faults, post-rename revocation,
+no-op rename, close and same-record Pi identity races, frozen snapshots, forged
+receipts, job ownership, malformed guards and final-delivery checks. Full unit suite:
+**102 files, 1,875 tests passed**. Typecheck/server build, strict NodeNext checks for
+this suite plus authorization/admission/history execution suites, and six targeted
+integration files (**54 tests**) passed. Full integration/browser/SDK/native/
+PostgreSQL/real-sandbox release suites were not run; no `.env` reads or changes,
+production data/provider access, restart or deployment.
+
+Production startup/HTTP/WebSocket/dispatcher/outbound mounting remains undone.
+Create/open/fork/rewind/close need explicit authorized registry-transition execution;
+prompts need protected execution and persistent attribution. Membership commands,
+role-safe conversation projections, subscription cleanup and browser UI remain
+integration work. No authenticated multi-user rollout is enabled. Worker/path
+protection and deployment configuration are unchanged.
+
 ### Next increments (not implemented)
 
 1. Required startup integration with one validated account/path identity, startup
@@ -644,10 +697,10 @@ no workers/path protection, dependencies, deployment configuration or `.env` cha
    make ordinary-user traffic available with authentication alone. Existing
    production fixtures must supply explicit identities—never add an absent-service
    anonymous-admin fallback.
-2. Extend authorized execution beyond the two guarded history commands. Integrate
-   `CommandAuthorization` at registry-internal protected IO/mutation boundaries and
-   handle intentional registry transitions without losing original generations;
-   admission alone is not safe dispatch. Add real registry/runtime race tests.
+2. Extend authorized execution beyond guarded history and live state/rename. Integrate
+   `CommandAuthorization` at remaining registry-internal protected IO/mutation boundaries
+   and handle intentional registry transitions without losing original generations;
+   admission alone is not safe dispatch. Extend real registry/runtime race tests.
    Add admin membership commands. Mount `RoleProjections` for HTTP config
    and per-principal workspace lists (including command response typing and browser
    rendering), preserving each original final-delivery recheck. Wire

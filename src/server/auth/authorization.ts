@@ -9,6 +9,9 @@ import type { SessionService } from "./sessions.js";
 interface LiveConversation {
   readonly workspaceId: string;
   readonly securityProfile: RuntimeWorkspacePolicy["securityProfile"];
+  /** Pin replaceable Pi identity when exposed by the trusted live-ownership source. */
+  readonly session?: unknown;
+  readonly sessionFile?: string;
 }
 
 export interface AuthorizationOptions {
@@ -53,6 +56,8 @@ interface AccessRecord {
   readonly conversation?: {
     readonly id: string;
     readonly live: LiveConversation | undefined;
+    readonly session: unknown;
+    readonly sessionFile: string | undefined;
   };
 }
 
@@ -117,8 +122,10 @@ export class AuthorizationService {
     }
     if (record.conversation) {
       const current = this.#options.registry.get(record.conversation.id);
-      // A close/open/replacement of the registry identity requires new admission.
-      if (current !== record.conversation.live) throw new AppError(ERROR_CODES.ACCESS_CHANGED);
+      // Both record replacement and same-record Pi session/file replacement need
+      // new admission. Retaining a mutable record is not retaining its old identity.
+      if (current !== record.conversation.live || current?.session !== record.conversation.session ||
+        current?.sessionFile !== record.conversation.sessionFile) throw new AppError(ERROR_CODES.ACCESS_CHANGED);
       if (current) this.#requireLivePolicy(principal, access.workspaceId, current);
     }
   }
@@ -214,7 +221,9 @@ export class AuthorizationService {
       ...access, conversationId, ...(sessionFile === undefined ? {} : { sessionFile }),
     });
     this.#receipts.set(result, {
-      ...this.#receipts.get(access)!, conversation: { id: conversationId, live },
+      ...this.#receipts.get(access)!, conversation: {
+        id: conversationId, live, session: live?.session, sessionFile: live?.sessionFile,
+      },
     });
     return result;
   }

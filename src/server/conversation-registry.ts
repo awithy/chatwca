@@ -179,6 +179,26 @@ export type ConversationRegistryListener = (
   event: ConversationRegistryEvent,
 ) => void;
 
+/** Parent-only synchronous receipt for guarded live reads/mutations, never wire input. */
+export interface ConversationOperationGuard {
+  recheck(): void;
+}
+
+function captureOperationGuard(guard: ConversationOperationGuard | undefined): () => void {
+  if (guard === undefined) return () => undefined; // Trusted internal callers only.
+  if (!guard || typeof guard.recheck !== "function") throw new AppError(ERROR_CODES.FORBIDDEN);
+  const callback = guard.recheck.bind(guard);
+  const recheck = () => {
+    const result: unknown = callback();
+    if (result !== undefined) {
+      if (result instanceof Promise) void result.catch(() => undefined);
+      throw new AppError(ERROR_CODES.FORBIDDEN);
+    }
+  };
+  recheck();
+  return recheck;
+}
+
 export interface ConversationRegistryOptions {
   readonly runtimeFactory: PiRuntimeFactoryPort;
   /** Injectable wall clock for deterministic ownership/LRU tests. */
@@ -192,7 +212,7 @@ export interface ConversationRegistryOptions {
   /** Registry observers are isolated from Pi callbacks; failures are reported here. */
   readonly onListenerError?: (error: unknown) => void;
   /** Refreshes the Pi-native history projection after lifecycle changes. */
-  readonly refreshHistory?: (workspaceId: string) => void | Promise<void>;
+  readonly refreshHistory?: (workspaceId: string, guard?: ConversationOperationGuard) => void | Promise<void>;
 }
 
 function firstUserText(session: AgentSession): string | undefined {
@@ -323,7 +343,7 @@ export class ConversationRegistry {
   readonly #imageLimits: Readonly<ImageValidationLimits>;
   readonly #protectedImagePaths: () => readonly string[];
   readonly #onListenerError: (error: unknown) => void;
-  readonly #refreshHistoryCallback: (workspaceId: string) => void | Promise<void>;
+  readonly #refreshHistoryCallback: NonNullable<ConversationRegistryOptions["refreshHistory"]>;
   readonly #byId = new Map<string, ConversationRecord>();
   readonly #bySessionFile = new Map<string, ConversationRecord>();
   readonly #pendingOpens = new Map<string, Promise<ConversationRecord>>();
@@ -564,15 +584,13 @@ export class ConversationRegistry {
   }
 
   /** Build an authoritative snapshot and update access/LRU bookkeeping. */
-  async getState(conversationId: string): Promise<ConversationState> {
+  async getState(conversationId: string, guard?: ConversationOperationGuard): Promise<ConversationState> {
+    const recheck = this.#liveOperationCheck(conversationId, guard);
     const record = this.#required(conversationId);
-    if (this.#pendingCloses.has(record)) {
-      throw new AppError(ERROR_CODES.CONVERSATION_BUSY);
-    }
-
-    await this.#refreshDurability(record);
+    await this.#refreshDurability(record, guard === undefined ? undefined : { recheck });
+    recheck();
     this.#touch(record);
-    return {
+    const state: ConversationState = {
       id: record.id,
       workspaceId: record.workspaceId,
       sessionFile: record.sessionFile,
@@ -598,16 +616,17 @@ export class ConversationRegistry {
       effectiveConversationTools: [...record.effectiveConversationTools],
       ...(record.owner === undefined ? {} : { owner: record.owner }),
     };
+    recheck();
+    return state;
   }
 
   /** Persist a user-defined Pi session name and return the updated snapshot. */
-  async rename(conversationId: string, title: string): Promise<ConversationState> {
+  async rename(conversationId: string, title: string, guard?: ConversationOperationGuard): Promise<ConversationState> {
     this.#assertAcceptingWork();
+    const recheck = this.#liveOperationCheck(conversationId, guard);
     const record = this.#required(conversationId);
     this.#assertInteractiveMutation(record);
-    if (this.#pendingCloses.has(record)) {
-      throw new AppError(ERROR_CODES.CONVERSATION_BUSY);
-    }
+    const operationGuard = guard === undefined ? undefined : { recheck };
 
     const normalized = title.trim();
     if (
@@ -617,22 +636,28 @@ export class ConversationRegistry {
       throw new AppError(ERROR_CODES.INVALID_CONVERSATION_TITLE);
     }
     if (record.session.sessionManager.getSessionName()?.trim() === normalized) {
-      return this.getState(conversationId);
+      return this.getState(conversationId, operationGuard);
     }
 
     const previousTitle = record.title;
     try {
+      recheck(); // Final synchronous admission immediately before Pi persistence.
+      this.#assertInteractiveMutation(record);
       record.session.sessionManager.appendSessionInfo(normalized);
     } catch (error) {
+      recheck();
       throw toAppError(error, { source: "filesystem", target: "session" });
     }
 
+    recheck();
     this.#touch(record);
-    await this.#refreshDurability(record);
+    await this.#refreshDurability(record, operationGuard);
+    recheck();
     if (record.title === previousTitle) {
-      await this.#refreshHistory(record.workspaceId);
+      await this.#refreshHistory(record.workspaceId, operationGuard);
     }
-    return this.getState(conversationId);
+    recheck();
+    return this.getState(conversationId, operationGuard);
   }
 
   /** Resolve a browser image reference from this runtime's canonical active branch. */
@@ -1666,11 +1691,15 @@ export class ConversationRegistry {
     else this.#forkSourceReservations.set(record, remaining);
   }
 
-  async #refreshDurability(record: ConversationRecord): Promise<void> {
+  async #refreshDurability(record: ConversationRecord, guard?: ConversationOperationGuard): Promise<void> {
+    const recheck = captureOperationGuard(guard);
     let exists = true;
     try {
+      recheck();
       await access(record.sessionFile);
+      recheck();
     } catch (error) {
+      recheck();
       const code =
         typeof error === "object" && error !== null && "code" in error
           ? (error as { readonly code?: unknown }).code
@@ -1681,6 +1710,7 @@ export class ConversationRegistry {
       exists = false;
     }
 
+    recheck();
     if (!exists && record.durable) {
       record.runtimeFailureTerminal = true;
       if (record.status !== "error") {
@@ -1688,7 +1718,8 @@ export class ConversationRegistry {
         record.revision = nextRevision(record.revision);
         this.#emit({ type: "conversation.state-changed", record });
       }
-      await this.#refreshHistory(record.workspaceId);
+      await this.#refreshHistory(record.workspaceId, guard);
+      recheck();
       throw new AppError(ERROR_CODES.SESSION_FILE_MISSING);
     }
 
@@ -1701,7 +1732,8 @@ export class ConversationRegistry {
     if (exists) record.durable = true;
     record.revision = nextRevision(record.revision);
     this.#emit({ type: "conversation.state-changed", record });
-    await this.#refreshHistory(record.workspaceId);
+    await this.#refreshHistory(record.workspaceId, guard);
+    recheck();
   }
 
   #disposeRecord(
@@ -1745,12 +1777,37 @@ export class ConversationRegistry {
     return closing;
   }
 
-  async #refreshHistory(workspaceId: string): Promise<void> {
+  async #refreshHistory(workspaceId: string, guard?: ConversationOperationGuard): Promise<void> {
+    const recheck = captureOperationGuard(guard);
     try {
-      await this.#refreshHistoryCallback(workspaceId);
+      recheck();
+      // Guarded consumers must forward this original receipt through their own
+      // asynchronous history IO/publication boundaries. Background refreshes stay
+      // trusted internal work and are not bound to the last submitting browser.
+      if (guard === undefined) await this.#refreshHistoryCallback(workspaceId);
+      else await this.#refreshHistoryCallback(workspaceId, { recheck });
+      recheck();
     } catch (error) {
+      recheck(); // Never swallow revocation as a best-effort refresh failure.
       this.#onListenerError(error);
     }
+  }
+
+  #liveOperationCheck(conversationId: string, guard: ConversationOperationGuard | undefined): () => void {
+    const checkAccess = captureOperationGuard(guard);
+    const record = this.#required(conversationId);
+    const session = record.session;
+    const sessionFile = record.sessionFile;
+    const recheck = () => {
+      checkAccess();
+      if (guard !== undefined && (this.#byId.get(conversationId) !== record ||
+        record.session !== session || record.sessionFile !== sessionFile)) {
+        throw new AppError(ERROR_CODES.ACCESS_CHANGED);
+      }
+      if (this.#pendingCloses.has(record)) throw new AppError(ERROR_CODES.CONVERSATION_BUSY);
+    };
+    recheck();
+    return recheck;
   }
 
   #replaceIdentity(

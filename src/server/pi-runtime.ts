@@ -198,6 +198,8 @@ export interface PiSandboxRuntimeOptions {
   readonly host: Readonly<ValidatedSandboxHost>;
   readonly worker: Readonly<SandboxWorkerArtifact>;
   readonly hiddenPaths: readonly string[];
+  /** Parent-only admission hook, also run for replacement workers. Never serialized. */
+  readonly validatePaths?: (exposedPaths: readonly string[]) => void;
   readonly managedNetwork?: Readonly<PiManagedNetworkOptions>;
 }
 
@@ -887,9 +889,11 @@ export class PiRuntimeFactory implements PiRuntimeFactoryPort {
           ...(policy.sessionDirectory === null ? [] : [policy.sessionDirectory]),
         ])];
         sandboxController = await SandboxController.start({
-          createWorker: (onFatal) => {
+          createWorker: async (onFatal) => {
             if (proxyFailure !== undefined) throw proxyFailure;
-            return startSandboxWorkerClient({
+            const exposedPaths = [policy.cwd, ...(policy.mounts ?? []).map((mount) => mount.source)];
+            sandbox.validatePaths?.(exposedPaths);
+            const client = await startSandboxWorkerClient({
               config: sandbox.config,
               host: sandbox.host,
               worker: sandbox.worker,
@@ -908,6 +912,13 @@ export class PiRuntimeFactory implements PiRuntimeFactoryPort {
                     },
                   }),
             });
+            try {
+              sandbox.validatePaths?.(exposedPaths);
+              return client;
+            } catch (error) {
+              await client.close();
+              throw error;
+            }
           },
           commandTimeoutMs: sandbox.config.commandTimeoutMs,
           abortActiveRun: () => sdkRuntime?.session.abort(),

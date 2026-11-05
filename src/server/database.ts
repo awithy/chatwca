@@ -4,7 +4,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 
 export const DATABASE_FILENAME = "chatwca.sqlite";
-export const DATABASE_SCHEMA_VERSION = 9;
+export const DATABASE_SCHEMA_VERSION = 10;
 export const DATABASE_BUSY_TIMEOUT_MS = 5_000;
 
 const JOB_SCHEMA = `
@@ -124,6 +124,40 @@ const WORKSPACE_HTTP_TOOLS_SCHEMA = `
   );
 `;
 
+const WORKSPACE_MEMBERSHIPS_SCHEMA = `
+  CREATE TABLE workspace_memberships (
+    workspace_id TEXT NOT NULL
+      REFERENCES workspaces(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, user_id)
+  );
+  CREATE INDEX workspace_memberships_by_user
+    ON workspace_memberships(user_id, workspace_id);
+
+  -- Keep assignment and profile changes mutually exclusive even across
+  -- repository instances/connections. SQLite serializes these writes.
+  CREATE TRIGGER workspace_memberships_require_sandbox_insert
+  BEFORE INSERT ON workspace_memberships
+  WHEN (SELECT security_profile FROM workspaces WHERE id = NEW.workspace_id) = 'unrestricted'
+  BEGIN
+    SELECT RAISE(ABORT, 'Workspace memberships require sandboxing');
+  END;
+  CREATE TRIGGER workspace_memberships_require_sandbox_update
+  BEFORE UPDATE OF workspace_id ON workspace_memberships
+  WHEN (SELECT security_profile FROM workspaces WHERE id = NEW.workspace_id) = 'unrestricted'
+  BEGIN
+    SELECT RAISE(ABORT, 'Workspace memberships require sandboxing');
+  END;
+  CREATE TRIGGER workspaces_with_members_require_sandbox
+  BEFORE UPDATE OF security_profile ON workspaces
+  WHEN NEW.security_profile = 'unrestricted' AND EXISTS (
+    SELECT 1 FROM workspace_memberships WHERE workspace_id = OLD.id
+  )
+  BEGIN
+    SELECT RAISE(ABORT, 'Remove workspace memberships before disabling sandboxing');
+  END;
+`;
+
 const INITIAL_SCHEMA = `
   CREATE TABLE workspaces (
     id         TEXT PRIMARY KEY,
@@ -168,6 +202,7 @@ const INITIAL_SCHEMA = `
 
   ${JOB_SCHEMA}
   ${WORKSPACE_HTTP_TOOLS_SCHEMA}
+  ${WORKSPACE_MEMBERSHIPS_SCHEMA}
 `;
 
 export class UnsupportedDatabaseVersionError extends Error {
@@ -322,6 +357,14 @@ function migrateVersionEight(connection: Database.Database): void {
   })();
 }
 
+/** Migration grants no access to existing workspaces. */
+function migrateVersionNine(connection: Database.Database): void {
+  connection.transaction(() => {
+    connection.exec(WORKSPACE_MEMBERSHIPS_SCHEMA);
+    connection.pragma("user_version = 10");
+  })();
+}
+
 /**
  * Create/open and initialize ChatWCA's SQLite database.
  *
@@ -381,10 +424,11 @@ export function openDatabase(
       migrateVersionSeven(connection);
     } else if (version === 7) {
       migrateVersionSeven(connection);
-    } else if (version !== 8 && version !== DATABASE_SCHEMA_VERSION) {
+    } else if (version !== 8 && version !== 9 && version !== DATABASE_SCHEMA_VERSION) {
       throw new UnsupportedDatabaseVersionError(version);
     }
     if (version >= 1 && version <= 8) migrateVersionEight(connection);
+    if (version >= 1 && version <= 9) migrateVersionNine(connection);
 
     return new ChatWcaDatabase(connection, databasePath);
   } catch (error) {

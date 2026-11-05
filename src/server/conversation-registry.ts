@@ -1,4 +1,5 @@
-import { access, readFile, realpath, stat, unlink } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { access, open, realpath, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 
 import type {
@@ -60,6 +61,7 @@ import type {
 } from "./pi-runtime.js";
 import type { NetworkBlockedNotification } from "./network/audit.js";
 import type { RuntimeWorkspacePolicy } from "./workspace-repository.js";
+import { canonicalPathsOverlap } from "./sandbox/admission.js";
 import {
   DEFAULT_NETWORK_POLICY_SET_ID,
   type CompiledNetworkPolicySet,
@@ -185,6 +187,8 @@ export interface ConversationRegistryOptions {
   readonly maxLiveConversations?: number;
   /** Authoritative decoded image limits applied before prompts reach Pi. */
   readonly imageLimits?: Readonly<ImageValidationLimits>;
+  /** Parent-only path authority, revalidated before reads and after asynchronous IO. */
+  readonly protectedImagePaths?: () => readonly string[];
   /** Registry observers are isolated from Pi callbacks; failures are reported here. */
   readonly onListenerError?: (error: unknown) => void;
   /** Refreshes the Pi-native history projection after lifecycle changes. */
@@ -317,6 +321,7 @@ export class ConversationRegistry {
   readonly #now: () => number;
   readonly #maxLiveConversations: number;
   readonly #imageLimits: Readonly<ImageValidationLimits>;
+  readonly #protectedImagePaths: () => readonly string[];
   readonly #onListenerError: (error: unknown) => void;
   readonly #refreshHistoryCallback: (workspaceId: string) => void | Promise<void>;
   readonly #byId = new Map<string, ConversationRecord>();
@@ -363,6 +368,7 @@ export class ConversationRegistry {
       maxImageBytes: DEFAULT_MAX_IMAGE_BYTES,
       maxTotalImageBytes: DEFAULT_MAX_TOTAL_IMAGE_BYTES,
     };
+    this.#protectedImagePaths = options.protectedImagePaths ?? (() => []);
     this.#onListenerError = options.onListenerError ?? (() => undefined);
     this.#refreshHistoryCallback = options.refreshHistory ?? (() => undefined);
   }
@@ -714,6 +720,14 @@ export class ConversationRegistry {
       return undefined;
     }
 
+    try {
+      // Also revalidate authentication path identity for existing workers, without
+      // ever resolving their assistant-selected guest paths in the parent.
+      this.#protectedImagePaths();
+    } catch {
+      return undefined;
+    }
+
     if (conversation.securityProfile === "workspace-sandboxed") {
       // A sandboxed assistant-selected path is never resolved, statted, or opened
       // in the parent. A missing worker reader is a fail-closed unavailable image.
@@ -734,6 +748,7 @@ export class ConversationRegistry {
           [{ mimeType: result.mimeType, encoding: "base64", data: result.data.toString("base64") }],
           { supportsImages: true, limits: this.#imageLimits },
         );
+        this.#protectedImagePaths();
         return validated === undefined
           ? undefined
           : { mimeType: result.mimeType, data: result.data };
@@ -762,7 +777,13 @@ export class ConversationRegistry {
       const candidate = path.isAbsolute(filePath)
         ? filePath
         : path.resolve(conversation.workspacePath, filePath);
+      if (this.#protectedImagePaths().some((protectedPath) => canonicalPathsOverlap(candidate, protectedPath))) {
+        return undefined;
+      }
       const canonical = await realpath(candidate);
+      if (this.#protectedImagePaths().some((protectedPath) => canonicalPathsOverlap(canonical, protectedPath))) {
+        return undefined;
+      }
       const relative = path.relative(conversation.workspacePath, canonical);
       if (
         relative === "" ||
@@ -777,7 +798,38 @@ export class ConversationRegistry {
       if (!metadata.isFile() || metadata.size > this.#imageLimits.maxImageBytes) {
         return undefined;
       }
-      const bytes = await readFile(canonical);
+      // Re-resolve after stat and use a non-following open: a replaced final
+      // symlink must not redirect a previously admitted image to protected state.
+      if (await realpath(candidate) !== canonical ||
+          this.#protectedImagePaths().some((protectedPath) => canonicalPathsOverlap(canonical, protectedPath))) {
+        return undefined;
+      }
+      const file = await open(canonical, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+      let bytes: Buffer;
+      try {
+        const opened = await file.stat();
+        if (!opened.isFile() || opened.dev !== metadata.dev || opened.ino !== metadata.ino ||
+            opened.size > this.#imageLimits.maxImageBytes ||
+            await realpath(candidate) !== canonical ||
+            this.#protectedImagePaths().some((protectedPath) => canonicalPathsOverlap(canonical, protectedPath))) {
+          return undefined;
+        }
+        const buffer = Buffer.alloc(this.#imageLimits.maxImageBytes + 1);
+        let total = 0;
+        while (total < buffer.length) {
+          const { bytesRead } = await file.read(buffer, total, buffer.length - total, null);
+          if (bytesRead === 0) break;
+          total += bytesRead;
+        }
+        if (total > this.#imageLimits.maxImageBytes) return undefined;
+        bytes = Buffer.from(buffer.subarray(0, total));
+      } finally {
+        await file.close();
+      }
+      if (await realpath(candidate) !== canonical ||
+          this.#protectedImagePaths().some((protectedPath) => canonicalPathsOverlap(canonical, protectedPath))) {
+        return undefined;
+      }
       const [validated] = validatePromptImages(
         [{ mimeType, encoding: "base64", data: bytes.toString("base64") }],
         { supportsImages: true, limits: this.#imageLimits },

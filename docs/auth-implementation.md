@@ -2,10 +2,11 @@
 
 ## Increment 1: account, password, configuration, and session primitives
 
-**This is not yet an authenticated application.** The new services are not wired into
-startup, HTTP, WebSockets, tools, or the browser. Existing deployment warnings still
-apply. Setting authentication environment variables does not protect the server yet.
-Do not expose this intermediate implementation as a multi-user service.
+**This is not yet an authenticated application.** Login/session/authorization services
+are not wired into startup, HTTP, WebSockets, tools, or the browser. Path protection
+is now integrated when `CHATWCA_USERS_FILE` is configured, but this does **not** require
+login or enable RBAC. Existing deployment warnings still apply. Do not expose this
+intermediate implementation as a multi-user service.
 
 Implemented under `src/server/auth/`:
 
@@ -81,20 +82,178 @@ The dependency audit currently reports advisories in existing non-Argon2 depende
 chains (including the pinned Pi SDK). These are separate release risks, not fixed by
 this increment; no broad SDK upgrade was attempted.
 
+## Increment 2: membership storage and profile invariants
+
+`src/server/database.ts` now initializes schema **v10**, migrating v9 (and earlier
+supported versions) to an empty `workspace_memberships` table. Its composite primary
+key prevents duplicate grants, its user-first index supports assignment lookup, and
+workspace deletion cascades. Migration failure rolls back this step without advancing
+the schema version. Older binaries reject v10; rollback requires a compatible backup.
+
+`src/server/membership-repository.ts` provides:
+
+- Bounded, exact-ID membership replacement, validating every account and rejecting
+  admins, unknown IDs, duplicates, and assignments to a stored unrestricted profile
+  before modifying any rows. Replacement is atomic even on a native database fault.
+- Current-directory checks on membership lookups: removed accounts and admins do not
+  acquire authority from stale rows. Startup integration must explicitly call
+  `reconcileAccounts()` before traffic to remove those rows permanently. Renaming a
+  stable account ID preserves its assignment.
+- Immutable, sorted assignment lists and explicit user-to-workspace lookup. These
+  are persisted assignments, **not authorization decisions**: effective sandbox
+  policy, sandbox readiness/runtime admission, session validity, and trusted object
+  ownership still require the future authorization service.
+- Post-commit workspace invalidations shared by repository instances on the same
+  process-wide SQLite connection. Unsubscribe is idempotent; a throwing listener
+  cannot block other listeners. Consumers must re-read current access, not cache
+  a permission from an event. Raw SQL/out-of-process writers are not supported
+  notification producers.
+
+SQLite write transactions and triggers serialize the stored profile/assignment
+invariant, including across connections: unrestricted workspaces cannot acquire
+members, and a workspace with members cannot switch to unrestricted. The existing
+workspace repository rejects such a downgrade before any settings change, and its
+successful deletion emits a post-cascade invalidation. Existing runtime busy checks
+remain unchanged.
+
+Membership replacement, reconciliation, and workspace deletion require a top-level
+commit boundary; wrapping them in an outer transaction is rejected before mutation
+so an eventual outer rollback cannot leave subscribers with a false notification.
+No membership commands, startup reconciliation, or UI controls are wired yet. The
+schema migration is active through normal database initialization; it grants no
+memberships and does not enable authentication.
+
+Focused checks:
+
+```sh
+npx vitest run tests/unit/database.test.ts tests/unit/membership-repository.test.ts tests/unit/workspace-repository.test.ts
+```
+
+Coverage includes persistence/reopen, strict validation, database-fault rollback,
+account reconciliation, cascade/invalidation ordering, nested-transaction rejection,
+stored-profile guards, and contending SQLite connections.
+
+## Increment 3: server-owned authorization helpers
+
+`src/server/auth/authorization.ts` adds a policy service, **not yet wired into any
+production request or delivery path**:
+
+- Resolves principals from an active server session handle and the startup account
+  directory; raw bearer tokens or client-supplied principal objects are not inputs.
+  Admin-only operations have an explicit check. Missing sessions never imply admin.
+- Requires current membership, usable effective sandboxed policy, and an explicit
+  server-owned sandbox-readiness source for ordinary-user workspace access. Admins
+  retain global access without membership; runtime availability rules still apply.
+- Issues immutable server-only access receipts with no workspace configuration
+  projection. `recheck()` validates the active session, current membership/policy,
+  and receipt identity immediately before a side effect or final delivery. Copies,
+  serialized objects, and receipts from another service are not capabilities.
+- Tracks a conservative, process-wide membership generation through post-commit
+  notifications. A revoke/regrant cannot revive an old user receipt. Unrelated
+  membership changes may require a user request to retry; no-op replacements do not.
+  Policy fingerprints also reject changed settings even with equal timestamps.
+- Resolves live conversation ownership from the registry and rejects mismatched
+  workspace/conversation pairs before history IO. Persisted IDs require an explicit
+  authorized workspace and fresh `SessionHistory.resolve()` canonical allow-set;
+  cached snapshots are never ownership authority. Close/open identity races require
+  fresh admission. Rechecks follow asynchronous history resolution.
+- Performs fresh filesystem/runtime-policy admission and rechecks after its IO.
+  This does **not** replace registry busy/job-owner checks or successful sandbox
+  worker construction: callers must still fail closed on worker startup/failure.
+- Provides admin membership replacement with effective sandbox/readiness and async
+  admission checks before the repository's synchronous atomic mutation. Clearing
+  assignments remains possible during outages. Session/policy changes during
+  admission prevent mutation. The repository and SQLite triggers retain final
+  stored-profile invariants.
+
+New shared error codes are `authentication_required`, `forbidden`, and
+`access_changed`, with client-safe messages. Future HTTP wiring must map these to
+appropriate statuses and retain generic not-found responses for inaccessible objects.
+
+Focused tests:
+
+```sh
+npx vitest run tests/unit/auth-authorization.test.ts
+```
+
+These tests use real membership/workspace repositories and scoped history resolution,
+with controlled admission/read delays. They cover disjoint memberships, unavailable
+sandboxes, untrusted identities, effective-policy checks, stale/forged receipts,
+revoke/regrant, expiry/logout, trusted object pairing, cached-history rejection,
+profile-switch races, and membership admission/rollback. Outbound queues, transport
+subscriptions, automatic browser state clearing, and generation-aware search still
+need integration; creating a receipt does not enforce those boundaries by itself.
+
+## Increment 4: authentication-file path protection
+
+`src/server/auth/protected-paths.ts` adds a parent-only path authority with no account
+records or credential bytes. It protects the configured filename, canonical target,
+and canonical-parent directory entry of a file symlink. Exact paths, containing
+parents, descendants, and symlink aliases are rejected as grants. Errors omit paths
+and filesystem diagnostics. Returned path arrays are frozen; the authority serializes
+to an empty object.
+
+During this intermediate rollout, `loadConfig()` creates this authority **only when
+`CHATWCA_USERS_FILE` is configured**. The file must exist and be regular; this step does
+not parse account JSON, require a public origin, or enable authentication. Required
+account/config loading must still replace this optional rollout behavior before the
+application is exposed to multiple users. No anonymous-admin authorization fallback
+was added.
+
+Integration now covers:
+
+- Global read-only mounts and implicit `/usr`/managed CA host binds, with unsafe
+  exposure rejected before database construction and listener binding. Disabled
+  sandbox mounts remain inert. Workspace-root allowlists alone are not mounts;
+  actual registered roots/mounts receive the repository checks below.
+- Workspace create/update/effective-policy and runtime admission, for both profiles.
+  Persisted overlaps become unusable; history admission also rejects them. Fresh
+  checks after asynchronous sandbox walks reject auth-path identity changes.
+- Startup and per-worker hidden-path probes, plus parent-only admission before and
+  after initial/replacement worker construction. A failed post-start check closes
+  the new worker before making it available. No credentials or auth records enter
+  worker payloads; only hidden path names enter the existing probe handshake.
+- Network-helper protected paths and trusted-hook admission, including revalidation
+  on subsequent hook configuration/run checks.
+- HTTP workspace images: parent reads reject protected paths and canonical aliases,
+  use bounded descriptor reads with final-symlink refusal and inode checks, and
+  recheck after IO. Sandboxed image paths still go only to the worker; parent auth
+  identity checks happen before and after worker IO. Production protects ChatWCA
+  data, Pi state and trusted-hook roots as well as the account file.
+- Public static assets: reject credential-containing served roots and deny direct,
+  encoded and directory-symlink aliases, including an aliased SPA fallback index.
+
+Atomic replacement at the same canonical filename is allowed; changing a configured
+alias/ancestor identity or deleting the file fails subsequent path admissions closed
+until restored/restarted. Accounts still require restart when loaded in a future
+increment. These checks do not contain a malicious host/operator or redact historical
+credential disclosures. Keep credentials in a dedicated operator-controlled directory
+outside repositories, served roots, and mounted runtime trees.
+
+Verification: 25 additional unit tests across path/repository, real-HTTP static,
+workspace-image and startup wiring cases. The full unit suite passes (93 files,
+1,597 tests), as do normal typechecking, server build, and the four targeted existing
+transport/startup integration files (14 tests). New standalone path/static tests and
+the touched startup test pass an additional strict NodeNext typecheck. An attempted
+strict check of the older `conversation-registry.test.ts` fixture also reports its
+pre-existing missing runtime-policy fields and obsolete boolean preflight calls;
+those unrelated fixture migrations were not folded into this increment. New image
+cases pass at runtime. Real-sandbox attack tests, browser/SDK/native suites, Node 22
+and arm64 remain release gates, not verified by these unit checks.
+
 ### Next increments (not implemented)
 
-1. Membership migration/repository, atomic membership/profile changes, and authorization
-   helpers; propagate auth file paths through all protected/hidden-path boundaries.
-2. Required startup integration, login/session/logout/account routes, cookie and CSRF
+1. Required startup integration, login/session/logout/account routes, cookie and CSRF
    enforcement, deny-by-default API middleware, authenticated upgrades, and socket teardown.
    Existing tests/fixtures must supply explicit identities—never add an absent-service
    anonymous-admin fallback.
-3. Per-command RBAC, safe role-aware projections, audience-aware buffered delivery,
+2. Per-command RBAC, safe role-aware projections, audience-aware buffered delivery,
    authorization generations, and membership revocation.
-4. Trusted search scopes and workspace-bound agent history tools.
-5. Prove the pinned-SDK attribution seam and fork/queue behavior before attribution UI work.
-6. Browser authentication/roles/membership/attribution, then deployment documentation
+3. Trusted search scopes and workspace-bound agent history tools.
+4. Prove the pinned-SDK attribution seam and fork/queue behavior before attribution UI work.
+5. Browser authentication/roles/membership/attribution, then deployment documentation
    and adversarial integration/browser/SDK/native/sandbox release gates.
 
-`design.md` remains the specification. No claim is made that protected-path coverage,
-workspace isolation, outbound revocation, or attribution has been implemented yet.
+`design.md` remains the specification. The path checks above are not authentication
+or workspace RBAC. Full workspace isolation, outbound revocation and attribution are
+not implemented yet; real-sandbox protected-path release verification remains required.

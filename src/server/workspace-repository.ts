@@ -48,6 +48,8 @@ import {
 } from "./network/config.js";
 import { compileDestinationPolicy } from "./network/policy.js";
 import type { HttpToolCatalog, HttpToolConfig } from "./http-tool-catalog.js";
+import { notifyMembershipChange, requireMembershipCommitBoundary } from "./membership-events.js";
+import type { AuthFileProtection } from "./auth/protected-paths.js";
 
 interface WorkspaceRow {
   readonly id: string;
@@ -107,6 +109,8 @@ export interface WorkspacePolicyInputs {
   readonly readOnlyMounts: readonly string[];
   /** Canonical trusted hook roots, protected for every workspace profile. */
   readonly jobScriptRoots?: readonly string[];
+  /** Server-owned, revalidated credential paths; never part of a workspace projection. */
+  readonly authFileProtection?: Pick<AuthFileProtection, "paths">;
   readonly managedEgressMode?: ManagedEgressMode;
   readonly networkHelperPath?: string;
   readonly networkHelperDirectory?: string;
@@ -388,7 +392,7 @@ export class WorkspaceRepository {
   /** Resolve a row for scoped history/filesystem operations that start no tools. */
   requireAvailable(workspaceId: string): Workspace {
     const workspace = this.#getStored(workspaceId);
-    if (!this.#isAvailable(workspace)) {
+    if (this.#authPathOverlap(workspace) || !this.#isAvailable(workspace)) {
       throw new AppError(ERROR_CODES.WORKSPACE_UNAVAILABLE);
     }
     return workspace;
@@ -423,6 +427,11 @@ export class WorkspaceRepository {
           writable: mount.access === "read-write",
         });
       }
+    }
+    // The bounded socket walks above yield. Revalidate credentials and all stored
+    // policy after those waits before admitting runtime construction.
+    if (!this.#evaluatePolicy(workspace).usable) {
+      throw new AppError(ERROR_CODES.SANDBOX_WORKSPACE_REJECTED);
     }
     const mounts = evaluation.effectiveSecurityProfile === "workspace-sandboxed"
       ? Object.freeze(workspace.mounts.map((mount) => Object.freeze({ ...mount })))
@@ -692,6 +701,13 @@ export class WorkspaceRepository {
     this.#database(() => {
       try {
         this.#connection.transaction(() => {
+          // Check inside the write transaction. The database trigger is the
+          // final guard across connections; this gives callers a stable error.
+          if (securityProfile === "unrestricted" && this.#connection.prepare(
+            "SELECT 1 FROM workspace_memberships WHERE workspace_id = ? LIMIT 1",
+          ).get(workspaceId) !== undefined) {
+            throw new AppError(ERROR_CODES.INVALID_COMMAND);
+          }
           const result = this.#updateStatement.run(
             name,
             canonicalPath,
@@ -745,7 +761,8 @@ export class WorkspaceRepository {
   }
 
   delete(workspaceId: string): void {
-    this.#database(() => {
+    requireMembershipCommitBoundary(this.#connection);
+    this.#database(() => this.#connection.transaction(() => {
       if (this.#referencingJobStatement.get(workspaceId) !== undefined) {
         throw new AppError(ERROR_CODES.WORKSPACE_BUSY);
       }
@@ -753,7 +770,10 @@ export class WorkspaceRepository {
       if (result.changes !== 1) {
         throw new AppError(ERROR_CODES.WORKSPACE_NOT_FOUND);
       }
-    });
+    }).immediate());
+    // Cascade has committed. Invalidate even when no members remain so
+    // subscribers can discard the deleted workspace without cached grants.
+    notifyMembershipChange(this.#connection, workspaceId);
   }
 
   #getStored(workspaceId: string): Workspace {
@@ -1056,6 +1076,7 @@ export class WorkspaceRepository {
       this.#policy.piAgentDirectory,
       ...this.#policy.readOnlyMounts,
       ...(this.#policy.jobScriptRoots ?? []),
+      ...(this.#policy.authFileProtection?.paths() ?? []),
     ];
     if (this.#policy.managedEgressMode === "optional") {
       if (this.#policy.networkHelperPath !== undefined) {
@@ -1066,6 +1087,18 @@ export class WorkspaceRepository {
       }
     }
     return protectedPaths;
+  }
+
+  #authPathOverlap(workspace: Workspace): boolean {
+    try {
+      return (this.#policy.authFileProtection?.paths() ?? []).some((protectedPath) =>
+        canonicalPathsOverlap(workspace.path, protectedPath) ||
+        workspace.mounts.some((mount) => canonicalPathsOverlap(mount.source, protectedPath))
+      );
+    } catch {
+      // Missing/retargeted authentication state is never an unprotected path.
+      return true;
+    }
   }
 
   #evaluatePolicy(
@@ -1118,6 +1151,10 @@ export class WorkspaceRepository {
       !this.#policy.workspaceRoots.some((root) => isCanonicalPathContained(root, workspace.path))
     ) {
       policyIssue = "outside_workspace_roots";
+    }
+
+    if (this.#authPathOverlap(workspace)) {
+      policyIssue = "protected_path_overlap";
     }
 
     // Trusted hook roots are protected even for an unrestricted definition.

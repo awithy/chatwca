@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
@@ -15,7 +15,8 @@ import {
   startChatWcaServer,
   type ChatWcaServer,
 } from "../../src/server/index.js";
-import type { PiRuntimeFactoryPort } from "../../src/server/pi-runtime.js";
+import { PiRuntimeFactory, type PiRuntimeFactoryPort } from "../../src/server/pi-runtime.js";
+import { AuthFileProtection } from "../../src/server/auth/protected-paths.js";
 import { JobRepository } from "../../src/server/job-repository.js";
 import { JobRunner } from "../../src/server/job-runner.js";
 import { JobScheduler } from "../../src/server/job-scheduler.js";
@@ -92,6 +93,62 @@ afterEach(async () => {
 });
 
 describe("production startup wiring", () => {
+  it("propagates configured/canonical credential paths to probes and every worker admission without public projection", async () => {
+    const root = realpathSync(temporaryDirectory());
+    const credential = path.join(root, "users.json");
+    const alias = path.join(root, "users-alias.json");
+    writeFileSync(credential, "private credential fixture");
+    symlinkSync(credential, alias);
+    const loaded = loadConfig({
+      CHATWCA_DATA_DIR: path.join(root, "data"),
+      CHATWCA_USERS_FILE: alias,
+      CHATWCA_SANDBOX_MODE: "optional",
+      CHATWCA_SHUTDOWN_GRACE_MS: "25",
+    }, root);
+    const createFactory = vi.spyOn(PiRuntimeFactory, "create").mockResolvedValue(fakeRuntimeFactory() as PiRuntimeFactory);
+    try {
+      const probe = vi.fn(async (_input: unknown) => ({ succeeded: true as const, managedEgressSucceeded: false, bwrapVersion: "test", nodeVersion: "test", rgVersion: "test", workerSha256: workerArtifact.sha256 }));
+      const server = await startChatWcaServer({
+        loadConfiguration: () => loaded,
+        loadSandboxWorkerArtifact: async () => workerArtifact,
+        validateSandboxHost: () => validatedHost,
+        runSandboxStartupProbe: probe,
+        listen: bindEphemeral,
+      });
+      runningServers.push(server);
+      expect(probe).toHaveBeenCalledWith(expect.objectContaining({ protectedPaths: expect.arrayContaining([alias, credential]) }));
+      const sandbox = createFactory.mock.calls[0]?.[0]?.sandbox;
+      expect(sandbox?.hiddenPaths).toEqual(expect.arrayContaining([alias, credential]));
+      expect(sandbox?.validatePaths).toBeTypeOf("function");
+      expect(() => sandbox?.validatePaths?.([root])).toThrow();
+      expect(() => sandbox?.validatePaths?.([path.join(root, "safe-missing-project")])).not.toThrow();
+      const address = server.httpServer.address() as AddressInfo;
+      const response = await fetch(`http://127.0.0.1:${address.port}/api/config`);
+      const body = await response.text();
+      expect(body).not.toContain(credential);
+      expect(body).not.toContain("private credential fixture");
+      unlinkSync(alias);
+      symlinkSync(path.join(root, "missing"), alias);
+      expect(() => sandbox?.validatePaths?.(["/unrelated"])).toThrow();
+    } finally {
+      createFactory.mockRestore();
+    }
+  });
+
+  it("rejects unsafe authentication exposure before opening SQLite even with injected configuration", async () => {
+    const root = temporaryDirectory();
+    const credential = path.join(root, "users.json");
+    writeFileSync(credential, "private fixture");
+    const base = config(root);
+    const loaded = { ...base, authFileProtection: new AuthFileProtection(credential), sandbox: {
+      ...base.sandbox, mode: "optional" as const,
+      readOnlyMounts: [{ source: root, destination: root, kind: "directory" as const }],
+    } };
+    const open = vi.fn(() => { throw new Error("must not open storage"); });
+    await expect(startChatWcaServer({ loadConfiguration: () => loaded, openDatabase: open })).rejects.toThrow("Authentication file path protection failed");
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it("disabled startup never invokes the optional search factory", async () => {
     const root = temporaryDirectory(); const createSearchService = vi.fn(() => { throw new Error("Unexpected search construction"); });
     const runtimeFactory = fakeRuntimeFactory(); const readDefaults = vi.fn(() => { throw new Error("Unexpected search defaults read"); });

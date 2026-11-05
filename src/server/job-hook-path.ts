@@ -45,6 +45,8 @@ export interface JobHookPathAdmissionOptions {
   readonly scriptRoots: readonly string[];
   /** ChatWCA data, Pi state, helpers, workers, and sandbox runtime mounts. */
   readonly protectedPaths: readonly string[];
+  /** Revalidated parent-owned state, such as authentication file identities. */
+  readonly additionalProtectedPaths?: () => readonly string[];
   readonly fileSystem?: JobHookPathFileSystem;
 }
 
@@ -63,11 +65,13 @@ function sameIdentity(left: JobHookPathMetadata, right: JobHookPathMetadata): bo
 export class JobHookPathAdmission {
   readonly #scriptRoots: readonly string[];
   readonly #protectedPaths: readonly string[];
+  readonly #additionalProtectedPaths: () => readonly string[];
   readonly #fileSystem: JobHookPathFileSystem;
 
   constructor(options: Readonly<JobHookPathAdmissionOptions>) {
     this.#scriptRoots = Object.freeze([...options.scriptRoots]);
     this.#protectedPaths = Object.freeze([...options.protectedPaths]);
+    this.#additionalProtectedPaths = options.additionalProtectedPaths ?? (() => []);
     this.#fileSystem = options.fileSystem ?? nodeFileSystem;
   }
 
@@ -141,6 +145,7 @@ export class JobHookPathAdmission {
         workspace.cwd,
         ...(workspace.mounts ?? []).map((mount) => mount.source),
         ...this.#protectedPaths,
+        ...this.#additionalProtectedPaths(),
       ];
       if (excluded.some((protectedPath) =>
         !path.isAbsolute(protectedPath) || canonicalPathsOverlap(canonical, protectedPath)

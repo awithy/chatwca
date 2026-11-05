@@ -281,7 +281,7 @@ export function createChatWcaServer(
   );
 
   mountSearchRoutes(app, search, () => accepting);
-  serveWebApp(app);
+  serveWebApp(app, undefined, config.authFileProtection);
 
   const httpServer = createHttpServer(app);
   const maxInboundMessageBytes =
@@ -523,6 +523,9 @@ export async function startChatWcaServer(
 
   try {
     const config = (options.loadConfiguration ?? loadConfig)();
+    config.authFileProtection?.assertNoExposure([path.resolve(process.cwd(), "dist/web")]);
+    config.authFileProtection?.assertSandboxSafe(config.sandbox, config.managedNetwork.mode === "optional");
+    const authProtectedPaths = config.authFileProtection?.paths() ?? [];
     database = (options.openDatabase ?? openDatabase)(config.dataDir);
     const dataDirectory = realpathSync(config.dataDir);
     const piAgentDirectory = canonicalPathIfPresent(
@@ -540,6 +543,7 @@ export async function startChatWcaServer(
         protectedPaths: [
           dataDirectory,
           piAgentDirectory,
+          ...authProtectedPaths,
           ...config.sandbox.workspaceRoots,
           ...config.sandbox.readOnlyMounts.map((mount) => mount.source),
           ...config.jobs.scriptRoots,
@@ -562,7 +566,7 @@ export async function startChatWcaServer(
         worker,
         dataDirectory,
         piAgentDirectory,
-        protectedPaths: config.jobs.scriptRoots,
+        protectedPaths: [...config.jobs.scriptRoots, ...authProtectedPaths],
         ...(networkHelper === undefined ? {} : {
           managedNetwork: { config: config.managedNetwork, helper: networkHelper },
         }),
@@ -583,6 +587,7 @@ export async function startChatWcaServer(
           piAgentDirectory,
           readOnlyMounts: loadedConfig.sandbox.readOnlyMounts.map((mount) => mount.source),
           jobScriptRoots: loadedConfig.jobs.scriptRoots,
+          ...(loadedConfig.authFileProtection === undefined ? {} : { authFileProtection: loadedConfig.authFileProtection }),
           managedEgressMode: loadedConfig.managedNetwork.mode,
           networkHelperPath: loadedConfig.managedNetwork.helperPath,
           networkHelperDirectory: loadedConfig.managedNetwork.helperDirectory,
@@ -594,10 +599,12 @@ export async function startChatWcaServer(
     )(database.connection, config);
     const hookPaths = new JobHookPathAdmission({
       scriptRoots: config.jobs.scriptRoots,
+      additionalProtectedPaths: () => config.authFileProtection?.paths() ?? [],
       protectedPaths: [
         dataDirectory,
         piAgentDirectory,
         process.execPath,
+        ...authProtectedPaths,
         ...config.sandbox.readOnlyMounts.map((mount) => mount.source),
         ...(sandboxHost === undefined
           ? []
@@ -655,7 +662,12 @@ export async function startChatWcaServer(
                   dataDirectory,
                   piAgentDirectory,
                   ...loadedConfig.jobs.scriptRoots,
+                  ...authProtectedPaths,
                 ],
+                validatePaths: (exposedPaths) => {
+                  loadedConfig.authFileProtection?.assertSandboxSafe(loadedConfig.sandbox, loadedConfig.managedNetwork.mode === "optional");
+                  loadedConfig.authFileProtection?.assertNoExposure(exposedPaths);
+                },
                 ...(networkHelper === undefined
                   ? {}
                   : {
@@ -698,6 +710,12 @@ export async function startChatWcaServer(
         maxTotalImageBytes: config.maxTotalImageBytes,
       },
       onListenerError: reportError,
+      protectedImagePaths: () => [
+        dataDirectory,
+        piAgentDirectory,
+        ...config.jobs.scriptRoots,
+        ...(config.authFileProtection?.paths() ?? []),
+      ],
     });
 
     const hookRunner = new JobHookRunner({ config: config.jobs });

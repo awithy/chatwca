@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 describe("openDatabase", () => {
-  it("creates nested storage and initializes the version-nine schema", () => {
+  it("creates nested storage and initializes the version-ten schema", () => {
     const dataDir = path.join(temporaryDirectory(), "nested", "data");
     const database = openDatabase(dataDir);
 
@@ -65,7 +65,7 @@ describe("openDatabase", () => {
     database.close();
   });
 
-  it("accepts and preserves an existing version-nine database", () => {
+  it("accepts and preserves an existing current-version database", () => {
     const dataDir = temporaryDirectory();
     const first = openDatabase(dataDir);
     first.connection
@@ -429,8 +429,52 @@ describe("openDatabase", () => {
     });
     expect(migrated.connection.prepare("SELECT * FROM workspace_http_tools").all())
       .toEqual([{ workspace_id: "v8", tool_name: "network_brain_search" }]);
-    expect(migrated.connection.pragma("user_version", { simple: true })).toBe(9);
+    expect(migrated.connection.pragma("user_version", { simple: true })).toBe(DATABASE_SCHEMA_VERSION);
     migrated.close();
+  });
+
+  it("migrates version-nine workspaces to empty membership assignments", () => {
+    const dataDir = temporaryDirectory();
+    const filename = path.join(dataDir, DATABASE_FILENAME);
+    const legacy = new Database(filename);
+    legacy.exec(`
+      CREATE TABLE workspaces (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE,
+        security_profile TEXT NOT NULL DEFAULT 'unrestricted'
+      );
+      INSERT INTO workspaces VALUES ('old', 'Existing', '/work/old', 'workspace-sandboxed');
+      PRAGMA user_version = 9;
+    `);
+    legacy.close();
+    const migrated = openDatabase(dataDir);
+    expect(migrated.connection.pragma("user_version", { simple: true })).toBe(DATABASE_SCHEMA_VERSION);
+    expect(migrated.connection.prepare("SELECT * FROM workspaces").all()).toEqual([
+      { id: "old", name: "Existing", path: "/work/old", security_profile: "workspace-sandboxed" },
+    ]);
+    expect(migrated.connection.prepare("SELECT * FROM workspace_memberships").all()).toEqual([]);
+    expect(migrated.connection.prepare("PRAGMA index_info(workspace_memberships_by_user)").all()).toEqual([
+      expect.objectContaining({ seqno: 0, name: "user_id" }),
+      expect.objectContaining({ seqno: 1, name: "workspace_id" }),
+    ]);
+    migrated.close();
+  });
+
+  it("rolls back a failed 9-to-10 migration without partial membership schema", () => {
+    const dataDir = temporaryDirectory();
+    const filename = path.join(dataDir, DATABASE_FILENAME);
+    const legacy = new Database(filename);
+    legacy.exec(`
+      CREATE TABLE workspaces (id TEXT PRIMARY KEY, security_profile TEXT);
+      CREATE TABLE workspace_memberships_by_user (id TEXT);
+      PRAGMA user_version = 9;
+    `);
+    legacy.close();
+    expect(() => openDatabase(dataDir)).toThrow();
+    const inspected = new Database(filename);
+    expect(inspected.pragma("user_version", { simple: true })).toBe(9);
+    expect(inspected.prepare("SELECT name FROM sqlite_master WHERE name = 'workspace_memberships'").get()).toBeUndefined();
+    expect(inspected.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'").all()).toEqual([]);
+    inspected.close();
   });
 
   it("constrains the stored history selection to non-null integer booleans", () => {
@@ -592,14 +636,14 @@ describe("openDatabase", () => {
     const dataDir = temporaryDirectory();
     const filename = path.join(dataDir, DATABASE_FILENAME);
     const unsupported = new Database(filename);
-    unsupported.pragma("user_version = 10");
+    unsupported.pragma(`user_version = ${DATABASE_SCHEMA_VERSION + 1}`);
     unsupported.close();
 
     expect(() => openDatabase(dataDir)).toThrow(
       UnsupportedDatabaseVersionError,
     );
     expect(() => openDatabase(dataDir)).toThrow(
-      /schema version 10; expected 9/,
+      new RegExp(`schema version ${DATABASE_SCHEMA_VERSION + 1}; expected ${DATABASE_SCHEMA_VERSION}`),
     );
 
     const afterFailure = new Database(filename);

@@ -701,6 +701,66 @@ describe("ConversationRegistry", () => {
       .toBeUndefined();
   });
 
+  it("denies protected workspace image files, directories, and aliases without blocking sibling images", async () => {
+    const root = await temporaryRoot();
+    const cwd = path.join(root, "workspace");
+    const sessionFile = path.join(root, "sessions", "protected-images.jsonl");
+    const protectedDirectory = path.join(cwd, ".chatwca");
+    await Promise.all([mkdir(protectedDirectory, { recursive: true }), mkdir(path.dirname(sessionFile))]);
+    const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const credential = path.join(cwd, "credential.png");
+    await Promise.all([
+      writeFile(credential, bytes),
+      writeFile(path.join(protectedDirectory, "session.png"), bytes),
+      writeFile(path.join(cwd, "credential.png.backup.png"), bytes),
+    ]);
+    await symlink(credential, path.join(cwd, "alias.png"));
+    await symlink(protectedDirectory, path.join(cwd, "state-alias"));
+    const factory = new FakeFactory();
+    factory.createPersistent.mockResolvedValue(new FakeRuntime(identity("protected-images", sessionFile, cwd)));
+    let invalid = false;
+    const registry = new ConversationRegistry({
+      runtimeFactory: factory,
+      protectedImagePaths: () => {
+        if (invalid) throw new Error("credential alias changed");
+        return [credential, protectedDirectory];
+      },
+    });
+    await registry.create(ownership(cwd));
+    for (const filename of [credential, "credential.png", "alias.png", ".chatwca/session.png", "state-alias/session.png"]) {
+      expect(await registry.getWorkspaceImage("protected-images", filename)).toBeUndefined();
+    }
+    expect(await registry.getWorkspaceImage("protected-images", "credential.png.backup.png")).toEqual({ mimeType: "image/png", data: bytes });
+    invalid = true;
+    expect(await registry.getWorkspaceImage("protected-images", "credential.png.backup.png")).toBeUndefined();
+  });
+
+  it("revalidates parent-owned path protection before and after sandbox image IO", async () => {
+    const root = await temporaryRoot();
+    const cwd = path.join(root, "workspace");
+    const sessionFile = path.join(root, "sessions", "protected-worker-images.jsonl");
+    await Promise.all([mkdir(cwd), mkdir(path.dirname(sessionFile))]);
+    const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    let invalid = false;
+    const reader = { readFile: vi.fn(async () => {
+      invalid = true;
+      return { data: bytes, mimeType: "image/png" as const };
+    }) };
+    const runtime = new FakeRuntime(identity("protected-worker-images", sessionFile, cwd), { securityProfile: "workspace-sandboxed" });
+    Object.defineProperty(runtime, "sandboxFileReader", { value: reader });
+    const factory = new FakeFactory();
+    factory.createPersistent.mockResolvedValue(runtime);
+    const registry = new ConversationRegistry({ runtimeFactory: factory, protectedImagePaths: () => {
+      if (invalid) throw new Error("credential identity changed");
+      return [];
+    } });
+    await registry.create({ ...ownership(cwd), securityProfile: "workspace-sandboxed" });
+    expect(await registry.getWorkspaceImage("protected-worker-images", "/workspace/generated.png")).toBeUndefined();
+    expect(reader.readFile).toHaveBeenCalledOnce();
+    expect(await registry.getWorkspaceImage("protected-worker-images", "/workspace/generated.png")).toBeUndefined();
+    expect(reader.readFile).toHaveBeenCalledOnce();
+  });
+
   it("routes sandboxed Markdown image paths unchanged through the worker and fails closed without it", async () => {
     const root = await temporaryRoot();
     const cwd = path.join(root, "workspace");

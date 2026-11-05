@@ -1,5 +1,7 @@
 import path from "node:path";
 
+import { AuthFileProtection } from "./auth/protected-paths.js";
+
 import {
   ConfigurationError,
   loadSandboxConfig,
@@ -56,6 +58,8 @@ export interface ServerConfig {
   readonly webSearch: Readonly<WebSearchConfig>;
   /** Startup-only parent-owned HTTP tools and exact per-workspace grants. */
   readonly httpTools: Readonly<HttpToolCatalog>;
+  /** Path protection only during incremental rollout; does NOT enable authentication. */
+  readonly authFileProtection?: AuthFileProtection;
 }
 
 function optionalNonEmpty(
@@ -135,8 +139,13 @@ export function loadConfig(
   const search = loadSearchConfig(environment);
   const webSearch = loadWebSearchConfig(environment);
   const httpTools = loadHttpToolCatalog(environment, processCwd);
+  const authFileProtection = environment.CHATWCA_USERS_FILE === undefined
+    ? undefined
+    : new AuthFileProtection(environment.CHATWCA_USERS_FILE, processCwd);
+  authFileProtection?.assertSandboxSafe(sandbox, managedNetwork.mode === "optional");
 
   return Object.freeze({
+    ...(authFileProtection === undefined ? {} : { authFileProtection }),
     host,
     port,
     dataDir: path.resolve(processCwd, configuredDataDir),

@@ -2,6 +2,9 @@ import { type Static, Type } from "@sinclair/typebox";
 
 /** Stable, public error codes used by command responses and message failures. */
 export const ERROR_CODES = {
+  AUTHENTICATION_REQUIRED: "authentication_required",
+  FORBIDDEN: "forbidden",
+  ACCESS_CHANGED: "access_changed",
   INVALID_COMMAND: "invalid_command",
   MESSAGE_TOO_LARGE: "message_too_large",
   INVALID_PROMPT: "invalid_prompt",
@@ -75,6 +78,9 @@ export const ErrorCodeSchema = Type.Union(
 export type ErrorCode = Static<typeof ErrorCodeSchema>;
 
 const DEFAULT_MESSAGES: Readonly<Record<ErrorCode, string>> = {
+  authentication_required: "Sign in to continue.",
+  forbidden: "This operation is not permitted.",
+  access_changed: "Access changed while processing the request. Please retry.",
   invalid_command: "The command is invalid.",
   message_too_large: "The command payload is too large.",
   invalid_prompt: "Enter a prompt or attach an image.",

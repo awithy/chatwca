@@ -184,6 +184,11 @@ export interface ConversationOperationGuard {
   recheck(): void;
 }
 
+/** Parent-only create transition. Runs at commit, before shared registration events. */
+export interface ConversationCreateGuard extends ConversationOperationGuard {
+  registered(record: ConversationRecord): void;
+}
+
 /** Parent-only close transition. closed() runs after removal, before request refresh. */
 export interface ConversationCloseGuard extends ConversationOperationGuard {
   /** Retain the registry's original absence check through final delivery. */
@@ -512,24 +517,52 @@ export class ConversationRegistry {
     }
   }
 
-  async create(workspace: ConversationWorkspace): Promise<ConversationRecord> {
+  async create(workspace: ConversationWorkspace, guard?: ConversationCreateGuard): Promise<ConversationRecord> {
+    const checkAccess = captureOperationGuard(guard);
+    if (guard !== undefined && typeof guard.registered !== "function") throw new AppError(ERROR_CODES.FORBIDDEN);
+    const registered = guard === undefined ? undefined : guard.registered.bind(guard);
+    let committed: ConversationRecord | undefined;
+    let identityCheck: (() => void) | undefined;
+    const recheck = () => { checkAccess(); identityCheck?.(); };
+    recheck();
     this.#assertAcceptingWork();
     const ownership = this.#normalizePolicy(workspace);
-    const releaseCapacity = await this.#reserveCapacity();
+    let releaseCapacity: (() => void) | undefined;
     let runtime: PiConversationRuntimePort | undefined;
     try {
+      releaseCapacity = await this.#reserveCapacity(undefined, recheck);
+      recheck();
       runtime = await this.#runtimeFactory.createPersistent(ownership);
+      recheck();
       this.#assertAcceptingWork();
-      const record = await this.#register(runtime, ownership, "create");
-      await this.#refreshHistory(record.workspaceId);
+      const record = await this.#register(runtime, ownership, "create", (record) => {
+        // Commit is shared work. Pin BEFORE observers run; a later revoked request
+        // must not dispose a runtime now visible to other authorized members.
+        committed = record;
+        if (guard !== undefined) {
+          const id = record.id;
+          const session = record.session;
+          const sessionFile = record.sessionFile;
+          identityCheck = () => {
+            if (this.#byId.get(id) !== record || record.id !== id || record.session !== session || record.sessionFile !== sessionFile) {
+              throw new AppError(ERROR_CODES.ACCESS_CHANGED);
+            }
+          };
+          synchronousOperationCheck(() => registered!(record))();
+        }
+      }, undefined, guard === undefined ? undefined : { recheck });
+      recheck();
+      await this.#refreshHistory(record.workspaceId, guard === undefined ? undefined : { recheck });
+      recheck();
       return record;
     } catch (error) {
-      if (runtime !== undefined) {
+      if (runtime !== undefined && committed === undefined) {
         await this.#disposeRuntime(runtime).catch(() => undefined);
       }
+      recheck(); // Includes failed construction/registration and cleanup waits.
       throw error;
     } finally {
-      releaseCapacity();
+      releaseCapacity?.();
     }
   }
 
@@ -1334,7 +1367,13 @@ export class ConversationRegistry {
         if (candidate === undefined) {
           throw new AppError(ERROR_CODES.LIVE_RUNTIME_LIMIT);
         }
-        await this.#disposeRecord(candidate, "evict");
+        try {
+          await this.#disposeRecord(candidate, "evict");
+        } catch (error) {
+          validate?.();
+          throw error;
+        }
+        validate?.();
       }
 
       this.#capacityReservations += 1;
@@ -1381,11 +1420,22 @@ export class ConversationRegistry {
     runtime: PiConversationRuntimePort,
     workspace: ConversationWorkspace,
     source: ConversationRegistrationSource,
-    onRegistered?: () => void,
+    onRegistered?: (record: ConversationRecord) => void,
     owner?: ConversationOwner,
+    guard?: ConversationOperationGuard,
   ): Promise<ConversationRecord> {
+    const checkAccess = captureOperationGuard(guard);
+    const identity = { ...runtime.identity };
+    const session = runtime.session;
+    const recheck = () => {
+      checkAccess();
+      if (guard !== undefined && (runtime.session !== session || runtime.identity.sessionId !== identity.sessionId ||
+        runtime.identity.sessionFile !== identity.sessionFile || runtime.disposed)) {
+        throw new AppError(ERROR_CODES.ACCESS_CHANGED);
+      }
+    };
+    recheck();
     this.#assertAcceptingWork();
-    const identity = runtime.identity;
     this.#assertIdentityInWorkspace(identity, workspace);
     if (
       runtime.securityProfile !== workspace.securityProfile ||
@@ -1397,11 +1447,21 @@ export class ConversationRegistry {
     ) {
       throw new AppError(ERROR_CODES.SESSION_UNAVAILABLE);
     }
-    const sessionFile = await canonicalFile(identity.sessionFile);
+    let sessionFile: string;
+    try {
+      recheck();
+      sessionFile = await canonicalFile(identity.sessionFile);
+      recheck();
+    } catch (error) {
+      recheck();
+      throw error;
+    }
     this.#assertAcceptingWork();
     const duplicate =
       this.#byId.get(identity.sessionId) ?? this.#bySessionFile.get(sessionFile);
     if (duplicate !== undefined) {
+      // A guarded fresh create cannot borrow an existing runtime's identity.
+      if (guard !== undefined) throw new AppError(ERROR_CODES.ACCESS_CHANGED);
       await this.#disposeRuntime(runtime);
       if (owner !== undefined) throw new AppError(ERROR_CODES.SESSION_UNAVAILABLE);
       this.#assertWorkspaceOwner(duplicate, workspace);
@@ -1443,6 +1503,7 @@ export class ConversationRegistry {
     const raced =
       this.#byId.get(record.id) ?? this.#bySessionFile.get(record.sessionFile);
     if (raced !== undefined) {
+      if (guard !== undefined) throw new AppError(ERROR_CODES.ACCESS_CHANGED);
       await this.#disposeRuntime(runtime);
       if (owner !== undefined) throw new AppError(ERROR_CODES.SESSION_UNAVAILABLE);
       this.#assertWorkspaceOwner(raced, workspace);
@@ -1450,6 +1511,7 @@ export class ConversationRegistry {
       return raced;
     }
 
+    recheck(); // Final synchronous admission before registry publication.
     this.#identityGeneration += 1n;
     this.#byId.set(record.id, record);
     this.#bySessionFile.set(record.sessionFile, record);
@@ -1496,8 +1558,13 @@ export class ConversationRegistry {
 
     // Convert a fork's in-flight capacity reservation to a registered runtime
     // before another serialized capacity decision can observe both counts.
-    onRegistered?.();
-    this.#emit({ type: "conversation.registered", source, record });
+    try {
+      onRegistered?.(record);
+    } finally {
+      // Registration already committed; request revocation cannot suppress shared
+      // lifecycle publication (recipients still need their own authorization).
+      this.#emit({ type: "conversation.registered", source, record });
+    }
     return record;
   }
 

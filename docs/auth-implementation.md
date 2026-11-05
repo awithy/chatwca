@@ -793,6 +793,51 @@ browser/SDK/native/PostgreSQL/real-sandbox release suites were not run. No worke
 protection, dependencies, deployment config or browser changes; no `.env` access,
 production accounts/database/provider access, restart or deployment.
 
+## Increment 16: guarded creation and registration (not production-mounted)
+
+`src/server/auth/create-command.ts` adds `CreateCommandExecutor` for
+**`conversation.create` only**, using genuine frozen command receipts, the original
+admitted runtime policy and the same trusted registry. There is no legacy fallback
+or new post-IO grant replacing original session/workspace/generation checks.
+
+- The registry accepts a synchronous parent-only `ConversationCreateGuard`.
+  Original checks cover capacity queues and eviction, runtime construction, canonical
+  registration IO (including failures), final synchronous insertion, history refresh
+  and state serialization. Capacity eviction already admitted finishes as shared
+  cleanup; revocation prevents subsequent construction. Capacity is released on failure.
+- A guarded fresh create rejects duplicate identities rather than borrowing an
+  existing writer. Registration pins exact record/Pi/file identity **before** shared
+  registration observers run, so synchronous observer replacement cannot authorize
+  delivery of another identity's state. Guard callbacks are captured before waits;
+  non-void/async callbacks fail closed without unhandled native promise rejections.
+- Uncommitted candidates are disposed on failure, even after access changes. Once
+  registered, the runtime and lifecycle publication are shared work: revocation
+  suppresses request-derived history-cache publication, completion and delivery,
+  not the committed runtime's availability to other authorized members. Request
+  read failures likewise cannot dispose a committed shared runtime.
+- Results are detached/frozen `{ response, affectedWorkspaceId, recheck }` envelopes.
+  Keep the original recheck through final state and request-derived refresh delivery.
+  Raw conversation state still needs future role-safe projection, and shared events
+  need independently authorized recipients. This is not a production transport path.
+
+Verification: **49 new tests** in `tests/unit/auth-create-command.test.ts`, with real
+SQLite/accounts/sessions/registry and pinned Pi; worker startup is synthetic and no
+provider inference is used. Covers admin/shared/disjoint access, immutable commands,
+forged/foreign receipts, queued and construction/canonicalization/history waits,
+revoke/regrant/logout/expiry/outage/settings races, capacity eviction/cleanup, final
+insertion, mutable and duplicate identities, shared observer revocation, callback
+capture/validation, original final-delivery identity and outbound backpressure.
+Full unit suite: **105 files, 2,008 tests passed**. Normal typecheck/server build,
+strict NodeNext checks for create/close/live/admission/authorization suites and six
+targeted integration files (**54 tests**) passed. `git diff --check` passed.
+
+Production authentication/authorized dispatch remains unmounted. Open/fork/rewind,
+protected prompt/abort execution, role-safe conversation views, subscriptions/resync,
+browser UI and attribution remain undone. Full integration/browser/SDK/native/
+PostgreSQL/real-sandbox release gates were not run. No worker/path-protection,
+dependency, deployment or browser changes; no `.env` access, production accounts/
+database/provider access, restart or deployment. No multi-user rollout is enabled.
+
 ### Next increments (not implemented)
 
 1. Required startup integration with one validated account/path identity, startup
@@ -801,9 +846,9 @@ production accounts/database/provider access, restart or deployment.
    make ordinary-user traffic available with authentication alone. Existing
    production fixtures must supply explicit identities—never add an absent-service
    anonymous-admin fallback.
-2. Extend authorized execution beyond guarded history, live state/rename and close. Integrate
-   `CommandAuthorization` at remaining registry-internal protected IO/mutation boundaries
-   and handle intentional registry transitions without losing original generations;
+2. Extend authorized execution beyond guarded history, live state/rename, close and create.
+   Integrate `CommandAuthorization` at remaining registry-internal protected IO/mutation
+   boundaries and handle open/fork/rewind transitions without losing original generations;
    admission alone is not safe dispatch. Extend real registry/runtime race tests.
    Mount the guarded admin membership executor with subscription invalidation/resync.
    Mount `RoleProjections` for HTTP config

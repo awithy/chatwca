@@ -6,10 +6,10 @@ The user requested: read `./design.md`, start implementation, and work increment
 The complete design has been read. It specifies built-in authentication, workspace
 RBAC, scoped retrieval, persistent message attribution, and browser/deployment changes.
 
-Fifteen increments now implement **part of work packages 1–2 plus workspace-bound agent
+Sixteen increments now implement **part of work packages 1–2 plus workspace-bound agent
 history tools and an unmounted authorized browser retrieval adapter from package 4,
 unmounted explicit-audience outbound, role-safe projection, command-admission and bounded
-history/live-state/rename/close/admin-membership execution adapters from package 3, and local real-sandbox credential-path
+history/live-state/rename/close/create/admin-membership execution adapters from package 3, and local real-sandbox credential-path
 verification**. Account/session primitives,
 membership storage, authorization helpers, auth-file path protection, HTTP/WebSocket auth admission,
 and own-workspace agent retrieval are verified. The v10 migration, workspace guards,
@@ -94,6 +94,13 @@ Continue incrementally.
   always finishes despite revocation; shared lifecycle publication is not submitter-
   scoped. It is **not called by production dispatch**. Other transitions, prompt/abort,
   role-safe conversation views, subscriptions/resync and production wiring remain undone.
+- `CreateCommandExecutor` now executes **conversation.create only**, with original
+  admission checks across capacity eviction, runtime construction, canonical registration,
+  guarded history/state IO and final delivery. Uncommitted candidates are disposed on
+  failure; committed runtimes remain shared work despite requester revocation. Exact
+  record/Pi/file identity is pinned before shared registration observers run. It is
+  **not called by production dispatch**. Open/fork/rewind, prompt/abort execution,
+  role-safe conversation views and coherent production integration remain undone.
 - Do not expose this intermediate state as an authenticated multi-user application.
 - Do not introduce an absent-auth-service anonymous-admin fallback during integration.
 
@@ -715,6 +722,41 @@ access-change/resync, browser UI and attribution remain undone. These are not re
 ordinary-user sandbox/HTTP verification. Workers/path protection, dependencies and
 deployment configuration are unchanged. No authenticated multi-user rollout is enabled.
 
+### Increment 16: guarded create transition (not production-mounted)
+
+- New `src/server/auth/create-command.ts`: `CreateCommandExecutor` executes
+  **conversation.create only** from genuine frozen `CommandAuthorization` admissions
+  and the original admitted runtime policy. Copied/foreign/unsupported receipts fail
+  closed; no new post-IO grant or legacy fallback is used.
+- `ConversationRegistry.create()` accepts a synchronous parent-only
+  `ConversationCreateGuard`. Original checks cover capacity queues/eviction, factory
+  construction, canonical registration IO, synchronous final insertion, guarded history
+  refresh and state serialization. Failed IO and cleanup paths recheck as well.
+  Capacity eviction already admitted finishes as shared work; revocation prevents the
+  next construction. Reservations are released on failure.
+- Registration pins the exact record/Pi/file identity before shared observers run.
+  A guarded fresh create cannot borrow an existing writer's duplicate identity.
+  Uncommitted candidates are disposed even after revocation; committed runtimes and
+  lifecycle publication remain shared work rather than being torn down for a stale
+  requester. Post-commit history-cache publication/completion/delivery is suppressed.
+  Guard callbacks are captured before waits; non-void/async callbacks fail closed.
+- Returns detached/frozen state, affected workspace and original `recheck()` callback
+  for future final delivery and request-derived refresh. Conversation role projections,
+  authorized shared lifecycle delivery and transport resynchronization remain required.
+- **49 new tests** in `tests/unit/auth-create-command.test.ts`, using actual SQLite,
+  accounts/sessions, registry and pinned Pi; synthetic worker startup and no provider
+  inference. Covers shared/admin/disjoint access, frozen/forged receipts, queued and
+  construction/canonicalization/history waits, revoke/regrant/logout/expiry/outage/
+  settings races, capacity cleanup, final insertion, duplicate/mutable identities,
+  shared observer revocation, callback capture/validation, final-delivery identity
+  and outbound backpressure. Full unit suite: **105 files, 2,008 tests passed**.
+
+Production startup/HTTP/WS/dispatcher/outbound remains unmounted. Open/fork/rewind,
+protected prompt/abort, role-safe conversation views, subscriptions/resync, browser UI
+and attribution remain undone. These are not real authenticated ordinary-user sandbox/
+HTTP tests. Workers/path protection, dependencies and deployment configuration are
+unchanged. No authenticated multi-user rollout is enabled.
+
 ### Local helper
 
 - `scripts/hash-password.mjs`
@@ -755,7 +797,23 @@ Login admission tests mock native password work; separate tests exercise the rea
 
 ## Verification completed
 
-Latest checks for increment 15:
+Latest checks for increment 16:
+
+- `npm run test:unit`: **105 files, 2,008 tests passed**.
+- `npm run typecheck` and `npm run build:server`: passed.
+- Additional strict NodeNext typecheck for `auth-create-command.test.ts`,
+  `auth-close-command.test.ts`, `auth-live-commands.test.ts`, `auth-commands.test.ts`
+  and `auth-authorization.test.ts`: passed with the flags below.
+- Targeted integration: conversation-runtime, workspace-startup, server-protocol,
+  server-smoke, jobs-protocol and search-api: **6 files, 54 tests passed**.
+- `git diff --check`: passed.
+
+Not run: full integration/browser/SDK/native/PostgreSQL/real-sandbox release suites,
+opt-in stress, Node 22 or arm64. No `.env` access, production accounts/database/provider
+access, restart or deployment. Production auth/RBAC remains unmounted. Guarded create
+execution/queue tests are not complete authenticated runtime verification.
+
+Historical checks for increment 15:
 
 - `npm run test:unit`: **104 files, 1,959 tests passed**.
 - `npm run typecheck` and `npm run build:server`: passed.
@@ -1024,10 +1082,13 @@ increment; do not silently fold a broad Pi upgrade into attribution implementati
 ## Next recommended increment
 
 Continue toward required startup/transport authentication, incrementally. A bounded
-next step is extending authorized execution beyond guarded history, live state/rename
-and close using `CommandAuthorization`: replace remaining registry-internal unguarded
-async IO/action gaps, explicitly handle creation/open/fork/rewind transitions while
+next step is extending authorized execution beyond guarded history, live state/rename,
+close and create using `CommandAuthorization`: replace remaining registry-internal
+unguarded async IO/action gaps, explicitly handle open/fork/rewind transitions while
 preserving original access generations, and extend real registry/runtime mutation races.
+Create now pins committed identity before shared observers and preserves original
+workspace/runtime admission through delivery. Keep committed runtimes shared when
+request completion is suppressed; never dispose them merely for requester revocation.
 Close now provides an explicit live-to-absent transition plus original workspace and
 registry absence receipts; preserve those through refresh/ack delivery and resync if
 conservative identity invalidation discards a completed close. Do not mount admission alone
@@ -1087,6 +1148,17 @@ fork tests; browser integration; and deployment/release gates. Own-workspace age
 tools are now integrated; do not regress them to principal-based/global scope.
 
 ## Working-tree notes
+
+Increment 16 began with a clean working tree containing previous increments. No commits
+were made. New files: `src/server/auth/create-command.ts` and
+`tests/unit/auth-create-command.test.ts`. Targeted changes: `ConversationRegistry`,
+`docs/auth-implementation.md` and this checkpoint. Production startup/HTTP/WS/dispatcher/
+outbound wiring, admission, dependencies, shared schemas, workers/path protection,
+deployment config, browser code and `design.md` are unchanged. `.env` was neither read
+nor changed; no production accounts/database/provider access, restart or deployment.
+Production authentication/authorized dispatch remains unmounted.
+
+Historical working-tree notes:
 
 Increment 15 began with a clean working tree containing previous increments. No commits
 were made. New files: `src/server/auth/close-command.ts` and

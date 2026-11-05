@@ -689,6 +689,59 @@ role-safe conversation projections, subscription cleanup and browser UI remain
 integration work. No authenticated multi-user rollout is enabled. Worker/path
 protection and deployment configuration are unchanged.
 
+## Increment 14: guarded admin membership commands (not production-mounted)
+
+`src/server/auth/membership-commands.ts` adds `MembershipCommandExecutor` for
+**`workspace.members.list` and `workspace.members.replace` only**. Shared closed
+command/result schemas carry bounded, unique stable account IDs, exact workspace
+identity and request correlation. They accept no client principal/role/author or
+account records. The browser transport recognizes the correlated result but no
+membership UI or production command endpoint is enabled.
+
+- `CommandAuthorization` now has explicit policies for all **27 commands**. Both
+  membership commands require admin authority and pin original workspace settings.
+  Its new `sessionHandle()` getter validates genuine receipts and exposes a digest
+  handle only to parent-owned executors; handles remain absent from serialized
+  admissions and responses. Copied/foreign admissions fail closed.
+- Listing is admin-only and remains available during sandbox outages, as does
+  empty replacement. Nonempty replacement uses the existing authorization service's
+  effective stored/sandbox policy, readiness and asynchronous runtime admission before
+  the synchronous atomic repository transaction. No unrestricted fallback is added.
+- Execution uses frozen command snapshots, rechecks queued work and successful/failed
+  waits, then returns a fresh authoritative membership snapshot. Results are deeply
+  frozen and retain the original command check plus a new membership-generation
+  snapshot check, including empty lists. All membership changes conservatively stale
+  these admin editor snapshots; revoke/regrant cannot revive buffered old views.
+- `AuthorizedOutbound` permits the new result only through the admin audience with
+  the original result check. Workspace membership alone never discloses assignment
+  lists. Committed replacements invalidate existing user receipts/blocked queues
+  through the repository's existing post-commit notifications; no shared work is
+  aborted. Admin logout after commit suppresses completion, not the transaction.
+- The legacy dispatcher explicitly rejects both new commands. Production startup,
+  HTTP/WebSocket dispatch and outbound flows remain unmounted; there is no legacy
+  repository fallback or newly exposed anonymous membership administration path.
+
+Verification: **43 additional tests** (37 in the new membership-command suite, two
+new exhaustive command-policy cases, two legacy-dispatch denials and two browser
+transport correlation cases). Real SQLite workspaces/memberships, accounts/sessions,
+controlled runtime-policy admission and outbound backpressure; no real workers or
+providers. Covers user denial before IO, immutable snapshots, bad IDs and SQLite
+rollback, outage/clearing, queued and in-flight logout/expiry/settings/profile races,
+post-commit revocation, stale/empty/revoke-regrant delivery, and queue pruning across
+multiple sessions. Full unit suite: **103 files, 1,918 tests passed**. Typecheck/server
+build, focused strict NodeNext checks of new/touched server auth/protocol tests and
+six targeted integration files (**54 tests**) passed. An additional strict check of
+legacy `web-client.test.ts` reports pre-existing readonly fixture-array and assertion
+API errors; the new browser cases pass at runtime, and normal web typecheck passes.
+
+No production authentication/RBAC rollout is enabled. Remaining protected command
+execution, intentional registry transitions, role-safe conversation projections,
+subscription removal/access-change/resync, browser membership UI and attribution
+still need integration. Full integration/browser/SDK/native/PostgreSQL/real-sandbox
+release suites were not run. Worker/path protection, dependencies and deployment
+configuration are unchanged; no `.env` reads/changes, production accounts/database/
+provider access, restart or deployment.
+
 ### Next increments (not implemented)
 
 1. Required startup integration with one validated account/path identity, startup
@@ -701,7 +754,8 @@ protection and deployment configuration are unchanged.
    `CommandAuthorization` at remaining registry-internal protected IO/mutation boundaries
    and handle intentional registry transitions without losing original generations;
    admission alone is not safe dispatch. Extend real registry/runtime race tests.
-   Add admin membership commands. Mount `RoleProjections` for HTTP config
+   Mount the guarded admin membership executor with subscription invalidation/resync.
+   Mount `RoleProjections` for HTTP config
    and per-principal workspace lists (including command response typing and browser
    rendering), preserving each original final-delivery recheck. Wire
    `AuthorizedOutbound` into every protocol send/broadcast/shutdown path, remove

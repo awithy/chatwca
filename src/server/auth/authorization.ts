@@ -17,7 +17,7 @@ interface LiveConversation {
 export interface AuthorizationOptions {
   readonly accounts: AccountDirectory;
   readonly sessions: Pick<SessionService, "active">;
-  readonly memberships: Pick<MembershipRepository, "has" | "replace" | "subscribe">;
+  readonly memberships: Pick<MembershipRepository, "has" | "list" | "replace" | "subscribe">;
   readonly workspaces: Pick<WorkspaceRepository, "list" | "get" | "requireAvailable" | "requireUsable">;
   readonly registry: { get(conversationId: string): LiveConversation | undefined };
   readonly history: Pick<SessionHistory, "resolve">;
@@ -226,6 +226,32 @@ export class AuthorizationService {
       },
     });
     return result;
+  }
+
+  /** Admin-only membership snapshot. Even empty sets keep original generation checks. */
+  listMembers(sessionId: string, workspaceId: string): {
+    readonly userIds: readonly string[];
+    readonly recheck: () => void;
+  } {
+    this.requireAdmin(sessionId);
+    const access = this.requireWorkspaceAccess(sessionId, workspaceId);
+    const generation = this.#generation;
+    const recheck = () => {
+      this.requireAdmin(sessionId);
+      this.recheck(access);
+      // Unlike general admin access, a membership view is stale after ANY change.
+      // Revoke/regrant must not revive a buffered membership editor snapshot.
+      if (generation !== this.#generation) throw new AppError(ERROR_CODES.ACCESS_CHANGED);
+    };
+    let userIds: readonly string[];
+    try {
+      userIds = Object.freeze([...this.#options.memberships.list(workspaceId)]);
+    } catch (error) {
+      recheck();
+      throw error;
+    }
+    recheck();
+    return Object.freeze({ userIds, recheck });
   }
 
   /** Admin-only atomic replacement with effective-policy admission, not just a row check. */

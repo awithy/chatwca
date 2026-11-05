@@ -599,6 +599,23 @@ export const WorkspaceListCommandSchema = strictObject({
   type: Type.Literal("workspace.list"),
   requestId: RequestIdSchema,
 });
+/** Stable configured user IDs only; membership does not grant account administration. */
+export const MembershipUserIdsSchema = Type.Array(Type.String({
+  minLength: 1,
+  maxLength: 64,
+  pattern: "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}(?![\\s\\S])",
+}), { maxItems: 1_000, uniqueItems: true });
+export const WorkspaceMembersListCommandSchema = strictObject({
+  type: Type.Literal("workspace.members.list"),
+  requestId: RequestIdSchema,
+  workspaceId: IdentifierSchema,
+});
+export const WorkspaceMembersReplaceCommandSchema = strictObject({
+  type: Type.Literal("workspace.members.replace"),
+  requestId: RequestIdSchema,
+  workspaceId: IdentifierSchema,
+  userIds: MembershipUserIdsSchema,
+});
 export const WorkspaceCreateCommandSchema = strictObject({
   type: Type.Literal("workspace.create"),
   requestId: RequestIdSchema,
@@ -771,6 +788,8 @@ export const JobRunStateCommandSchema = strictObject({
 });
 
 export type WorkspaceListCommand = Static<typeof WorkspaceListCommandSchema>;
+export type WorkspaceMembersListCommand = Static<typeof WorkspaceMembersListCommandSchema>;
+export type WorkspaceMembersReplaceCommand = Static<typeof WorkspaceMembersReplaceCommandSchema>;
 export type WorkspaceCreateCommand = Static<typeof WorkspaceCreateCommandSchema>;
 export type WorkspaceUpdateCommand = Static<typeof WorkspaceUpdateCommandSchema>;
 export type WorkspaceDeleteCommand = Static<typeof WorkspaceDeleteCommandSchema>;
@@ -816,6 +835,8 @@ export type JobRunStateCommand = Static<typeof JobRunStateCommandSchema>;
 
 export const ClientCommandSchema = Type.Union([
   WorkspaceListCommandSchema,
+  WorkspaceMembersListCommandSchema,
+  WorkspaceMembersReplaceCommandSchema,
   WorkspaceCreateCommandSchema,
   WorkspaceUpdateCommandSchema,
   WorkspaceDeleteCommandSchema,
@@ -911,6 +932,15 @@ export const UserWorkspacesMessageSchema = strictObject({
 });
 export type UserWorkspacesMessage = Static<typeof UserWorkspacesMessageSchema>;
 
+/** Admin-only correlated snapshot; never a workspace-member broadcast. */
+export const WorkspaceMembersMessageSchema = strictObject({
+  type: Type.Literal("workspace.members"),
+  requestId: RequestIdSchema,
+  workspaceId: IdentifierSchema,
+  userIds: MembershipUserIdsSchema,
+});
+export type WorkspaceMembersMessage = Static<typeof WorkspaceMembersMessageSchema>;
+
 export const HistoryMessageSchema = strictObject({
   type: Type.Literal("history"),
   requestId: Type.Optional(RequestIdSchema),
@@ -980,6 +1010,8 @@ type ForkStateMessage = Omit<StateMessage, "requestId" | "editorText"> & {
  */
 export type CommandSuccessByType = {
   "workspace.list": Correlated<WorkspacesMessage>;
+  "workspace.members.list": WorkspaceMembersMessage;
+  "workspace.members.replace": WorkspaceMembersMessage;
   "workspace.create": Correlated<WorkspacesMessage>;
   "workspace.update": Correlated<WorkspacesMessage>;
   "workspace.delete": AckFor<"workspace.delete">;
@@ -1228,6 +1260,7 @@ export const ServerMessageSchema = Type.Union([
   ErrorMessageSchema,
   WorkspacesMessageSchema,
   UserWorkspacesMessageSchema,
+  WorkspaceMembersMessageSchema,
   HistoryMessageSchema,
   StateMessageSchema,
   JobsMessageSchema,

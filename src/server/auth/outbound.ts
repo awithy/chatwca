@@ -119,6 +119,7 @@ export class AuthorizedOutbound {
       case "admins":
         switch (message.type) {
           case "workspaces":
+          case "workspace.members":
           case "jobs":
           case "job.runs":
           case "job.run.state":

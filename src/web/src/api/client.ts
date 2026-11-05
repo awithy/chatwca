@@ -78,6 +78,9 @@ function isExpectedResponse(
     case "workspace.create":
     case "workspace.update":
       return message.type === "workspaces";
+    case "workspace.members.list":
+    case "workspace.members.replace":
+      return message.type === "workspace.members" && message.workspaceId === command.workspaceId;
     case "job.list":
     case "job.create":
     case "job.update":

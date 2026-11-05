@@ -6,10 +6,10 @@ The user requested: read `./design.md`, start implementation, and work increment
 The complete design has been read. It specifies built-in authentication, workspace
 RBAC, scoped retrieval, persistent message attribution, and browser/deployment changes.
 
-Thirteen increments now implement **part of work packages 1–2 plus workspace-bound agent
+Fourteen increments now implement **part of work packages 1–2 plus workspace-bound agent
 history tools and an unmounted authorized browser retrieval adapter from package 4,
 unmounted explicit-audience outbound, role-safe projection, command-admission and bounded
-history/live-state/rename execution adapters from package 3, and local real-sandbox credential-path
+history/live-state/rename/admin-membership execution adapters from package 3, and local real-sandbox credential-path
 verification**. Account/session primitives,
 membership storage, authorization helpers, auth-file path protection, HTTP/WebSocket auth admission,
 and own-workspace agent retrieval are verified. The v10 migration, workspace guards,
@@ -61,7 +61,7 @@ Continue incrementally.
   current command, trusted ownership/runtime checks, detached command snapshots and
   original receipt rechecks. It is **not called by production dispatch** and is not
   an authorized executor: most guarded IO/side effects, intentional registry transitions,
-  membership commands and production final-delivery enforcement remain integration work.
+  production membership dispatch and final-delivery enforcement remain integration work.
   Users cannot use its conversation-abort admission to control job-owned runs.
 - `HistoryCommandExecutor` now executes **history.list and conversation.delete only**
   with original command receipts at internal history IO/cache/unlink boundaries and
@@ -76,6 +76,15 @@ Continue incrementally.
   Other registry transitions, prompts, abort/job control, role-safe conversation views
   and production transport/outbound integration remain undone. Already-admitted renames
   are not rolled back on revocation. Guardless registry methods are trusted internal APIs.
+- `MembershipCommandExecutor` now executes **workspace.members.list/replace only**
+  with genuine command receipts, admin/workspace checks, fresh effective sandbox
+  admission for assignment and original final-delivery checks. Listing/clearing work
+  during outages. Membership result snapshots also pin the notification generation,
+  including empty lists. Shared schemas/browser transport recognize the new frames;
+  standalone outbound permits admin-only guarded delivery. The legacy dispatcher
+  explicitly rejects both commands. Production dispatch, subscription removal,
+  access-change/resync and membership UI are still undone. Existing user queues are
+  pruned by committed mutations in standalone tests, never by aborting shared work.
 - Do not expose this intermediate state as an authenticated multi-user application.
 - Do not introduce an absent-auth-service anonymous-admin fallback during integration.
 
@@ -617,6 +626,49 @@ later completion/refresh/delivery is suppressed. Guardless registry calls remain
 trusted internal APIs. These tests are not real ordinary-user sandbox/HTTP isolation
 verification. No authenticated multi-user rollout is enabled.
 
+### Increment 14: guarded admin membership commands (not production-mounted)
+
+- New `src/server/auth/membership-commands.ts`: `MembershipCommandExecutor` executes
+  **workspace.members.list and workspace.members.replace only** from genuine frozen
+  `CommandAuthorization` admissions. Copied/foreign receipts and unsupported commands
+  fail closed. Requires the same trusted authorization service, with no legacy fallback.
+  - Admin-only admission pins original workspace settings. Nonempty assignments use
+    the existing authorization service's fresh effective sandbox/runtime admission and
+    synchronous atomic repository replacement. Lists/clearing remain available during
+    outages. Queued work and successful/failed waits retain original command checks.
+  - Returns a fresh authoritative detached/deeply frozen `{ response, recheck }`.
+    Callers must retain the original command check AND membership snapshot check
+    through final delivery. Post-commit logout suppresses completion, not revocation.
+- `src/server/auth/authorization.ts`: admin-only `listMembers()` returns immutable
+  IDs plus session/workspace/generation checks. Empty lists and revoke/regrant cannot
+  revive buffered editor snapshots; any membership change conservatively stales them.
+  Failed synchronous listing rechecks too. Raw repository APIs remain trusted internal.
+- `src/server/auth/commands.ts`: explicit policies now cover all **27 wire commands**;
+  membership operations require admin before protected IO. A parent-only rechecking
+  `sessionHandle()` getter exposes the service-owned digest handle to guarded executors;
+  private receipt records retain it, never serialized admissions or wire responses.
+- `src/shared/protocol.ts`: closed bounded list/replace schemas and correlated admin
+  `workspace.members` response with exact workspace ID and unique configured user IDs.
+  No account-directory/username/hash/principal fields. `AuthorizedOutbound` permits
+  the result only with admin audience and original response check. The browser transport
+  checks exact workspace correlation but no membership UI is enabled.
+- `src/server/protocol.ts`: explicitly rejects both new commands in the unguarded
+  legacy dispatcher; no anonymous membership path is introduced while auth is unmounted.
+- **43 additional tests**: new `auth-membership-commands.test.ts` (37), two additional
+  exhaustive admission cases, two legacy dispatcher denials and two browser transport
+  correlation cases. Real SQLite/accounts/sessions, synthetic runtime-policy admission
+  and deterministic outbound pressure. Covers pre-IO role denial, immutable snapshots,
+  bad IDs/rollback, outage/clearing, queued and in-flight logout/expiry/policy races,
+  post-commit logout, generation-safe empty/stale/revoke-regrant results, admin-only
+  delivery and committed revocation pruning across multiple user sessions. No runtime
+  abort/ownership path is invoked by membership administration.
+
+Production startup/HTTP/WebSocket/dispatcher/outbound integration, subscription removal,
+access-change/resync, membership UI, other protected command execution/transitions and
+attribution remain undone. This is not authenticated ordinary-user runtime/HTTP isolation
+verification. Workers, protected paths, dependencies and deployment config are unchanged.
+No authenticated multi-user rollout is enabled.
+
 ### Local helper
 
 - `scripts/hash-password.mjs`
@@ -657,7 +709,26 @@ Login admission tests mock native password work; separate tests exercise the rea
 
 ## Verification completed
 
-Latest checks for increment 13:
+Latest checks for increment 14:
+
+- `npm run test:unit`: **103 files, 1,918 tests passed**.
+- `npm run typecheck` and `npm run build:server`: passed.
+- Additional strict NodeNext typecheck for `auth-membership-commands.test.ts` plus
+  `auth-commands`, `auth-authorization`, `auth-outbound` and `server-protocol` unit
+  suites: passed using the flags below. An attempted additional strict check of
+  legacy `web-client.test.ts` reports pre-existing readonly fixture-array and assertion
+  API errors; normal web typecheck and all browser transport runtime tests pass.
+- Targeted integration: conversation-runtime, workspace-startup, server-protocol,
+  server-smoke, jobs-protocol and search-api: **6 files, 54 tests passed**.
+- `git diff --check`: passed.
+
+Not run: full integration/browser/SDK/native/PostgreSQL/real-sandbox release suites,
+opt-in stress, Node 22 or arm64. Worker/path protection unchanged; sandbox gates were
+not rerun. No `.env` reads/changes, production accounts/database/provider access,
+restart or deployment. Production authentication/RBAC remains unmounted. Standalone
+membership execution/queue tests are not complete authenticated runtime verification.
+
+Historical checks for increment 13:
 
 - `npm run test:unit`: **102 files, 1,875 tests passed**.
 - `npm run typecheck` and `npm run build:server`: passed.
@@ -894,7 +965,8 @@ next step is extending authorized execution beyond guarded history and live stat
 using `CommandAuthorization`: replace remaining registry-internal unguarded async IO/action
 gaps, explicitly handle intentional registry transitions while preserving original access
 generations, and extend real registry/runtime mutation races. Do not mount admission alone
-around the legacy dispatcher. Admin membership commands and subscription revocation remain missing.
+around the legacy dispatcher. Admin membership execution now exists standalone; production
+membership dispatch and subscription revocation/resync remain missing.
 Then integrate all boundaries coherently before enabling authenticated multi-user traffic:
 
 1. Read `design.md`, auth primitives/config/path authority, and the new standalone
@@ -949,6 +1021,18 @@ fork tests; browser integration; and deployment/release gates. Own-workspace age
 tools are now integrated; do not regress them to principal-based/global scope.
 
 ## Working-tree notes
+
+Increment 14 began with a clean working tree containing previous increments. No commits
+were made. New files: `src/server/auth/membership-commands.ts` and
+`tests/unit/auth-membership-commands.test.ts`. Targeted changes: authorization/admission/
+outbound adapters, shared protocol schemas, explicit legacy command denial, browser
+response correlation, their tests, `docs/auth-implementation.md` and this checkpoint.
+Production authentication/authorized dispatch remains unmounted. Dependencies,
+`design.md`, deployment config, workers/path protection and browser UI are unchanged.
+`.env` was neither read nor changed; no production accounts/database/provider access,
+restart or deployment.
+
+Historical working-tree notes:
 
 Increment 13 began with a clean working tree containing the previous increments.
 No commits were made. New files: `src/server/auth/live-commands.ts` and

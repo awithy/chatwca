@@ -122,6 +122,30 @@ afterEach(() => {
 });
 
 describe("ChatSocketClient", () => {
+  it.each(["workspace.members.list", "workspace.members.replace"] as const)("correlates %s only with the exact workspace and does not mutate chat projections", async (type) => {
+    let id = 0;
+    const socket = new FakeSocket();
+    const client = new ChatSocketClient({ url: "ws://test/ws",
+      webSocketFactory: () => socket as unknown as WebSocket, requestId: () => `membership-${++id}`,
+    });
+    client.connect();
+    socket.server({ type: "ready", serverVersion: "test" });
+    socket.server({ type: "workspaces", requestId: "membership-1", workspaces: [] });
+    await flush();
+    for (const workspaceId of ["workspace-1", "foreign"]) {
+      const before = client.getState();
+      const pending = type === "workspace.members.list"
+        ? client.send({ type, workspaceId: "workspace-1" })
+        : client.send({ type, workspaceId: "workspace-1", userIds: [] });
+      const command = socket.commands().at(-1)!;
+      const response = { type: "workspace.members" as const, requestId: command.requestId as string, workspaceId, userIds: [] };
+      socket.server(response);
+      if (workspaceId === "workspace-1") await expect(pending).resolves.toEqual(response);
+      else await expect(pending).rejects.toBeInstanceOf(ChatTransportError);
+      expect(client.getState()).toBe(before);
+    }
+    client.disconnect();
+  });
   it("stops reconnecting and reports an announced server shutdown", async () => {
     const sockets: FakeSocket[] = [];
     const client = new ChatSocketClient({

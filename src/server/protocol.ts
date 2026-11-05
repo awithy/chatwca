@@ -221,6 +221,11 @@ export async function dispatchClientCommand(
   };
 
   switch (command.type) {
+    // Membership administration is available only through the guarded executor.
+    // Never add a legacy/anonymous repository path during staged integration.
+    case "workspace.members.list":
+    case "workspace.members.replace":
+      throw new AppError(ERROR_CODES.INVALID_COMMAND);
     case "workspace.list": {
       const authoritative = workspaces.list();
       return {

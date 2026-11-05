@@ -99,6 +99,8 @@ function addHistory(s: Setup) {
 // valid example AND an explicit expected policy, including every job read.
 const examples = {
   "workspace.list": { type: "workspace.list", requestId: "r" },
+  "workspace.members.list": { type: "workspace.members.list", requestId: "r", workspaceId: "workspace-1" },
+  "workspace.members.replace": { type: "workspace.members.replace", requestId: "r", workspaceId: "workspace-1", userIds: [ALICE] },
   "workspace.create": { type: "workspace.create", requestId: "r", name: "New", path: "/new", sessionStorage: "pi-default", securityProfile: "unrestricted" },
   "workspace.update": { type: "workspace.update", requestId: "r", workspaceId: "workspace-1", name: "New" },
   "workspace.delete": { type: "workspace.delete", requestId: "r", workspaceId: "workspace-1" },
@@ -126,6 +128,7 @@ const examples = {
 } satisfies Record<ClientCommandType, ClientCommand>;
 
 const policy = {
+  "workspace.members.list": "admin", "workspace.members.replace": "admin",
   "workspace.list": "list", "workspace.create": "admin", "workspace.update": "admin", "workspace.delete": "admin",
   "history.list": "workspace", "conversation.create": "workspace", "conversation.open": "conversation",
   "conversation.state": "conversation", "conversation.rename": "conversation", "conversation.close": "conversation",

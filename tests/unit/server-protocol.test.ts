@@ -132,6 +132,17 @@ function command(value: object): ClientCommand {
 }
 
 describe("server WebSocket protocol", () => {
+  it.each(["workspace.members.list", "workspace.members.replace"] as const)("does not expose %s through the unguarded legacy dispatcher", async (type) => {
+    const s = services();
+    const input: ClientCommand = type === "workspace.members.list"
+      ? { type, requestId: "r", workspaceId: workspace.id }
+      : { type, requestId: "r", workspaceId: workspace.id, userIds: [] };
+    await expect(dispatchClientCommand(input, s.registry, s.history, s.workspaces, false))
+      .rejects.toThrow(expect.objectContaining({ code: ERROR_CODES.INVALID_COMMAND }));
+    expect(s.workspaces.list).not.toHaveBeenCalled();
+    expect(s.workspaces.requireAvailable).not.toHaveBeenCalled();
+    expect(s.workspaces.requireUsable).not.toHaveBeenCalled();
+  });
   it.each([
     { type: "workspace.create", name: "New", path: "/new", sessionStorage: "pi-default", securityProfile: "unrestricted" },
     { type: "workspace.update", workspaceId: workspace.id, name: "Renamed" },

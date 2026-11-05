@@ -22,6 +22,7 @@ export interface CommandAuthorizationOptions {
 }
 
 interface AdmissionRecord {
+  readonly sessionId: string;
   readonly recheck: () => void;
   readonly policy?: RuntimeWorkspacePolicy;
   readonly sessionFile?: string;
@@ -128,6 +129,14 @@ export class CommandAuthorization {
         this.#authorization.requireAdmin(sessionId);
         checks.push(() => { this.#authorization.requireAdmin(sessionId); });
         break;
+      case "workspace.members.list":
+      case "workspace.members.replace":
+        this.#authorization.requireAdmin(sessionId);
+        checks.push(() => { this.#authorization.requireAdmin(sessionId); });
+        // Pin original workspace settings without requiring a usable sandbox:
+        // reading/clearing assignments must remain possible during outages.
+        workspace(command.workspaceId);
+        break;
       case "workspace.list": {
         const access = this.#authorization.requireWorkspaceListAccess(sessionId);
         checks.push(() => this.#authorization.recheckWorkspaceList(access));
@@ -186,7 +195,7 @@ export class CommandAuthorization {
       command, principal, ...(workspaceId === undefined ? {} : { workspaceId }),
     });
     this.#receipts.set(admission, {
-      recheck,
+      sessionId, recheck,
       ...(policy === undefined ? {} : { policy }),
       ...(sessionFile === undefined ? {} : { sessionFile }),
     });
@@ -195,6 +204,13 @@ export class CommandAuthorization {
 
   /** Recheck at execution, after waits and before delivery; copied receipts fail. */
   recheck(admission: CommandAdmission): void { this.#record(admission).recheck(); }
+
+  /** Parent-only session digest handle for guarded executors. NEVER serialize. */
+  sessionHandle(admission: CommandAdmission): string {
+    const record = this.#record(admission);
+    record.recheck();
+    return record.sessionId;
+  }
 
   /** Server-only admitted policy, never a browser/model projection. */
   runtimePolicy(admission: CommandAdmission): RuntimeWorkspacePolicy {

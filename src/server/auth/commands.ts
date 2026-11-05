@@ -27,6 +27,7 @@ interface AdmissionRecord {
   readonly policy?: RuntimeWorkspacePolicy;
   readonly sessionFile?: string;
   readonly closeWorkspaceRecheck?: () => void;
+  readonly openWorkspaceRecheck?: () => void;
 }
 
 function freeze(value: unknown): void {
@@ -79,6 +80,7 @@ export class CommandAuthorization {
     let policy: RuntimeWorkspacePolicy | undefined;
     let sessionFile: string | undefined;
     let closeWorkspaceRecheck: (() => void) | undefined;
+    let conversationCheck: (() => void) | undefined;
 
     const workspace = (id: string): void => {
       const access = this.#authorization.requireWorkspaceAccess(sessionId, id);
@@ -102,7 +104,8 @@ export class CommandAuthorization {
     };
     const conversation = async (id: string, suppliedWorkspaceId?: string): Promise<string> => {
       const access = await this.#authorization.requireConversationAccess(sessionId, id, suppliedWorkspaceId);
-      checks.push(() => this.#authorization.recheck(access));
+      conversationCheck = () => this.#authorization.recheck(access);
+      checks.push(conversationCheck);
       workspaceId = access.workspaceId;
       sessionFile = access.sessionFile;
       recheck();
@@ -208,6 +211,14 @@ export class CommandAuthorization {
       ...(policy === undefined ? {} : { policy }),
       ...(sessionFile === undefined ? {} : { sessionFile }),
       ...(closeWorkspaceRecheck === undefined ? {} : { closeWorkspaceRecheck }),
+      ...(command.type !== "conversation.open" || sessionFile === undefined ? {} : {
+        // Retire ONLY the original absent-conversation check at registration.
+        // Original principal/workspace/runtime generations remain unchanged.
+        openWorkspaceRecheck: (() => {
+          const retained = checks.filter((check) => check !== conversationCheck);
+          return () => { for (const check of retained) check(); };
+        })(),
+      }),
     });
     return admission;
   }
@@ -228,6 +239,20 @@ export class CommandAuthorization {
       throw new AppError(ERROR_CODES.INVALID_COMMAND);
     }
     return record.closeWorkspaceRecheck;
+  }
+
+  /**
+   * Original workspace/runtime checks for persisted open's post-registration phase
+   * ONLY. Executor must retain the full admission until the exact expected runtime
+   * commits, then pin that live identity. This is not a fresh authorization grant.
+   */
+  openWorkspaceRecheck(admission: CommandAdmission): () => void {
+    const record = this.#record(admission);
+    record.recheck();
+    if (admission.command.type !== "conversation.open" || !record.openWorkspaceRecheck) {
+      throw new AppError(ERROR_CODES.INVALID_COMMAND);
+    }
+    return record.openWorkspaceRecheck;
   }
 
   /** Parent-only session digest handle for guarded executors. NEVER serialize. */

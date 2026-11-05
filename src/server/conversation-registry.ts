@@ -189,6 +189,11 @@ export interface ConversationCreateGuard extends ConversationOperationGuard {
   registered(record: ConversationRecord): void;
 }
 
+/** Parent-only persisted-open transition. Expected identity is checked before commit. */
+export interface ConversationOpenGuard extends ConversationCreateGuard {
+  readonly conversationId: string;
+}
+
 /** Parent-only close transition. closed() runs after removal, before request refresh. */
 export interface ConversationCloseGuard extends ConversationOperationGuard {
   /** Retain the registry's original absence check through final delivery. */
@@ -569,7 +574,9 @@ export class ConversationRegistry {
   async open(
     workspace: ConversationWorkspace,
     sessionFile: string,
+    guard?: ConversationOpenGuard,
   ): Promise<ConversationRecord> {
+    if (guard !== undefined) return this.#openGuarded(workspace, sessionFile, guard);
     this.#assertAcceptingWork();
     const ownership = this.#normalizePolicy(workspace);
     let canonical: string;
@@ -1320,6 +1327,88 @@ export class ConversationRegistry {
     return this.#disposePromise;
   }
 
+  /**
+   * Guarded persisted open never borrows another request's pending/open runtime.
+   * Conflicts retry with fresh admission; requester revocation cannot cancel a
+   * committed runtime now shared by other members. Guardless open stays trusted.
+   */
+  async #openGuarded(
+    workspace: ConversationWorkspace,
+    sessionFile: string,
+    guard: ConversationOpenGuard,
+  ): Promise<ConversationRecord> {
+    const checkAccess = captureOperationGuard(guard);
+    if (typeof guard.registered !== "function" || typeof guard.conversationId !== "string" || !guard.conversationId) {
+      throw new AppError(ERROR_CODES.FORBIDDEN);
+    }
+    const registered = guard.registered.bind(guard);
+    const conversationId = guard.conversationId;
+    const ownership = this.#normalizePolicy(workspace);
+    let committed: ConversationRecord | undefined;
+    let identityCheck: (() => void) | undefined;
+    let releaseCapacity: (() => void) | undefined;
+    let runtime: PiConversationRuntimePort | undefined;
+    let opening: Promise<ConversationRecord> | undefined;
+    let canonical: string | undefined;
+    const recheck = () => {
+      checkAccess();
+      identityCheck?.();
+      if (runtime !== undefined && committed === undefined &&
+        (runtime.identity.sessionId !== conversationId || runtime.identity.sessionFile !== canonical)) {
+        throw new AppError(ERROR_CODES.ACCESS_CHANGED);
+      }
+    };
+    try {
+      recheck();
+      this.#assertAcceptingWork();
+      canonical = await canonicalFile(sessionFile);
+      recheck();
+      if (canonical !== sessionFile || this.#byId.has(conversationId) || this.#bySessionFile.has(canonical)) {
+        throw new AppError(ERROR_CODES.ACCESS_CHANGED);
+      }
+      if (this.#pendingOpens.has(canonical)) throw new AppError(ERROR_CODES.CONVERSATION_BUSY);
+      const target = canonical;
+      const openCandidate = async () => {
+        releaseCapacity = await this.#reserveCapacity(undefined, recheck);
+        recheck();
+        runtime = await this.#runtimeFactory.openPersistent(ownership, target);
+        recheck();
+        const record = await this.#register(runtime, ownership, "open", (record) => {
+          committed = record;
+          const session = record.session;
+          const file = record.sessionFile;
+          identityCheck = () => {
+            if (this.#byId.get(conversationId) !== record || record.id !== conversationId ||
+              record.session !== session || record.sessionFile !== file) throw new AppError(ERROR_CODES.ACCESS_CHANGED);
+          };
+          synchronousOperationCheck(() => registered(record))();
+        }, undefined, { recheck });
+        recheck();
+        await this.#refreshHistory(record.workspaceId, { recheck });
+        recheck();
+        return record;
+      };
+      opening = openCandidate();
+      this.#pendingOpens.set(canonical, opening);
+      return await opening;
+    } catch (error) {
+      if (runtime !== undefined && committed === undefined) {
+        await this.#disposeRuntime(runtime).catch(() => undefined);
+      }
+      recheck(); // Failure/cleanup waits must not revive a revoked request.
+      if (error instanceof AppError && error.code === ERROR_CODES.SESSION_FILE_MISSING) {
+        await this.#refreshHistory(ownership.workspaceId, { recheck });
+        recheck();
+      }
+      throw error;
+    } finally {
+      if (canonical !== undefined && opening !== undefined && this.#pendingOpens.get(canonical) === opening) {
+        this.#pendingOpens.delete(canonical);
+      }
+      releaseCapacity?.();
+    }
+  }
+
   async #openAndRegister(
     workspace: ConversationWorkspace,
     canonical: string,
@@ -1452,6 +1541,9 @@ export class ConversationRegistry {
       recheck();
       sessionFile = await canonicalFile(identity.sessionFile);
       recheck();
+      // Guarded runtimes arrive with canonical identity. Retargeting a leaf alias
+      // during registration must fail BEFORE publishing a different file owner.
+      if (guard !== undefined && sessionFile !== identity.sessionFile) throw new AppError(ERROR_CODES.ACCESS_CHANGED);
     } catch (error) {
       recheck();
       throw error;

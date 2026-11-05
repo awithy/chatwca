@@ -14,6 +14,8 @@ ChatWCA is a single-user, self-hosted web interface for the [Pi coding agent](ht
 
 > **Deployment model:** ChatWCA has no built-in authentication or per-client roles. Use it locally or behind an authenticated reverse proxy. Every accepted client has full application authority. Run only one ChatWCA server process per data/Pi state directory set.
 
+Built-in authentication is being implemented incrementally. The first increment adds server-side primitives and `npm run auth:hash`, but **does not yet protect application routes or WebSockets**. See [implementation progress and helper usage](docs/auth-implementation.md).
+
 ## Requirements
 
 - **Node.js 22.19.0+** and npm.

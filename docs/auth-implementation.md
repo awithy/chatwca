@@ -348,6 +348,46 @@ Verification:
 - Full integration/browser/SDK/native/sandbox suites, PostgreSQL integration, Node 22
   baseline and arm64 were not run. No deployment/service restart was performed.
 
+## Increment 7: real-sandbox credential-path verification
+
+`tests/integration/sandbox-auth-paths.test.ts` adds **16 adversarial tests** to
+`npm run test:sandbox-real`, covering both isolated and managed-egress policies.
+These use disposable synthetic account files, the real workspace repository, pinned
+Pi runtime, Bubblewrap workers, and managed network helper. Only model responses
+are synthetic; no production credentials, database, or provider are accessed.
+
+Coverage includes:
+
+- Direct, absolute/relative symlink, file-alias and directory-alias credential reads
+  from the workspace, relocated `/mounts/reference`, and a global read-only mount.
+  Tests exercise model `read`/`bash` and the worker-backed file-reader boundary used
+  for sandbox images. Safe mounted content remains readable, so denial is not a
+  broken-worker false positive.
+- Credential-containing workspace, read-only/read-write workspace mount, and global
+  mount grants are denied, including forged runtime policies and mount aliases.
+- Parent-only auth configuration, synthetic cookie/CSRF canaries, and a test password
+  hash do not enter worker environments or tool-result/model-session content.
+- Atomic account-file replacement at the same canonical filename preserves masking
+  across a real worker restart. New workers have distinct network namespaces.
+- Retargeting workspace/global mount sources to credentials leaves existing binds
+  on their old safe directory, but replacement fails closed. Configured credential
+  alias retargeting also prevents replacement; restoring the alias does not revive
+  a terminal runtime. A fresh runtime can be admitted after restoration.
+- Deterministic credential-alias mutation at the post-handshake check closes the
+  newly created real worker, both at initial startup and replacement, before it is
+  made available. Failed runtimes never select unrestricted tools.
+
+The fixture explicitly supplies the same parent-only path-validation hook used by
+`index.ts`; existing startup unit tests cover production propagation. These tests
+verify integrated path protection, **not authenticated HTTP/WebSocket admission or
+RBAC**. Ordinary-user admission, production-auth integration, real HTTP/image races,
+other deployment hosts, Node 22 baseline and arm64 remain separate release gates.
+
+Verification: full real-sandbox suite **7 files, 37 passed / 1 skipped** (the opt-in
+resource-stress case); unit suite **95 files, 1,640 passed**; normal typecheck, server
+build, and an additional strict NodeNext check of the new integration test passed.
+No runtime/authentication behavior or dependencies changed in this increment.
+
 ### Next increments (not implemented)
 
 1. Required startup integration with one validated account/path identity, startup
@@ -366,4 +406,5 @@ Verification:
 
 `design.md` remains the specification. The path checks above are not authentication
 or workspace RBAC. Full workspace isolation, outbound revocation and attribution are
-not implemented yet; real-sandbox protected-path release verification remains required.
+not implemented yet. Credential-path attacks now have local real-sandbox coverage;
+repeat these gates after production-auth integration and on each deployment target.

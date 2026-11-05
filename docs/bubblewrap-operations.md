@@ -147,7 +147,8 @@ A Unix-domain socket mounted in a workspace or additional directory can bypass I
 A sandbox workspace must not overlap in either direction with:
 
 - `CHATWCA_DATA_DIR` (including SQLite, WAL, and SHM files);
-- `PI_CODING_AGENT_DIR` (credentials, models, and global sessions); or
+- `PI_CODING_AGENT_DIR` (credentials, models, and global sessions);
+- a configured `CHATWCA_USERS_FILE`, its canonical target, and configured/canonical-parent aliases;
 - an approved process-wide read-only mount;
 - a workspace-specific mount; or
 - the managed-network helper and its protected directory.
@@ -159,6 +160,16 @@ The common trap is registering the ChatWCA checkout while using its default `./d
 /var/lib/chatwca/pi-agent   # PI_CODING_AGENT_DIR
 /srv/chatwca/workspaces/*   # approved workspaces
 ```
+
+When `CHATWCA_USERS_FILE` is configured, credential-containing workspace roots and
+mounts (including global mounts and symlink aliases) are rejected. Keep this file in
+an operator-controlled directory outside all mounted trees. Atomic replacement at
+the same canonical filename is supported; deleting or retargeting the configured
+alias fails later admissions and worker replacements closed. This path protection
+**does not enable application login or RBAC**; production authentication is still
+pending. Real isolated/managed-egress attacks are part of `npm run test:sandbox-real`
+in `tests/integration/sandbox-auth-paths.test.ts`; rerun on the deployment host after
+mount, credential-path, runtime or host changes.
 
 Workspace-local Pi sessions are intentionally stored by the parent under `.chatwca/sessions`; the guest sees only the ephemeral mask. Workspace-specific mount definitions are stored in SQLite schema v6 and must be included with the complete ChatWCA data-directory backup.
 

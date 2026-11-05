@@ -6,8 +6,8 @@ The user requested: read `./design.md`, start implementation, and work increment
 The complete design has been read. It specifies built-in authentication, workspace
 RBAC, scoped retrieval, persistent message attribution, and browser/deployment changes.
 
-Six increments now implement **part of work packages 1–2 plus workspace-bound agent
-history tools from package 4**. Account/session primitives, membership storage,
+Seven increments now implement **part of work packages 1–2 plus workspace-bound agent
+history tools from package 4 and local real-sandbox credential-path verification**. Account/session primitives, membership storage,
 authorization helpers, auth-file path protection, HTTP/WebSocket auth admission,
 and own-workspace agent retrieval are verified. The v10 migration, workspace guards,
 configured credential-path protection, and workspace-bound tools are integrated;
@@ -33,6 +33,10 @@ Continue incrementally.
   binding, tested against real transports, but `index.ts` does not instantiate/mount it.
   Its session checks are not workspace RBAC or audience-aware delivery. Integrate only
   alongside complete command/object/delivery enforcement, not as a partial user rollout.
+- Credential-path attacks now pass locally against real isolated/managed-egress
+  workers, including relocated/global mounts and initial/replacement admission races.
+  This is not ordinary-user/authenticated transport verification; repeat after auth
+  integration and on deployment targets.
 - Do not expose this intermediate state as an authenticated multi-user application.
 - Do not introduce an absent-auth-service anonymous-admin fallback during integration.
 
@@ -299,6 +303,37 @@ receipts/generations, or attribution are added. Global indexing and browser glob
 search retain their prior behavior. Real-sandbox auth-file attack gates remain open;
 passing the focused history-tool sandbox tests is not evidence for those gates.
 
+### Increment 7: real-sandbox credential-path verification
+
+This bounded increment adds a missing release-verification prerequisite; no production
+runtime/authentication behavior changes. `tests/integration/sandbox-auth-paths.test.ts`
+is included in `npm run test:sandbox-real` and provides **16 adversarial tests**, paired
+across isolated and managed-egress profiles:
+
+- Real Pi/repository/Bubblewrap/helper execution, with synthetic accounts/model
+  responses only. No production data, external database or paid inference.
+- Workspace, relocated `/mounts/reference`, and global read-only mount attacks:
+  direct paths, absolute/relative symlinks, file aliases, directory aliases, model
+  `read`/`bash`, and the worker file-reader boundary used for sandbox images. Safe
+  mounted data remains readable to rule out broken-worker false positives.
+- Credential-containing workspace roots, RO/RW workspace grants and global mounts
+  are denied, including forged runtime policies and source aliases.
+- Parent auth environment/cookie/CSRF/hash canaries stay out of workers and tool
+  results/model-session content. Credential file contents remain unchanged.
+- Atomic same-filename replacement preserves protection across worker restart, with
+  distinct worker network namespaces. Retargeted mount sources leave existing binds
+  on safe old directories but prevent replacement; credential alias changes also
+  fail replacement. Restoring the alias cannot revive a terminal runtime.
+- Real initial and replacement workers are closed when a deterministic credential
+  alias mutation fails post-handshake admission, before runtime availability.
+
+The fixture supplies the same parent-only validation hook as `index.ts`; existing
+startup unit tests verify production propagation. These tests are not real HTTP image
+route, authenticated-user runtime, session/membership revocation, or RBAC verification.
+New tests pass a separate strict NodeNext typecheck (normal test tsconfig excludes
+integration/unit files). Updated auth progress and Bubblewrap operations/acceptance
+mapping; no dependency changes beyond adding the test to a package script.
+
 ### Local helper
 
 - `scripts/hash-password.mjs`
@@ -339,7 +374,24 @@ Login admission tests mock native password work; separate tests exercise the rea
 
 ## Verification completed
 
-Latest checks for increment 6:
+Latest checks for increment 7:
+
+- `npm run test:sandbox-real`: **7 files, 37 tests passed / 1 skipped**. This includes
+  all **16 new credential-path cases**; the skipped test is the opt-in resource stress
+  case (`CHATWCA_SANDBOX_RESOURCE_STRESS=1` was not enabled).
+- `npm run test:unit`: **95 files, 1,640 tests passed**.
+- `npm run typecheck` and `npm run build:server`: passed.
+- Additional strict NodeNext typecheck for the new integration test: passed, using
+  the same strict flags documented below.
+- `git diff --check`: passed.
+
+Not run for increment 7: full integration/browser/SDK/native/PostgreSQL release suites,
+resource stress, Node 22 baseline or arm64. Native helper and sandbox worker were
+rebuilt as part of the real-sandbox script. No service restart/deployment, account-file
+production access, provider access, or `.env` reads/changes. Authentication/RBAC remains
+unwired. Repeat credential-path gates after auth integration and on deployment hosts.
+
+Historical checks for increment 6:
 
 - `npm run test:unit`: **95 files, 1,640 tests passed**.
 - `npm run typecheck` and `npm run build:server`: passed.
@@ -469,8 +521,10 @@ Begin required startup plus transport authentication, continuing incrementally:
    `reconcileAccounts()` before accepting traffic. Create `AuthorizationService` with
    actual startup sandbox readiness and trusted registry, workspace repository, history.
    Never substitute a default-true readiness or absent-service admin fallback.
-4. Add real-sandbox adversarial auth-path tests (including relocated mounts and worker
-   replacements) to the existing capable-host suite; those remain release gates.
+4. Preserve the new real-sandbox adversarial auth-path suite (including relocated/global
+   mounts and initial/replacement workers). Local gates now pass; rerun after production
+   auth wiring and on deployment targets. Add authenticated ordinary-user runtime and
+   real HTTP/image race coverage with that integration.
 
 Then integrate required startup and the standalone HTTP/WebSocket auth boundary with
 explicit production test accounts/principals, per-command RBAC, role-safe projections,
@@ -487,6 +541,15 @@ fork tests; browser integration; and deployment/release gates. Own-workspace age
 tools are now integrated; do not regress them to principal-based/global scope.
 
 ## Working-tree notes
+
+Increment 7 began with a clean working tree containing prior increments. No commits
+were made. New file: `tests/integration/sandbox-auth-paths.test.ts`. Targeted changes:
+`package.json` (real-sandbox script only), `docs/auth-implementation.md`,
+`docs/bubblewrap-operations.md`, `docs/bubblewrap-acceptance.md`, and this checkpoint.
+Production source, dependency lockfile, `design.md`, and deployment config are unchanged.
+`.env` was neither read nor changed. No service was restarted or deployed.
+
+Historical working-tree notes:
 
 Increment 6 began with a clean working tree containing prior increments. No commits
 were made. New files: `src/server/search/workspace-service.ts` and

@@ -40,6 +40,7 @@ This document maps every criterion in [`bubblewrap-design.md`](bubblewrap-design
 | Multiple workers/concurrent unrestricted parent work | Three real workers plus concurrent parent file operation in attack suite. |
 | Remote faux provider through parent | `tests/integration/sandbox-pi-runtime.test.ts`. |
 | Selected parent history tools without worker history/credential access | Real isolated and managed-egress `sandbox-conversation-runtime.test.ts`: selected/unselected tool sets, parent search/read, exact continuation, protected stores/symlink escapes, sanitized database environment, distinct network namespaces and unchanged source canary. No production cache or paid inference. |
+| Application account-file protection | Real isolated and managed-egress `sandbox-auth-paths.test.ts`: direct/relative/file/directory aliases in workspace, relocated and global mounts; worker-backed file-reader and model read/Bash denial; protected grant rejection; auth environment canaries; atomic file replacement; mount/credential alias retargeting; real initial/replacement worker closure on failed post-handshake admission. Synthetic credentials only. This verifies path protection, not HTTP/WS authentication or user RBAC. |
 
 ## Definition of Done cross-check
 

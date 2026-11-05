@@ -6,11 +6,12 @@ The user requested: read `./design.md`, start implementation, and work increment
 The complete design has been read. It specifies built-in authentication, workspace
 RBAC, scoped retrieval, persistent message attribution, and browser/deployment changes.
 
-Four increments now implement **part of work package 1: security/storage foundations**.
-Account/session primitives, membership storage, authorization helpers, and auth-file
-path protection are verified. The v10 migration, workspace guards, and configured
-credential-path protection are integrated; authentication and RBAC are **not integrated
-into the running application**. Continue incrementally.
+Five increments now implement **part of work packages 1–2: foundations and a standalone
+transport authentication boundary**. Account/session primitives, membership storage,
+authorization helpers, auth-file path protection, and HTTP/WebSocket auth admission
+are verified. The v10 migration, workspace guards, and configured credential-path
+protection are integrated; authentication and RBAC are **not integrated into the
+running application**. Continue incrementally.
 
 ## Critical current security status
 
@@ -22,6 +23,10 @@ into the running application**. Continue incrementally.
   exist, but startup account reconciliation and membership transport commands are
   not wired. Authorization enforcement at production boundaries, protected auth
   paths, scoped retrieval, and attribution remain undone.
+- `AuthTransport` now implements standalone HTTP auth routes and WebSocket session
+  binding, tested against real transports, but `index.ts` does not instantiate/mount it.
+  Its session checks are not workspace RBAC or audience-aware delivery. Integrate only
+  alongside complete command/object/delivery enforcement, not as a partial user rollout.
 - Do not expose this intermediate state as an authenticated multi-user application.
 - Do not introduce an absent-auth-service anonymous-admin fallback during integration.
 
@@ -199,6 +204,54 @@ not silently granted. The path checks do not constrain trusted unrestricted tool
 host administrators, sanitize historical disclosures, or establish transport RBAC.
 Real-sandbox protected-path attack verification remains an uncompleted release gate.
 
+### Increment 5: standalone transport authentication boundary (not production-wired)
+
+- `src/shared/auth.ts`: closed TypeBox schemas for login input, safe account summaries,
+  session/capability responses, account directory and value-free HTTP auth errors.
+- `src/server/auth/transport.ts`: explicitly constructed `AuthTransport` requiring
+  config, accounts, verifier, sessions and readiness. No absent-service principal.
+  - Router for `/api`: public minimal health and login; session/logout/admin account
+    directory routes; all subsequent API paths/verbs require cookie authentication.
+    Mount before every protected route/parser; mount its `errors` handler after
+    protected routes too for sanitized post-IO failures. Keep static assets separate.
+  - Browser-facing Host and exact configured Origin checks for login/mutations/WS,
+    no forwarding-header identity trust or permissive CORS. Read Origin may be absent
+    but cannot differ. Duplicate security headers are rejected, not normalized into
+    an accepted value; auth cookie parsing is bounded to 8 KiB.
+  - Host-only HttpOnly, Path=/, SameSite=Strict cookies, absolute 72-hour Max-Age and
+    Expires. HTTPS uses Secure `__Host-chatwca_session`; configured local HTTP uses
+    `chatwca_session`. Session JSON contains only safe identity, expiry, capabilities
+    and intended per-session CSRF material, never bearer tokens/digest handles/hashes.
+  - Login JSON bounded to 8 KiB, decompression disabled, strict media/schema checks,
+    sanitized parser/native errors, equivalent credential failures, bounded verifier
+    admission and safe Retry-After mapping. No-store on all API responses through it.
+    Disconnected/not-ready responses cannot issue sessions after native verification.
+  - Constant-time CSRF header check plus Origin on all authenticated HTTP mutations;
+    supplied types/bodies must be JSON (empty operations can omit Content-Type).
+    Downstream routes retain their own size/schema bounds and authorization checks.
+  - Cookie-only lookup; no URL/header bearer or client-selected identity acceptance.
+    Login replaces the browser's old token across accounts; failed login preserves it.
+  - Private WeakMap associations plus explicit request/socket session recheck helpers
+    for asynchronous completion and final delivery. These are not workspace grants.
+  - `/ws` admission rejects missing Origin and query strings; binding rechecks the
+    exact service-owned active session view before protocol registration. Logout,
+    rotation, shutdown and scheduled expiry close associated sockets (4401), with a
+    one-second forced-termination bound for uncooperative peers. Other devices survive.
+    Revocation removes socket associations immediately, but callers must still check
+    command queues and final delivery. No shared work is aborted by this component.
+- `tests/unit/auth-transport.test.ts`: **30 additional real HTTP/WS tests**, including
+  real Argon2 login/unknown-user paths, proxy cookie flags, safe schema projections,
+  origin/CSRF/spoofing/duplicate-cookie rejection, parser redaction and size bounds,
+  rotation/logout/device isolation, idle expiry, shutdown, revoke-before-bind,
+  disconnected/not-ready login races, downstream error sanitization and in-flight
+  HTTP response suppression.
+
+The production server, protocol, search/tools and browser are unchanged. This module
+is deliberately not mounted before per-command authorization, role projections and
+outbound enforcement exist. Required account/config loading and startup membership
+reconciliation remain undone. This increment introduces no deployable anonymous-admin
+bypass or partial authenticated-user mode. Real-sandbox release gates remain open.
+
 ### Local helper
 
 - `scripts/hash-password.mjs`
@@ -239,7 +292,24 @@ Login admission tests mock native password work; separate tests exercise the rea
 
 ## Verification completed
 
-Latest checks for increment 4:
+Latest checks for increment 5:
+
+- `npm run test:unit`: **94 files, 1,627 tests passed**.
+- `npm run typecheck`: passed.
+- `npm run build:server`: passed.
+- Additional strict NodeNext typecheck for `tests/unit/auth-transport.test.ts`: passed,
+  using the same strict flags below.
+- Targeted integration: `workspace-startup`, `server-protocol`, `server-smoke`, and
+  `jobs-protocol`: **4 files, 14 tests passed**.
+- `git diff --check`: passed.
+
+Not run for increment 5: full integration/browser/SDK/native/real-sandbox release
+suite, Node 22 baseline or arm64. Production auth/RBAC is still not wired. The new
+boundary is covered by real transports in its standalone unit fixture; existing
+integration tests only demonstrate unchanged production behavior, not authenticated
+application enforcement.
+
+Historical checks for increment 4:
 
 - `npm run test:unit`: **93 files, 1,597 tests passed**.
 - `npm run typecheck`: passed.
@@ -313,9 +383,12 @@ increment; do not silently fold a broad Pi upgrade into attribution implementati
 
 Begin required startup plus transport authentication, continuing incrementally:
 
-1. Read `design.md` and the auth primitives/config/path authority, then plan a coherent
-   startup/HTTP/WebSocket enforcement increment. Do not enable multi-user traffic with
-   only partial route/command/delivery enforcement. Preserve path protection and wire
+1. Read `design.md`, auth primitives/config/path authority, and the new standalone
+   `AuthTransport`/wire schemas, then plan a coherent startup/HTTP/WebSocket enforcement
+   increment. The boundary routes/admission now exist; production mounting, command
+   RBAC, role-safe projections, object access, scoped search and audience-aware final
+   delivery do not. Do not enable multi-user traffic with only partial route/command/
+   delivery enforcement. Preserve path protection and wire
    it to the same validated configured/canonical identity used by account loading.
 2. Replace the optional path-only rollout with required `loadAuthConfig()` and validated
    account loading before traffic. Missing config must fail startup, never imply admin.
@@ -329,9 +402,12 @@ Begin required startup plus transport authentication, continuing incrementally:
 4. Add real-sandbox adversarial auth-path tests (including relocated mounts and worker
    replacements) to the existing capable-host suite; those remain release gates.
 
-Then implement required startup and HTTP/WebSocket auth together with explicit test
-accounts/principals, cookies, origin/CSRF checks, default-denied protected API routes,
-expiry/logout socket teardown, per-command RBAC, and audience-aware final delivery.
+Then integrate required startup and the standalone HTTP/WebSocket auth boundary with
+explicit production test accounts/principals, per-command RBAC, role-safe projections,
+trusted object access, scoped retrieval and audience-aware final delivery. The new
+boundary already implements cookie/origin/CSRF admission and session socket teardown;
+call its recheck helpers at command execution and final delivery in addition to current
+workspace authorization.
 Membership revocation and asynchronous delivery checks are essential, not UI-only work.
 
 Subsequent packages remain as specified in `design.md`: scoped browser search and
@@ -339,6 +415,14 @@ workspace-bound agent history tools, pinned-SDK attribution adapter with exact m
 correlation/fork tests, browser integration, and deployment/release gates.
 
 ## Working-tree notes
+
+Increment 5 began with a clean working tree containing the prior increments. No
+commits were made. It adds `src/server/auth/transport.ts`, `src/shared/auth.ts`, and
+`tests/unit/auth-transport.test.ts`, and updates `docs/auth-implementation.md` plus
+this checkpoint. Production wiring, `design.md`, README and dependency files are
+unchanged. `.env` was neither read nor changed.
+
+Historical working-tree notes:
 
 Increment 4 preserved all existing uncommitted increment-2/3 changes. No commits were
 made. It adds:

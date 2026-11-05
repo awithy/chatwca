@@ -3,7 +3,7 @@
 ## Increment 1: account, password, configuration, and session primitives
 
 **This is not yet an authenticated application.** Login/session/authorization services
-are not wired into startup, HTTP, WebSockets, tools, or the browser. Path protection
+are not wired into production startup, HTTP, WebSockets, tools, or the browser. Path protection
 is now integrated when `CHATWCA_USERS_FILE` is configured, but this does **not** require
 login or enable RBAC. Existing deployment warnings still apply. Do not expose this
 intermediate implementation as a multi-user service.
@@ -241,11 +241,74 @@ those unrelated fixture migrations were not folded into this increment. New imag
 cases pass at runtime. Real-sandbox attack tests, browser/SDK/native suites, Node 22
 and arm64 remain release gates, not verified by these unit checks.
 
+## Increment 5: standalone HTTP/WebSocket authentication boundary
+
+`src/server/auth/transport.ts` adds `AuthTransport`, with closed wire schemas in
+`src/shared/auth.ts`. **It is exercised by real HTTP/WebSocket tests but is not mounted
+by `index.ts`.** Authentication alone would leave existing commands, broadcasts,
+images, search, and config projections unsafe for ordinary users. Production behavior
+therefore remains unchanged; this increment is not an authenticated multi-user release.
+
+When explicitly constructed with validated config, accounts, a verifier, sessions,
+and a readiness callback, the boundary provides:
+
+- Minimal public health (`{ ready }`), login, session, logout, and admin-only safe account
+  directory routes. The router mounts at `/api` before every protected route/parser;
+  only health and login bypass session admission. Unknown API paths and verbs also
+  pass through session admission. Mount `errors` after protected routes too, for
+  sanitized post-IO admission errors. Static login assets remain separately public.
+- Exact configured public Origin for login, HTTP mutations, and WebSocket upgrades,
+  plus preserved browser-facing Host checks; neither forwarded metadata nor identity
+  headers are trusted. Missing mutation/upgrade Origin is rejected. Reads may omit
+  Origin but cannot supply a different one. No permissive CORS is enabled.
+- Host-only HttpOnly, SameSite=Strict, Path=/ cookies with 72-hour Max-Age/Expires.
+  Secure deployments use `__Host-chatwca_session`; explicitly configured local HTTP
+  development uses `chatwca_session`. The backend socket scheme does not choose flags.
+- Bounded 8 KiB login JSON, no decompression, strict content-type checks, exact input
+  fields, generic invalid-credentials responses, sanitized parser/native errors,
+  and `Retry-After` for verifier admission/capacity failures. Auth responses are
+  `no-store`; bearer tokens are never returned in JSON. Session JSON intentionally returns
+  per-session CSRF material, not the server digest handle or account hashes.
+- Per-session CSRF header checks using constant-time comparison for HTTP mutations.
+  Empty operations need no Content-Type; supplied types or mutation bodies must be
+  JSON. Downstream routes still own their size/schema bounds and workspace RBAC.
+- Cookie-only session lookup, rejecting duplicate/malformed/oversized auth cookies.
+  Query tokens, Authorization bearer headers, and client-selected identity/role
+  headers do not authenticate a request. Successful login rotates the browser's old
+  token across accounts; failed login does not revoke it. A disconnected or no-longer
+  ready login response does not create a session after password verification.
+- Private WeakMap associations for admitted requests/sockets. Recheck helpers reject
+  copied/unadmitted objects and call the session service again after asynchronous
+  waits and before final delivery. These are session checks, not workspace grants.
+- Cookie-authenticated `/ws` admission and a second session-view identity check at
+  binding. Logout, rotation, shutdown, and scheduled absolute expiry close associated
+  sockets (4401), with a one-second forced-termination bound for uncooperative peers.
+  Other device sessions remain independent. Socket maps are cleared immediately on
+  revocation; queued commands and outbound queues must call the recheck helper.
+
+The caller must own session disposal, check workspace authorization independently,
+map upgrade rejection to a minimal HTTP error, and suppress in-flight HTTP responses
+and queued outbound delivery after rechecks fail. Mounting this router does not add
+RBAC, filter broadcasts, or scope search. No optional/absent-service admin fallback
+exists in this component, and no test-only route was added to the production server.
+
+Verification: **30 additional tests** in `tests/unit/auth-transport.test.ts`, including
+real native verification, real HTTP/WS cookie/origin/CSRF rejection, same-token tabs vs
+independent devices, rotation/logout/idle expiry/shutdown, revoke-before-bind and
+in-flight response suppression, disconnected login and readiness races, safe projections,
+strict bodies, downstream error sanitization, and credential-header spoofing.
+Full unit suite: **94 files, 1,627 tests**.
+Normal typecheck, server build, strict focused test typecheck, and the four existing
+targeted startup/transport integration files (14 tests) pass. Full browser/SDK/native/
+real-sandbox release gates were not run and remain required.
+
 ### Next increments (not implemented)
 
-1. Required startup integration, login/session/logout/account routes, cookie and CSRF
-   enforcement, deny-by-default API middleware, authenticated upgrades, and socket teardown.
-   Existing tests/fixtures must supply explicit identities—never add an absent-service
+1. Required startup integration with one validated account/path identity, startup
+   membership reconciliation and real sandbox readiness. Integrate the new boundary
+   only with complete command/object authorization and delivery enforcement; do not
+   make ordinary-user traffic available with authentication alone. Existing
+   production fixtures must supply explicit identities—never add an absent-service
    anonymous-admin fallback.
 2. Per-command RBAC, safe role-aware projections, audience-aware buffered delivery,
    authorization generations, and membership revocation.

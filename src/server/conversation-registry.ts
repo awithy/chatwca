@@ -1269,20 +1269,42 @@ export class ConversationRegistry {
     }
   }
 
-  /** Request cancellation of an active run. Concurrent repeats share one abort. */
-  async abort(conversationId: string): Promise<void> {
+  /**
+   * Request cancellation of an active run. Concurrent repeats share one abort.
+   * A guarded request admits the WHOLE cancellation before any job notification
+   * or status event. Once admitted, shared cancellation/worker replacement must
+   * finish despite requester revocation; only completion is request-scoped.
+   */
+  async abort(conversationId: string, guard?: ConversationOperationGuard): Promise<void> {
+    const recheck = guard === undefined ? () => undefined : this.#liveOperationCheck(conversationId, guard);
     const record = this.#required(conversationId);
-    if (record.owner !== undefined && !this.#jobAbortRequested.has(record)) {
-      this.#jobAbortRequested.add(record);
-      for (const listener of this.#jobAbortListeners) {
-        try { listener(record.owner); } catch (error) { this.#onListenerError(error); }
-      }
-    }
+    recheck(); // Final synchronous admission before job/run/status side effects.
     const pending = this.#pendingAborts.get(record);
-    if (pending !== undefined) return pending;
-    if (!isBusy(record)) return;
-
-    const aborting = (async () => {
+    if (pending !== undefined) {
+      try {
+        await pending;
+        recheck();
+      } catch (error) {
+        recheck();
+        throw error;
+      }
+      return;
+    }
+    // Reserve before synchronous shared observers run. Both job notifications
+    // and status events can reenter abort(); all callers join this cancellation,
+    // never start a second worker restart or recursively await themselves.
+    let resolve!: () => void;
+    let reject!: (error: unknown) => void;
+    const aborting = new Promise<void>((done, fail) => { resolve = done; reject = fail; });
+    this.#pendingAborts.set(record, aborting);
+    void (async () => {
+      if (record.owner !== undefined && !this.#jobAbortRequested.has(record)) {
+        this.#jobAbortRequested.add(record);
+        for (const listener of this.#jobAbortListeners) {
+          try { listener(record.owner); } catch (error) { this.#onListenerError(error); }
+        }
+      }
+      if (!isBusy(record)) return;
       if (record.status !== "aborting") {
         this.#emitConversationEvent(record, {
           type: "conversation.status",
@@ -1304,11 +1326,14 @@ export class ConversationRegistry {
         this.#handleRuntimeFailure(record, error);
         throw toAppError(error, { source: "internal" });
       }
-    })();
-    this.#pendingAborts.set(record, aborting);
+    })().then(resolve, reject);
 
     try {
       await aborting;
+      recheck();
+    } catch (error) {
+      recheck(); // Access/identity changes supersede successful AND failed waits.
+      throw error;
     } finally {
       if (this.#pendingAborts.get(record) === aborting) {
         this.#pendingAborts.delete(record);

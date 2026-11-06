@@ -6,10 +6,10 @@ The user requested: read `./design.md`, start implementation, and work increment
 The complete design has been read. It specifies built-in authentication, workspace
 RBAC, scoped retrieval, persistent message attribution, and browser/deployment changes.
 
-Nineteen increments now implement **part of work packages 1–2 plus workspace-bound agent
+Twenty increments now implement **part of work packages 1–2 plus workspace-bound agent
 history tools and an unmounted authorized browser retrieval adapter from package 4,
 unmounted explicit-audience outbound, role-safe projection, command-admission and bounded
-history/live-state/rename/close/create/open/fork/rewind/admin-membership execution adapters from package 3, and local real-sandbox credential-path
+history/live-state/rename/close/create/open/fork/rewind/abort/admin-membership execution adapters from package 3, and local real-sandbox credential-path
 verification**. Account/session primitives,
 membership storage, authorization helpers, auth-file path protection, HTTP/WebSocket auth admission,
 and own-workspace agent retrieval are verified. The v10 migration, workspace guards,
@@ -127,6 +127,16 @@ Continue incrementally.
   can leave both histories or a closed source; there is no destructive rollback of
   shared commits. It is **not called by production dispatch**. Prompt/abort execution,
   role-safe views, subscriptions/resync, attribution and production wiring remain undone.
+- `AbortCommandExecutor` now executes **conversation.abort only**, retaining original
+  admission and exact live identity at the registry cancellation boundary, after
+  successful/failed waits and through final ack delivery. Each pending-abort joiner
+  retains its own original checks. Admitted cancellation remains shared despite
+  requester revocation; native failures retain terminal teardown semantics. Admin
+  job-owned cancellation uses the registry's existing owning-run notification and
+  trusted `JobRunner` subscription; ordinary users cannot invoke it. Pending aborts
+  are reserved before synchronous status/job observers, closing reentrant duplicate
+  cancellation. It is **not called by production dispatch**. Prompt/steer/follow-up,
+  attribution, role-safe conversation views and coherent integration remain undone.
 - Do not expose this intermediate state as an authenticated multi-user application.
 - Do not introduce an absent-auth-service anonymous-admin fallback during integration.
 
@@ -895,6 +905,46 @@ role-safe conversation views, subscriptions/resync, browser UI and attribution r
 undone. These are not authenticated ordinary-user HTTP/runtime verification. No workers/
 path protection, dependencies, deployment or browser changes. No multi-user rollout.
 
+### Increment 20: guarded abort execution (not production-mounted)
+
+- New `src/server/auth/abort-command.ts`: `AbortCommandExecutor` executes
+  **conversation.abort only** from genuine frozen admissions, without a fresh grant,
+  client identity or legacy fallback. Keeps original workspace/session/generation
+  and exact live record/Pi/file identity through cancellation and final ack delivery.
+- `ConversationRegistry.abort()` accepts an optional parent-only synchronous guard,
+  checked before effects and after successful/failed waits, including pending-abort
+  joins. Each joining request keeps its own original receipt. Guard callbacks are
+  captured before waits; async/non-void/malformed guards fail closed. Guardless
+  background/shutdown calls remain trusted internal operations, not browser authority.
+- Cancellation is admitted as a whole before job notifications or status publication.
+  Once admitted, Pi cancellation/worker replacement and shared lifecycle cleanup
+  finish despite requester revocation. Stale completion/ack is suppressed, not shared
+  work. Native cancellation faults retain existing terminal runtime teardown; a
+  requester losing access does not itself dispose shared resources.
+- Admin job-owned cancellation uses existing registry owning-run notifications consumed
+  by the trusted `JobRunner`; production must retain that subscription. Ordinary users
+  cannot control jobs through this endpoint. Pending cancellation is now reserved before
+  synchronous status/job observers, preventing reentrant duplicate runtime cancellation.
+- Frozen ack envelopes return original `recheck()` for future authorized delivery.
+  No production mounting, shared-event audiences, role projections, resync or attribution.
+- **45 new tests** in `tests/unit/auth-abort-command.test.ts`: actual SQLite, accounts,
+  sessions, registry and pinned Pi; synthetic model IO/worker startup. Includes an
+  active Pi run and a real `JobRunner`/SQLite aborted-status persistence test, roles/
+  disjoint/job access, queued and successful/failed cancellation waits, revoke/regrant/
+  logout/expiry/outage/settings races, exact live identity/close-reopen, per-request
+  coalescing, reentrant status/job observers, malformed/captured guards, terminal
+  native faults, snapshots and final ack outbound backpressure.
+
+Production authentication/authorized dispatch remains unmounted. Prompt/steer/follow-up
+still need guarded execution and separate pinned-SDK attribution proof. Pi performs
+asynchronous input/preflight work after dispatch; preflight-result callbacks are not
+before-action authorization hooks. Do not wrap the legacy prompt dispatcher with one
+outer check and claim completion. Role-safe conversation views, subscriptions/resync,
+startup/HTTP/WS/outbound/browser integration and guarded admin workspace/job execution
+remain undone. These tests are not authenticated ordinary-user HTTP/sandbox verification.
+No worker/path-protection, dependency, deployment or browser changes; no `.env` access,
+production accounts/database/provider access, restart or deployment. No multi-user rollout.
+
 ### Local helper
 
 - `scripts/hash-password.mjs`
@@ -935,7 +985,22 @@ Login admission tests mock native password work; separate tests exercise the rea
 
 ## Verification completed
 
-Latest checks for increment 19:
+Latest checks for increment 20:
+
+- `npm run test:unit`: **109 files, 2,255 tests passed**.
+- `npm run typecheck` and `npm run build:server`: passed.
+- Additional strict NodeNext typecheck for `auth-abort-command.test.ts`: passed
+  with the flags documented below.
+- Targeted integration: conversation-runtime, workspace-startup, server-protocol,
+  server-smoke, jobs-protocol and search-api: **6 files, 54 tests passed**.
+- `git diff --check`: passed.
+
+Not run: full integration/browser/SDK/native/PostgreSQL/real-sandbox release suites,
+opt-in stress, Node 22 or arm64. No `.env` access, production accounts/database/provider
+access, restart or deployment. Production auth/RBAC remains unmounted. Guarded abort
+execution/queue tests are not complete authenticated runtime verification.
+
+Historical checks for increment 19:
 
 - `npm run test:unit`: **108 files, 2,210 tests passed**.
 - `npm run typecheck` and `npm run build:server`: passed.
@@ -1268,9 +1333,17 @@ increment; do not silently fold a broad Pi upgrade into attribution implementati
 
 Continue toward required startup/transport authentication, incrementally. A bounded
 next step is extending authorized execution beyond guarded history, live state/rename,
-close, create, open, fork and rewind using `CommandAuthorization`: protect prompt/steer/
-follow-up and abort admission at their internal action boundaries while preserving
-already-admitted shared runs/queues, then extend real registry/runtime mutation races.
+close, create, open, fork, rewind and abort using `CommandAuthorization`: protect prompt/
+steer/follow-up at internal action boundaries while preserving already-admitted shared
+runs/queues, then extend real registry/runtime mutation races. Characterize pinned-Pi
+asynchronous input/preflight/queue seams and coordinate with exact submission attribution;
+preflight-result callbacks run after acceptance, not before side effects. Do not treat
+one outer check or the latest submitter as completed prompt protection/attribution.
+Admin workspace/job execution also remains to be guarded before production mounting.
+Abort now retains original request checks at cancellation admission and through pending
+joins/completion/final delivery. Admitted cancellation is shared work and must finish on
+revocation; retain the trusted runner's owning-job notification subscription. Reentrant
+status/job observers coalesce on the cancellation reserved before notifications.
 Rewind now preserves original runtime/workspace/session/generation receipts across
 exact source removal plus exact fork/absence checks through canonical deletion and
 final delivery. Do not reacquire grants or roll back committed shared forks for stale
@@ -1343,6 +1416,17 @@ fork tests; browser integration; and deployment/release gates. Own-workspace age
 tools are now integrated; do not regress them to principal-based/global scope.
 
 ## Working-tree notes
+
+Increment 20 began with a clean working tree containing previous increments. No commits
+were made. New files: `src/server/auth/abort-command.ts` and
+`tests/unit/auth-abort-command.test.ts`. Targeted changes: `ConversationRegistry`,
+`docs/auth-implementation.md` and this checkpoint. Production startup/HTTP/WS/dispatcher/
+outbound wiring, command admission, dependencies, shared schemas, workers/path protection,
+deployment configuration, browser code and `design.md` are unchanged. `.env` was neither
+read nor changed; no production accounts/database/provider access, restart or deployment.
+Production authentication/authorized dispatch remains unmounted.
+
+Historical working-tree notes:
 
 Increment 19 began with a clean working tree containing previous increments. No commits
 were made. New files: `src/server/auth/rewind-command.ts` and

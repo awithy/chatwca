@@ -972,6 +972,52 @@ integration/browser/SDK/native/PostgreSQL/real-sandbox release gates were not ru
 worker/path-protection, dependency, deployment or browser changes; no `.env` access,
 production accounts/database/provider access, restart or deployment. No multi-user rollout.
 
+## Increment 20: guarded abort execution (not production-mounted)
+
+`src/server/auth/abort-command.ts` adds `AbortCommandExecutor` for
+**`conversation.abort` only**, from genuine frozen `CommandAuthorization` admissions.
+No fresh grant, legacy fallback or client-selected identity is used.
+
+- The registry accepts an optional parent-only synchronous operation guard. Original
+  workspace/session/generation and exact live record/Pi/file identity checks run before
+  cancellation effects, after successful/failed waits and through final ack delivery.
+  Each request joining a pending cancellation retains its own original checks. Queued
+  stale requests cannot initiate cancellation, change status or notify a job owner.
+- Cancellation is admitted as a whole before job notifications/status publication.
+  Once admitted, Pi cancellation, worker replacement and shared lifecycle work finish
+  despite requester revocation. Stale completion/ack is suppressed, not shared cleanup.
+  Native cancellation faults retain existing terminal runtime teardown semantics;
+  resources are not disposed merely because the requester lost access.
+- Ordinary users cannot abort job-owned runs. Admin cancellation uses the registry's
+  existing owning-run notification, consumed by the process-owned `JobRunner`, rather
+  than a separate unguarded job-service dispatch. Production must retain that runner
+  subscription. Job status persistence and cleanup remain trusted shared work.
+- Pending cancellation is now reserved before synchronous job/status observers run,
+  fixing reentrant duplicate abort/worker-restart admission. Guardless background and
+  shutdown callers remain trusted internal operations; they are not an auth bypass.
+- Results are frozen ack envelopes with the original `recheck()` for final delivery.
+  Role-safe shared events, subscriptions/resync and production integration remain undone.
+
+Verification: **45 new tests** in `tests/unit/auth-abort-command.test.ts`, using actual
+SQLite/accounts/sessions/registry and pinned Pi, synthetic model IO and worker startup.
+Includes an active Pi run and a real `JobRunner`/SQLite aborted-run persistence test;
+shared/admin/disjoint/job access, queued and successful/failed cancellation waits,
+revoke/regrant/logout/expiry/outage/settings races, same-record identity/close-reopen,
+per-request coalescing, reentrant status/job observers, malformed/captured guards,
+terminal cancellation faults, immutable snapshots and outbound backpressure.
+Full unit suite: **109 files, 2,255 tests passed**. Normal typecheck/server build,
+strict NodeNext test check and six targeted integration files (**54 tests**) passed.
+
+Production authentication/authorized dispatch remains unmounted. Prompt/steer/follow-up
+still need guarded execution and the separate pinned-SDK attribution seam: Pi performs
+asynchronous input/preflight work after dispatch, and a preflight-result callback is
+not a before-side-effect authorization hook. Do not mistake command admission or a
+single outer guard for completed prompt execution/attribution. Role-safe conversation
+views, subscriptions/resync, browser integration and startup/HTTP/WS/outbound wiring
+remain undone. These tests are not authenticated ordinary-user HTTP/sandbox verification.
+No worker/path-protection, dependency, deployment or browser changes; no `.env` access,
+production accounts/database/provider access, restart or deployment. No multi-user rollout.
+
 ### Next increments (not implemented)
 
 1. Required startup integration with one validated account/path identity, startup
@@ -981,10 +1027,13 @@ production accounts/database/provider access, restart or deployment. No multi-us
    production fixtures must supply explicit identities—never add an absent-service
    anonymous-admin fallback.
 2. Extend authorized execution beyond guarded history, live state/rename, close, create,
-   open, fork and rewind. Protect prompt/steer/follow-up and abort at internal admission/
+   open, fork, rewind and abort. Protect prompt/steer/follow-up at internal admission/
    action boundaries without cancelling already-admitted shared work; admission alone
-   is not safe dispatch. Preserve original generations across waits and final delivery.
-   Extend real registry/runtime race tests.
+   is not safe dispatch. Characterize pinned-Pi asynchronous preflight/queue seams and
+   coordinate with exact submission attribution rather than relying on the result
+   callback as a before-action hook. Preserve original generations across waits and
+   final delivery. Extend real registry/runtime race tests. Admin workspace/job command
+   execution also remains to be guarded before production dispatch is mounted.
    Mount the guarded admin membership executor with subscription invalidation/resync.
    Mount `RoleProjections` for HTTP config
    and per-principal workspace lists (including command response typing and browser

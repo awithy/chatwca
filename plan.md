@@ -1,526 +1,972 @@
-# Scheduled Jobs Implementation Plan
-
-## Objective
-
-Implement [`docs/jobs-design.md`](docs/jobs-design.md) as a process-global scheduled-job service that persists job definitions and bounded run diagnostics in SQLite, executes each prompt in a fresh Pi conversation, and applies the workspace's current effective policy at the start of every run.
-
-The central invariants are:
-
-- Scheduling and execution do not depend on a browser connection.
-- A job never has more than one queued/running run.
-- Every prompt run gets a new persistent Pi session and uses the existing global runtime capacity limit.
-- A job stores only `workspaceId`; runtime authority is freshly resolved for every run.
-- Hooks are administrator-trusted host processes, never browser-authored shell source and never Pi tools.
-- Hook roots cannot overlap any workspace or workspace mount, so sandboxed tools cannot rewrite a configured hook.
-- SQLite is canonical for jobs/runs; Pi JSONL remains canonical for conversation content.
-- Shutdown or restart never resumes an unfinished run or repeats a partially completed hook.
-
-## Implementation decisions
-
-These decisions close gaps in the proposed design and fit the current codebase:
-
-1. **Use Temporal for calendar arithmetic.** Add `@js-temporal/polyfill` and calculate daily occurrences with `disambiguation: "compatible"`. This selects the first valid instant after a spring gap and the earlier instant during a fallback overlap. Do not perform daily calculations by adding 24 hours.
-2. **Separate schedule input from stored schedule.** Browser interval input contains only `intervalMinutes`; the server assigns `anchorAt = now` on create or interval-schedule edit. The authoritative returned schedule includes `anchorAt`. Disabling/re-enabling preserves that anchor and computes the first future occurrence. This prevents browser clocks from establishing scheduling authority.
-3. **Persist run revisions.** Add `revision INTEGER NOT NULL DEFAULT 0` to `job_runs`, although it is missing from the abbreviated design schema. A persisted revision is required for monotonic `job.run.updated` events and restart reconciliation.
-4. **Back same-job exclusion with SQLite.** Add a partial unique index on `job_runs(job_id)` for `queued`/`running` rows. Repository transactions and an in-memory active map remain the normal coordination path; the index is the final same-process race guard, not multi-process leader election.
-5. **Make job ownership atomic in `ConversationRegistry`.** A job conversation is registered with `{jobId, runId}` before any registry event is emitted. Browser mutation checks therefore cannot race conversation creation. Job-owned methods use the same registry capacity, runtime, event, and cleanup machinery as interactive conversations.
-6. **Reserve runtime capacity before hooks.** Add a registry capacity lease used by the job runner. If no slot can be obtained, a scheduled run is immediately `skipped/live_runtime_limit`; a manual command records that skipped attempt and returns the same stable error. Holding the lease during the pre-hook prevents a successful host-side side effect from being followed by a known capacity rejection.
-7. **Await actual prompt completion internally.** Keep browser `prompt.submit` acknowledgement semantics unchanged. Add a job-only registry operation that awaits `PiConversationRuntime.prompt()`, inspects the canonical terminal assistant entry, and reports success, provider failure, or abort to the runner.
-8. **Validate both hooks before any side effect.** At run start, resolve the workspace policy and validate the pre- and post-hook paths. Revalidate each configured hook immediately before spawning it. Thus an invalid post-hook blocks the run before the pre-hook, while a later path replacement is still detected before that phase.
-9. **Treat startup as the catch-up boundary.** Startup creates at most one `catch-up` run per overdue valid job and advances directly to the first occurrence after startup time. Later timer wakeups create at most one `scheduled` run per due job and likewise advance past all already-missed instants, avoiding replay storms after event-loop or clock delays.
-10. **Use full snapshots for job definitions and revisions for run events.** CRUD broadcasts a complete `jobs` list. Active run changes use lightweight `job.run.updated` events; clients detecting a revision gap request `job.run.state`. Hook output appears only in explicit run detail responses.
-11. **Keep completed sessions ordinary.** Job ownership exists only while the run owns a live runtime. Once the runner closes/disposes it, the session is an ordinary closed Pi conversation and can be reopened or continued without affecting the run row.
-12. **Use bounded, opaque run cursors.** Run history is ordered by `(scheduled_for DESC, id DESC)` and uses a base64url cursor containing those two validated values. Default and maximum page sizes are server constants; the browser cannot submit SQL offsets.
-
-## Phase 1 — Shared contract, configuration, and schema v7
-
-### 1.1 Shared job types and validation
-
-Add `src/shared/jobs.ts` and import its schemas into `src/shared/protocol.ts`.
-
-Define closed TypeBox schemas and TypeScript types for:
-
-- `JobScheduleInput`:
-  - `{ kind: "interval"; intervalMinutes: number }`
-  - `{ kind: "daily"; localTime: string; timeZone: string }`
-- Authoritative `JobSchedule`, adding `anchorAt` to the interval variant.
-- `JobSummary`, including definition fields, enabled/next-run state, workspace display data, active run summary, last run summary, and a safe configuration issue when a persisted row cannot run.
-- `JobRunSummary`, excluding hook stdout/stderr.
-- `JobRunState`, including bounded pre/post diagnostics and generated-conversation availability.
-- Trigger, status, phase, and stable error-code unions.
-
-Centralize application limits in the shared module so wire and repository validation agree. Use explicit initial limits such as:
-
-- name: 1–200 trimmed characters;
-- prompt: non-whitespace and at most 100,000 characters;
-- script path: at most 4,096 characters;
-- interval: 1–525,600 minutes;
-- `HH:mm`: canonical zero-padded 24-hour form;
-- IDs/request cursors: existing identifier/request limits.
-
-The server must also reject unsafe integer timestamps and unsupported timezones even when a value passes structural TypeBox checks.
-
-### 1.2 Stable errors
-
-Extend `src/shared/errors.ts` with the job codes from the design:
-
-- lookup/validation/lifecycle: `job_not_found`, `job_invalid`, `job_busy`, `job_disabled`, `job_already_running`;
-- hook policy/execution: `job_script_roots_unavailable`, `job_script_invalid`, `job_script_unavailable`, `job_pre_run_failed`, `job_post_run_failed`, `job_hook_timeout`, `job_hook_output_limit`;
-- prompt/lifecycle: `job_prompt_failed`, `job_aborted`, `job_interrupted`.
-
-Add a `job` error context and client-safe default messages. Continue reusing existing workspace, sandbox, network, model, runtime, and `live_runtime_limit` codes where they are the direct cause. Never serialize host paths, child-process diagnostics, stacks, provider errors, or SQL messages.
-
-### 1.3 Job process configuration
-
-Add `src/server/job-config.ts` and compose it from `src/server/config.ts` as `ServerConfig.jobs`.
-
-Parse and validate:
-
-- `CHATWCA_JOB_SCRIPT_ROOTS`, default `[]`, as a JSON string array;
-- `CHATWCA_JOB_HOOK_TIMEOUT_MS`, default `300000`, positive and capped at `3600000`;
-- `CHATWCA_JOB_HOOK_MAX_OUTPUT_BYTES`, default `1048576`, positive safe integer.
-
-At startup:
-
-- require absolute, canonical, existing directories;
-- require read/search access;
-- reject canonical duplicates and overlapping roots, ensuring a script can be beneath exactly one root;
-- validate `/usr/bin/bash` as an executable regular file when hooks are enabled;
-- freeze the resulting configuration.
-
-Extend `PublicConfigSchema` and `/api/config` with a safe jobs projection containing scheduler availability, hooks availability, accepted root display paths, interval bounds, supported IANA timezones, and the host-authority/unattended-usage disclosures. Do not expose unrelated protected paths or private root validation details.
-
-Update `.env.example` and configuration tests. Add `tests/unit/job-config.test.ts` for malformed JSON, empty entries, relative/missing/inaccessible roots, duplicates/overlap, timeout cap, output bounds, and disabled-hook behavior.
-
-### 1.4 SQLite migration
-
-Update `src/server/database.ts`:
-
-- Set `DATABASE_SCHEMA_VERSION` to `7`.
-- Add `jobs` and `job_runs` to `INITIAL_SCHEMA` with the checks and foreign keys in the design.
-- Include persisted `job_runs.revision`.
-- Add `jobs_due_idx`, `job_runs_job_time_idx`, and the partial active-run unique index.
-- Add a transaction-scoped `migrateVersionSix()` that creates only these empty tables/indexes and then sets `user_version = 7`.
-- Route all prior migration paths through v6 and then v7 while preserving the current stepwise rollback behavior.
-
-Extend `tests/unit/database.test.ts` for fresh v7 creation, v6→v7 migration, prior-version chains, all CHECK/FK/index constraints, empty migrated job data, rollback, and rejection of versions above 7.
-
-## Phase 2 — Recurrence calculations and repositories
-
-### 2.1 Deterministic schedule engine
-
-Add `src/server/job-schedule.ts` with pure functions:
-
-- validate and normalize schedule input;
-- establish an interval anchor on create/edit;
-- compute the first occurrence strictly after a supplied instant;
-- advance from a persisted occurrence to the first occurrence strictly after `now`;
-- format the scheduled instant for the generated conversation title.
-
-For intervals, use integer arithmetic from `anchorAt`; never advance from run completion. Guard multiplication/addition against unsafe integers.
-
-For daily schedules, build a local date/time in the selected IANA zone with Temporal and `disambiguation: "compatible"`, then move calendar dates rather than adding milliseconds. Daily titles use the job timezone and abbreviation; interval titles use an unambiguous UTC timestamp.
-
-Add `tests/unit/job-schedule.test.ts` covering:
-
-- exact-boundary and first-future behavior;
-- no drift after long runs;
-- large missed intervals without per-occurrence loops;
-- safe-integer boundaries;
-- invalid/canonical times and unsupported zones;
-- spring gaps and fallback ambiguity in representative zones;
-- non-hour DST transitions;
-- process-local-timezone independence.
-
-### 2.2 Job repository
-
-Add `src/server/job-repository.ts`. Prepare statements once and wrap all unknown SQLite failures with `database_error`.
-
-Provide transactional operations for:
-
-- list/get job definitions and summaries;
-- create/update/enable/disable/delete;
-- detect jobs referencing a workspace;
-- claim a manual run without changing `next_run_at`;
-- claim a due scheduled run while advancing `next_run_at` in the same transaction;
-- claim one startup catch-up and advance directly past startup time;
-- persist `queued → running → terminal` state transitions with compare-and-set predicates;
-- increment and return the persisted run revision for every externally visible update;
-- attach a conversation ID immediately after registry creation;
-- persist each hook's exit code/output before moving phases;
-- mark all leftover queued/running rows `interrupted` during startup;
-- list cursor-paginated summaries and fetch explicit run detail.
-
-Validation and update rules:
-
-- Create computes the first future occurrence if enabled; disabled creates `next_run_at = NULL`.
-- Schedule edits compute a new first future occurrence. Interval edits establish a new server anchor.
-- Prompt/name/hook/workspace-only edits preserve schedule state.
-- Disabling sets `next_run_at = NULL`; enabling computes from the stored schedule/anchor.
-- `Run now` rejects disabled jobs and leaves schedule/anchor unchanged.
-- Any definition edit or delete is rejected while active, except disabling an active job.
-- Deleting cascades run rows but never touches Pi files.
-- Hook acknowledgement is required when adding/changing a hook or changing the workspace while hooks remain configured; reject a meaningless acknowledgement.
-- Partial update of a structurally invalid persisted row is not allowed to hide the problem; the editor sends a complete valid replacement to repair it.
-
-A due claim that finds the job active creates one terminal `skipped/job_already_running` row and still advances the schedule. A manual overlap returns `job_already_running` and creates no second run.
-
-Add `tests/unit/job-repository.test.ts` for CRUD, sorting, validation, enabled/next invariants, anchor changes, manual schedule preservation, claims, overlap races, revisions, pagination, FK restrictions, deletion behavior, and interrupted recovery.
-
-### 2.3 Workspace deletion and protected-path integration
-
-Extend `WorkspacePolicyInputs` in `src/server/workspace-repository.ts` with canonical job script roots.
-
-- Treat script roots as protected against every workspace path and every mount, not only at hook execution time.
-- Reuse `canonicalPathsOverlap` from `sandbox/admission.ts` rather than duplicating containment logic.
-- Mark an existing overlapping workspace unusable with the existing safe `protected_path_overlap` issue.
-- Reject create/path/mount updates that introduce overlap.
-- Before `workspace.delete`, have protocol/job services report configured references as `workspace_busy`; the database FK remains the final `RESTRICT` guard.
-
-Pass script roots into network-helper validation, sandbox hidden/protected paths, and workspace repository construction in `src/server/index.ts` where applicable.
-
-Extend workspace policy/repository tests for roots above, below, and equal to workspace/mount paths, including unrestricted workspace definitions and roots introduced on restart.
-
-## Phase 3 — Trusted hook execution
-
-### 3.1 Hook path admission
-
-Add `src/server/job-hook-path.ts` with injectable filesystem operations for deterministic tests.
-
-For job create/update and every run:
-
-1. reject NUL, non-absolute, overlong, or empty paths;
-2. `lstat` the submitted final component and reject symlinks;
-3. `realpath` and normalize it;
-4. require a readable regular file;
-5. require containment beneath exactly one configured root;
-6. reject overlap/containment with the selected workspace, all workspace mounts, ChatWCA data, Pi state/session locations, native helper/worker paths, sandbox runtime mounts, and other protected runtime paths;
-7. ensure canonical identity has not changed at the end of validation.
-
-An empty root set accepts jobs without hooks and rejects any non-null hook. Store canonical script paths only. Distinguish invalid create/update input (`job_script_invalid`) from a previously valid path unavailable at run time (`job_script_unavailable`).
-
-### 3.2 Hook process owner
-
-Add `src/server/job-hook-runner.ts`.
-
-Spawn exactly:
-
-```ts
-spawn("/usr/bin/bash", ["--", canonicalScriptPath], {
-  cwd: policy.cwd,
-  env: buildHookEnvironment(run),
-  stdio: ["ignore", "pipe", "pipe"],
-  detached: true,
-});
-```
-
-Build the environment from an explicit allowlist only:
-
-- execution essentials: `HOME`, `LANG`, fixed safe `PATH`;
-- the documented `CHATWCA_*` job/run metadata.
-
-Do not spread `process.env`; do not include prompt text, script paths, provider credentials, arbitrary arguments, or browser-provided environment values.
-
-Capture stdout/stderr as raw buffers while enforcing one aggregate byte counter. If the next chunk crosses the limit, retain only bytes up to the configured bound, terminate the process group, and return `job_hook_output_limit`. Decode once with UTF-8 replacement before persistence. Handle spawn failure, nonzero exit, signals, timeout, abort, and shutdown with one idempotent completion path.
-
-On timeout/abort/shutdown, signal `-pid` with `SIGTERM`, wait a short fixed grace interval, then `SIGKILL` the process group. Clear all timers/listeners and tolerate already-exited groups. Track active groups so process shutdown can synchronously close admission and terminate every hook descendant.
-
-Add `tests/unit/job-hook-path.test.ts` and `tests/unit/job-hook-runner.test.ts` for containment, final symlinks, type/permission changes, path swaps, environment sanitation, exact argv/cwd, aggregate interleaved output, UTF-8 boundaries, exit/signal mapping, timeout, abort, TERM→KILL escalation, and idempotent cleanup. Integration tests should use harmless temporary scripts and verify process-tree termination on Linux.
-
-## Phase 4 — Conversation ownership and job runner
-
-### 4.1 Extend `ConversationRegistry`
-
-Update `src/server/conversation-registry.ts`, `src/server/session-history.ts`, and shared conversation projections.
-
-Add optional live ownership metadata:
-
-```ts
-{ kind: "scheduled-job"; jobId: string; runId: string }
-```
-
-Expose only safe IDs in `ConversationState`/`ConversationSummary` so the UI can render a **Scheduled job** badge and run link. Session history gets this metadata through its existing live-registry lookup; closed sessions have no owner badge.
-
-Add registry operations to:
-
-- reserve/release/promote a runtime-capacity lease using the existing serialized LRU capacity logic;
-- atomically create and register a persistent job-owned conversation from a resolved policy and lease;
-- assign the generated title through Pi session metadata;
-- run a prompt for the matching run owner and await its terminal result;
-- release ownership and dispose the runtime after the job reaches a terminal state;
-- query an active owner for protocol guards.
-
-Reject browser prompt, steer, follow-up, fork, rewind, rename, close, and delete operations while job ownership is active. Permit state/history observation, images, and abort. Keep the owner attached between prompt idle/error and disposal so there is no continuation race. An allowed `conversation.abort` must abort the owning run as well as Pi work.
-
-Do not change immediate acknowledgement behavior for ordinary interactive prompts. Add focused registry tests for atomic ownership, global capacity/LRU interaction, mutation rejection, external abort, title persistence, completion classification, and ordinary behavior after disposal/reopen.
-
-### 4.2 Job runner state machine
-
-Add `src/server/job-runner.ts`. It owns an in-memory map keyed by job ID/run ID and accepts already-persisted queued runs from scheduler/manual claims.
-
-For each run:
-
-1. mark it running and broadcast revisioned state;
-2. resolve `WorkspaceRepository.requireUsable(job.workspaceId)` once and retain the frozen policy;
-3. validate both configured hooks against that policy and current protected paths;
-4. acquire/promote the reserved registry capacity lease;
-5. run and persist the pre-hook result, if configured;
-6. create a fresh job-owned conversation, persist its ID immediately, and assign `[Job] … — <scheduled time>`;
-7. submit the saved prompt through the job-only completion API;
-8. classify terminal assistant success, provider failure, external abort, or runtime failure;
-9. run/persist the post-hook only after prompt success, with conversation ID and prompt status in the environment;
-10. atomically mark the final run status/error/phase;
-11. release job ownership and close the runtime while retaining the Pi session.
-
-Acquire capacity before step 5 but do not create a conversation until the pre-hook succeeds. Release the lease on every pre-conversation failure. Validate both hooks before capacity admission where possible, but perform no hook side effect before capacity is secured.
-
-State/error classification:
-
-- unusable current policy or invalid/unavailable hook path before execution: `blocked`;
-- capacity or scheduled overlap: `skipped`;
-- nonzero/timeout/output-limit hook, accepted prompt failure, or post-hook failure: `failed` with phase;
-- operator/browser abort: `aborted/job_aborted`;
-- shutdown or startup recovery: `interrupted/job_interrupted`;
-- successful prompt and required post-hook: `succeeded`.
-
-A pre-hook failure leaves `conversation_id` null. A post-hook failure retains and links the completed conversation. Cleanup errors are logged privately and must not overwrite an already committed terminal result.
-
-Use compare-and-set terminal updates so abort, runtime completion, hook exit, and shutdown cannot each finalize the same run. Add `tests/unit/job-runner.test.ts` with fake registry/workspace/hook ports for every state transition and race.
-
-## Phase 5 — Scheduler and process lifecycle
-
-### 5.1 Scheduler
-
-Add `src/server/job-scheduler.ts` with injected clock/timer functions.
-
-Startup sequence:
-
-1. mark all old queued/running rows interrupted in one transaction;
-2. load enabled jobs without scanning Pi history;
-3. ignore invalid persisted definitions for dispatch while exposing their blocked configuration state;
-4. claim at most one catch-up run per overdue job and advance each to its first future occurrence;
-5. dispatch claimed runs without awaiting their completion;
-6. arm one timer for the nearest valid future occurrence.
-
-Timer wakeup behavior:
-
-- cap delay below Node's maximum timer delay and re-query SQLite on every wake;
-- compare persisted timestamps with the wall clock rather than trusting timer punctuality;
-- transactionally claim each due job and advance its schedule;
-- dispatch different jobs independently;
-- record one skipped row when the same job is active;
-- re-arm from authoritative persisted state after all claims.
-
-`Run now` goes through the same runner and active map but never changes `next_run_at`. It rejects disabled/busy jobs and reports capacity failure with `live_runtime_limit`.
-
-Add `tests/unit/job-scheduler.test.ts` for distant capped timers, early/late wakeups, multiple due jobs, no drift, active overlap, one catch-up after many misses, invalid rows, manual schedule preservation, clock jumps, and stop/restart idempotence.
-
-### 5.2 Startup and graceful shutdown
-
-Add a process-level coordinator (for example `src/server/runtime-coordinator.ts`) implementing the existing `ShutdownRuntimeOwner` contract for both jobs and the conversation registry.
-
-Wire `src/server/index.ts` in this order:
-
-1. configuration and database migration;
-2. sandbox/network validation;
-3. workspace and job repositories;
-4. Pi runtime factory and conversation registry;
-5. hook runner, job runner, and scheduler;
-6. scheduler recovery/start;
-7. HTTP/WebSocket server construction and listener binding.
-
-Scheduler initialization failure must unwind all resources and prevent listening. A catch-up run may continue after readiness, but its claim/recovery must complete before the listener reports ready.
-
-On shutdown, synchronously:
-
-- reject scheduler/manual/CRUD admission;
-- cancel scheduler timers;
-- terminate hook process groups;
-- request aborts for job-owned and interactive Pi runs;
-- mark every unfinished job row interrupted and prevent late runner callbacks from writing another terminal result;
-- detach protocol listeners;
-- dispose all registry runtimes;
-- close transports and SQLite under the existing grace deadline.
-
-Extend `tests/unit/startup.test.ts`, `tests/unit/shutdown.test.ts`, and integration shutdown tests to assert ordering, no startup history scan, interrupted persistence, hook descendants terminated, no post-close SQLite callbacks, and complete unwind on initialization/listen failure.
-
-## Phase 6 — WebSocket protocol and broadcasts
-
-### 6.1 Commands and responses
-
-Extend `src/shared/protocol.ts`, `src/server/protocol.ts`, and browser client response correlation with closed schemas for all design commands, each requiring `requestId`:
-
-- `job.list`, `job.create`, `job.update`, `job.delete`;
-- `job.run`, `job.abort`;
-- `job.runs`, `job.run.state`.
-
-Use these success responses:
-
-- list/create/update: correlated full `jobs` snapshot;
-- delete/abort: correlated `ack`;
-- run: correlated `job.run.state` for the accepted attempt;
-- runs: correlated paginated `job.runs`;
-- run state: correlated detailed `job.run.state`.
-
-Add uncorrelated broadcasts:
-
-- full `jobs` after definition changes and whenever summary-visible active/last/next state changes;
-- `job.run.updated` with summary-only data and persisted revision.
-
-Never put hook output in `jobs` or `job.run.updated`. Add job-run subscription/revision-gap handling without changing conversation revisions. Extend `OutboundFlowController` only if needed to coalesce adjacent uncorrelated `jobs` snapshots; correlated details and run terminal updates must remain non-droppable.
-
-### 6.2 Authorization and lifecycle guards
-
-The dispatcher must:
-
-- call only server-owned workspace policy resolution;
-- reject browser-authored anchors, shell arguments, environment maps, policies, and destinations at TypeBox decoding;
-- check job references before workspace deletion;
-- reject edit/delete while active, but allow disable;
-- route conversation abort to the owning job runner;
-- reject all other mutation of active job conversations;
-- stop all job commands after shutdown admission closes.
-
-Add protocol unit/integration tests for every command/response pair, unknown fields, hook acknowledgement, broadcasts, pagination, revision resync, workspace deletion restriction, active conversation guards, redacted errors, disconnected execution, and slow-client behavior.
-
-## Phase 7 — Frontend
-
-### 7.1 Application shell and client state
-
-Refactor `src/web/src/App.tsx` into a small top-level section coordinator and move the existing conversation UI into a `ConversationsPage` component without changing its behavior.
-
-Add `AppNavigation` and a browser-memory-only section state (`"conversations" | "jobs"`). The rail must have text/tooltip labels, selected state, visible keyboard focus, responsive collapse behavior, and no effect on active server work.
-
-Extend `src/web/src/api/state.ts` and `client.ts` with:
-
-- authoritative jobs snapshot;
-- per-job run pages/details;
-- persisted revision handling for active run updates;
-- selected job/run browser state;
-- reconnect recovery (`workspace.list` and `job.list`, then only selected run detail/history as needed);
-- helpers to navigate from a run to its active or persisted conversation.
-
-### 7.2 Jobs table
-
-Add components under `src/web/src/components/jobs/`:
-
-- `JobsPage.tsx` and `JobsTable.tsx`;
-- text search and workspace filter, local to the Jobs section;
-- columns for name, workspace, schedule, last run, next run, status, enabled, and actions;
-- `Run now`, `View runs`, `Edit`, enable/disable, and delete actions;
-- explicit text/icon status so color is not the only signal;
-- exact accessible timestamps and schedule-zone formatting.
-
-Use `Intl.DateTimeFormat` with the job timezone for daily rows. Display interval instants unambiguously and never calculate authoritative next-run state in the browser.
-
-### 7.3 Job editor
-
-Reuse the focus trap/portal behavior currently implemented by `WorkspaceDialog` by extracting a generic modal shell, then add `JobDialog.tsx` and `JobForm.tsx`.
-
-The form includes all design fields and:
-
-- switches interval/daily controls without retaining invalid hidden values;
-- uses the server-provided timezone list;
-- shows workspace availability and effective security/network/destination policy;
-- shows accepted hook-root display paths only when hooks are enabled;
-- requires a host-authority checkbox when adding/changing hooks;
-- warns about unattended provider cost/data disclosure;
-- performs preliminary bounds/time/path checks but renders server errors authoritatively;
-- locks edits/deletion during active runs while keeping disable and abort separate.
-
-Delete confirmation must state that run metadata is removed but generated conversations/workspace files remain.
-
-### 7.4 Run history/detail and conversation integration
-
-Add cursor-paginated run history and a detail panel/modal showing trigger, timestamps, duration, status, phase, stable error, hook exit codes, and escaped `<pre>` stdout/stderr. Never render hook output as Markdown or HTML.
-
-For generated-conversation links:
-
-- if live, switch to Conversations, select its workspace, and request `conversation.state`;
-- if closed, switch/select workspace, refresh scoped history, and open it through the existing guarded path;
-- if absent from Pi's scoped listing, show “Conversation unavailable” without treating the run as corrupt.
-
-Update `ConversationHeader` (and history rows where applicable) to show a **Scheduled job** badge/link only for an active job owner. Disable all forbidden controls while retaining Abort.
-
-Extend `app.css` with the global shell/rail, responsive Jobs table/cards, modal, status badges, output panes, narrow viewport behavior, and dark-only focus/contrast states.
-
-## Phase 8 — Documentation, integration, and release gates
-
-### 8.1 Documentation
-
-Update `README.md` and `.env.example` with:
-
-- all job environment variables and defaults;
-- single-process scheduler requirement;
-- schedule/DST/misfire/restart behavior;
-- host-side hook trust boundary and fixed Bash invocation;
-- unattended model usage/data disclosure;
-- backup/restore behavior for SQLite and Pi sessions;
-- job/script/workspace troubleshooting and stable errors;
-- shutdown behavior and service-user permissions.
-
-Add `docs/jobs-operations.md` if the README section becomes too large, covering safe script-root layout, systemd process cleanup, rollout/rollback, restore, and incident response.
-
-### 8.2 Integration tests
-
-Add integration fixtures with temporary SQLite, Pi state, workspaces, script roots, and a fake deterministic provider. Cover the complete matrix from the design, especially:
-
-- execution with zero WebSocket clients;
-- distinct session IDs/files for repeated occurrences;
-- workspace-local versus Pi-default session storage;
-- fresh policy resolution on every run;
-- blocked policy before any hook;
-- pre/post ordering and environment;
-- pre failure with no conversation;
-- post failure with retained conversation;
-- runtime capacity shared with interactive conversations;
-- active owner mutation rejection and external abort;
-- manual schedule preservation and same-job exclusion;
-- startup interruption and one catch-up;
-- graceful shutdown during each phase;
-- deletion retaining generated sessions.
-
-### 8.3 Browser tests
-
-Extend the deterministic browser fixture with an in-memory jobs service and add Playwright coverage for:
-
-- accessible rail navigation and narrow layout;
-- interval/daily creation and timezone display;
-- hook warning/acknowledgement;
-- filtering and all row actions;
-- live status updates and abort;
-- edit/delete locks with disable still available;
-- escaped/bounded hook detail;
-- conversation navigation and missing-session fallback;
-- focus containment/restoration, labels, and keyboard operation.
-
-### 8.4 Final verification
-
-Run and fix the complete project gates:
-
-```sh
-npm run typecheck
-npm run build
-npm run test:unit
-npm run test:integration
-npm run test:browser
-npm run test:sdk-smoke
-npm run test:native
-npm run test:native:architectures
-npm run test:sandbox-real
-```
-
-Manually smoke-test under the provided systemd unit with a real trusted hook containing a child process. Verify schedule behavior across a restart, process-group cleanup, generated Pi history, workspace-local sessions, and both unrestricted and sandboxed workspace policies.
-
-## Completion criteria
-
-Implementation is complete when every acceptance criterion in `docs/jobs-design.md` is covered by an automated test or an explicit systemd/manual release check, and when the following cross-cutting guarantees hold:
-
-- no browser field can widen runtime or hook authority;
-- no hook output or host diagnostic leaks through summary broadcasts;
-- no same-job overlap survives repository/runner races;
-- no restart resumes a nonterminal run;
-- no run completion callback can write after shutdown closes SQLite;
-- no job path can bypass current workspace admission or registry capacity;
-- no job deletion removes a Pi session or workspace artifact;
-- interactive conversation behavior and revision semantics remain backward-compatible.
+# Remaining implementation plan: authentication, workspace RBAC, and attribution
+
+## Scope and baseline
+
+This plan replaces the previous scheduled-jobs plan. Its source of truth is
+[`design.md`](design.md), with implementation progress recorded in
+[`checkpoint.md`](checkpoint.md), through increment 20. It plans remaining work;
+none of the tasks below is marked complete merely because a prerequisite exists.
+
+### Reuse, do not rebuild
+
+- Account validation, Argon2/password helper, bounded login verification, origin
+  configuration, in-memory sessions, and standalone `AuthTransport` exist.
+- SQLite v10 memberships, reconciliation, profile constraints, authorization
+  receipts, and configured credential-path protection exist.
+- Workspace-bound agent history tools are integrated. Authorized browser retrieval,
+  role/config/workspace projections, command admission, and guarded outbound queues
+  exist but are not production-mounted.
+- Guarded executors exist for history listing/deletion, live state/rename,
+  membership list/replace, close/create/open/fork/rewind, and abort.
+- Local real-sandbox credential-path tests exist. They do not prove authenticated
+  ordinary-user HTTP, runtime, or image isolation.
+
+### Still missing
+
+Guarded prompt/steer/follow-up and admin workspace/job execution; persistent exact
+message attribution; role-safe conversation/history views; complete HTTP/WS and
+outbound integration; revocation/subscription/resync behavior; mandatory startup
+configuration/reconciliation; browser authentication/RBAC/attribution; and release
+verification/documentation. Production currently remains single-user and unprotected.
+
+## Delivery rules
+
+1. **No partial multi-user rollout.** Tasks may land incrementally, but no intermediate
+   revision is approved for multi-user exposure. Task 14 is the coherent production
+   enforcement cutover, not permission to release; tasks 15–20 complete usability and
+   release gates. Never add an anonymous-admin fallback or deployable test bypass.
+2. **Use vertical slices.** Each implementation task follows input through real
+   policy, storage/runtime behavior, serialization, and observable completion as far
+   as its boundary permits. Task 1 is a bounded SDK tracer bullet; task 9 is a
+   transport tracer bullet. Avoid more standalone adapters with no integration path.
+3. **TDD for behavior.** Start with the smallest failing case below, implement the
+   minimum behavior, add failure/race cases, then refactor. Characterization tests in
+   task 1 record the pinned SDK's actual behavior; desired unsupported behavior must
+   remain an explicit blocker, not become an invented passing expectation.
+4. **Protect the action, not just dispatch.** Retain genuine original receipts across
+   waits, failed waits, cache publication, protected actions, and final delivery.
+   Execute detached admitted commands. A fresh grant after revoke/regrant cannot
+   validate old work. Intentional identity transitions retire only the relevant
+   identity check, following existing executors.
+5. **Separate admitted shared work from requester delivery.** Once a run, queued
+   prompt, teardown, or mutation is admitted, revocation does not roll it back or
+   globally abort it. It prevents subsequent unadmitted actions and stale delivery.
+   Request-derived results keep their original checks; independent shared events
+   authorize each current recipient rather than inherit the submitter's session.
+6. **Keep code small and explicit.** Reuse current services/executors; prefer a small
+   exhaustive switch and explicit allowlist projections over a generic policy engine,
+   executor framework, event bus, or arbitrary JSON filtering. Add abstractions only
+   when a concrete repeated boundary justifies them. Do not combine unrelated cleanup
+   or a broad dependency/SDK upgrade with security changes.
+7. **No product-policy changes.** Preserve 72-hour absolute sessions, two roles,
+   shared workspace conversations, admin-only configuration/jobs, sandbox-required
+   ordinary-user access, native Pi JSONL, and own-workspace agent tools.
+
+## Test discipline
+
+- Fixtures use disposable directories/SQLite/Pi sessions and explicit synthetic
+  accounts. Transport acceptance tests log in through real Argon2 HTTP authentication;
+  issuing sessions directly is acceptable only in focused lower-layer tests.
+- Use real repositories, registry, native Pi persistence, and real HTTP/WS where
+  those boundaries are under test. Fake paid model responses and deterministic
+  external-provider responses, not the policy decision or result being asserted.
+- Race tests use controlled barriers at actual IO/action boundaries, not sleeps.
+  Pause, revoke/logout/change policy, release, then inspect files, queues, provider
+  requests, frames, and cleanup. Pair denials with permitted operations to exclude
+  broken-server/broken-worker false positives.
+- Use distinguishable canaries in two disjoint workspaces, two users, a same-workspace
+  peer, an admin, and a zero-membership user. Also use duplicate conversation IDs
+  across workspace histories and identical prompt text from different authors.
+- Avoid tautologies: a stub returning `forbidden` does not test authorization; an
+  author object round-trip does not test correlation; a mocked `recheck` call count
+  does not prove bytes were withheld. Assert real side effects or their absence.
+- Each task runs focused tests and relevant typechecks. New/touched unit and
+  integration tests need strict typechecking too: the normal test tsconfig currently
+  omits some of them. Use a focused configuration or the checkpoint's strict NodeNext
+  command, without concealing unrelated legacy fixture errors with broad casts.
+- Update `checkpoint.md` and `docs/auth-implementation.md` at each completed slice:
+  integrated versus standalone behavior, tests actually run, skips, blockers, and
+  remaining production risks. Historical passing counts are not current evidence.
+
+## Sequence and dependency map
+
+| Task | Slice | Depends on |
+|---|---|---|
+| 1 | Prove pinned-Pi admission/correlation seams | Existing runtime and smoke tests |
+| 2 | Authorized, persistently attributed ordinary/image prompt | 1 |
+| 3 | Authorized, attributed steering/follow-up queues | 2 |
+| 4 | Attribution across reopen, fork, rewind, extraction | 2–3 |
+| 5 | Job-authored submissions | 2–4 |
+| 6 | Guarded admin workspace mutations | Existing command authorization |
+| 7 | Guarded admin job commands and reads | 5, existing command authorization |
+| 8 | Safe conversation/history/event wire projections | 2–4, existing role projections |
+| 9 | Real authenticated transport tracer bullet | 8, existing auth services |
+| 10 | Complete WS dispatch and explicit outbound audiences | 3–8, 9 |
+| 11 | Authorized HTTP image reads | 9, existing registry/path protection |
+| 12 | Authorized HTTP browser search/status/refresh | 9, existing browser retrieval |
+| 13 | Revocation, subscriptions, and resynchronization | 10–12 |
+| 14 | Mandatory startup and coherent production cutover | 1–13 |
+| 15 | Browser session lifecycle | 9; production acceptance after 14 |
+| 16 | Browser role views and membership editing | 10, 13, 15 |
+| 17 | Browser shared chat, attribution, access-change handling | 4–5, 13, 15–16 |
+| 18 | Adversarial production-stack and platform verification | 14–17 |
+| 19 | Operator/deployment/migration documentation | Draft alongside 14; finalize after 18 |
+| 20 | Final release gates and evidence | 18–19 |
+
+Tasks 6 and 8 can proceed alongside attribution work once their contracts are clear.
+Image/search slices can proceed independently after task 9. Browser work can use the
+same authenticated composition before production cutover. Do not create a second
+mock application whose security differs from production.
+
+---
+
+## Task 1 — Characterize pinned-Pi admission, queue identity, and persistence
+
+**Approach:** bounded tracer bullet / executable compatibility investigation.
+
+### Requirements
+
+Identify reliable before-action admission and exact submission-to-persisted-message
+correlation seams in the pinned `@earendil-works/pi-coding-agent@1.2.0`. Cover ordinary
+input, image-only input, steering/follow-up, cancellation, and forks before selecting
+an adapter design.
+
+### Acceptance criteria and concrete tests
+
+- With synthetic model streaming and real session files, record the order of async
+  input processing, queue insertion, user-message append, `preflightResult`, provider
+  dispatch, and browser-relevant events. Demonstrate why a post-acceptance callback
+  cannot prevent an earlier protected action.
+- Submit identical text as A's follow-up and B's steering input. Identify each exact
+  SDK message object/token and canonical persisted entry ID despite overtaking.
+- Clear or abort queued A, then submit identical B; prove the observable identity is
+  distinct and no abandoned queue association transfers to B.
+- Fork before an attribution custom row that refers to a retained message; inspect
+  the actual new JSONL to establish what Pi keeps and omits.
+- Native `custom` metadata is absent from actual model request content, unlike a
+  model-visible custom message. Verify persistence/reload and supported CLI parsing.
+
+### Steps
+
+1. Extend `tests/smoke/pi-sdk.test.mjs` or a focused SDK smoke file using the actual
+   pinned runtime and controlled model IO; inspect installed SDK source/types.
+2. Exercise success, rejection, async preflight, queued consumption, abort, replacement,
+   append faults, and fork behavior. Capture only test identities, never credentials.
+3. Record a short compatibility decision with the smallest usable adapter seam and
+   the precise prompt/queue admission linearization point.
+4. If the seam is insufficient, isolate and prove a minimal compatibility patch with
+   smoke tests before tasks 2–3. Escalate a necessary SDK change explicitly.
+
+### Constraints
+
+Do not correlate by text, timestamps, queue length alone, or a global latest author.
+Do not modify installed `node_modules` as the shipped solution. Do not weaken the
+requirements or silently upgrade the SDK. This task is complete only with a proven
+implementation seam or an explicit blocking decision, not a speculative interface.
+
+## Task 2 — Submit one authorized prompt with durable user attribution
+
+**Approach:** first end-to-end runtime vertical slice, TDD.
+
+### Requirements
+
+Execute `prompt.submit` from a genuine `CommandAuthorization` admission through
+registry/runtime preflight, persistence, normalized events, and ack. Include text,
+text-plus-image, and images-only prompts. Construct submission ID and author snapshot
+server-side; persist versioned native custom metadata targeting the exact user entry.
+
+### Acceptance criteria and concrete tests
+
+- Alice submits a prompt in her sandboxed workspace. The actual user JSONL entry,
+  attribution row, live normalized message, and reloaded snapshot agree on entry ID,
+  submission ID, user ID, and submission-time username. The model sees no metadata.
+- Revoke/regrant Alice while async input/image preflight is blocked before admission:
+  no prompt is enqueued, persisted, or dispatched to the provider.
+- Revoke Alice immediately after admission: shared work can complete and Bob, still
+  a member, sees Alice's persisted author; Alice receives no stale ack or result.
+- Reject a forged author/submission/principal field through the closed command schema.
+  A malformed image or failed preflight leaves no association that labels a later input.
+- Inject attribution append failure: do not publish a successfully attributed message
+  or return a success ack. A subsequent valid prompt cannot inherit the failed author.
+  A crash-gap fixture reloads as `unknown`, never as a guessed neighboring author.
+
+### Steps
+
+1. Write the happy-path real-Pi persistence test, then the before/after admission races.
+2. Add the small shared `MessageAuthor` contract and bounded versioned metadata parser
+   plus exact-ID author map. Invalid, duplicate, conflicting, or dangling metadata
+   resolves deterministically to `unknown`, with private value-safe diagnostics.
+3. Implement the SDK adapter from task 1 and a bounded prompt executor. Put synchronous
+   original-receipt checks at the real action seam, including failed preflight paths.
+4. Integrate serialization/event publication after required attribution persistence;
+   return the original final-delivery check with the ack/result.
+5. Refactor only duplicated boundary logic; retain image limits, busy/job ownership,
+   fork reservations, and current prompt acknowledgement semantics.
+
+### Constraints
+
+Preflight acceptance is not whole-run completion. Attribution failure must fail the
+submission rather than knowingly accept an unattributed new message. Separate JSONL
+appends are not a transaction: document the crash gap and recover unknown safely.
+Keep metadata out of dialogue text, tool arguments, model context, and worker state.
+
+## Task 3 — Preserve authorization and authors through steering/follow-up queues
+
+**Approach:** queue-consumption vertical slice, TDD.
+
+### Requirements
+
+Apply task 2's explicit identity to `prompt.steer` and `prompt.followUp`, preserving
+separate queue ordering and immutable author snapshots through acceptance, consumption,
+abort, queue clearing, runtime replacement, and socket disappearance. Pending wire
+representations carry the same author as the eventual user message.
+
+### Acceptance criteria and concrete tests
+
+- While a real Pi run is streaming, Alice queues follow-up `same`, Bob queues steer
+  `same`, and Alice queues another steer. Controlled model/tool turns consume them in
+  SDK order; each persisted entry and pending/live view retains its correct author.
+- Revoke before queue insertion: nothing enters the queue. Revoke after insertion:
+  already-admitted input remains eligible to run for remaining members with its
+  original author, even after its originating socket disconnects.
+- Abort/clear/replace with pending inputs, then submit the same text as another user:
+  no old author leaks, no stale pending entries remain, and adapter state is bounded.
+- A failed queue/preflight operation and image-only queued inputs obey the same
+  correlation and cleanup rules; job-owned/busy/fork-reserved mutations remain denied.
+
+### Steps
+
+1. Add deterministic streaming tests for steering overtaking follow-up and duplicate
+   text, checking persisted IDs rather than just visible text order.
+2. Extend the adapter's explicit submission lifecycle and pending queue serialization;
+   capture author at queue admission, not at later consumption.
+3. Check original access at insertion, then treat accepted queue work as shared work.
+   Preserve per-request checks only for later requester completion/delivery.
+4. Implement cleanup on every SDK terminal/clear/replacement path established in task 1.
+5. Run prompt/abort/runtime regression tests and simplify common prompt handling.
+
+### Constraints
+
+No reauthorization by the departed submitter at consumption that silently cancels
+already-admitted shared input. No ambient author, text-based queue matching, or new
+collaboration locks. Retain synchronous-void guard validation and exact live identity.
+
+## Task 4 — Preserve attribution across history, branches, and search extraction
+
+**Approach:** persistence/recovery vertical slice, TDD.
+
+### Requirements
+
+Use validated native metadata for reopened history and inherited fork/rewind messages.
+Re-materialize metadata Pi omits after a fork point before registering the new runtime.
+Keep attribution out of dialogue extraction and embedding input.
+
+### Acceptance criteria and concrete tests
+
+- Close/reopen and reconstruct services against the same JSONL after changing/removing
+  an account: old messages keep the stored username snapshot without directory lookup.
+- Fork where a retained message's attribution row lies after the fork point: the new
+  file retains its author before registration observers or state delivery can see it.
+  Metadata for excluded messages is not copied.
+- Rewind preserves inherited authors; editor text is not a new message. Bob submitting
+  Alice's selected text creates a new Bob-authored entry, not an Alice copy.
+- Legacy/CLI entries, unsupported versions, dangling targets, duplicate/conflicting
+  metadata, and a truncated crash-gap fixture show `unknown` without relabeling peers.
+- Extract/chunk equivalent sessions with and without author rows: dialogue text and
+  embedding input are unchanged, and the matching Pi CLI can still load the files.
+
+### Steps
+
+1. Add actual JSONL fixtures and fork/rewind/reload tests around current guarded executors.
+2. Centralize validated exact-entry author resolution for snapshots and live events.
+3. Copy only validated attribution for retained target entries during fork preparation,
+   before canonical registration; preserve source history and existing cleanup rules.
+4. Add metadata/extraction regression tests in `src/server/search/extract.ts` and SDK
+   smoke coverage. Test corruption without leaking raw metadata into public errors.
+
+### Constraints
+
+No authoritative attribution table in SQLite/search cache, historical backfill by
+inference, or destructive rollback of committed forks. Metadata is not a signed audit
+trail. Never reacquire workspace/session grants to excuse stale fork/rewind results.
+
+## Task 5 — Attribute scheduled and Run-now prompts to the job
+
+**Approach:** trusted background submission vertical slice, TDD.
+
+### Requirements
+
+Route new job prompts through the same persistence/correlation adapter with an explicit
+trusted `job` author, snapshotting job ID/name at dispatch. Keep job execution independent
+of browser sessions and preserve existing job completion/abort semantics.
+
+### Acceptance criteria and concrete tests
+
+- Scheduled and admin Run-now executions produce `{kind: "job", jobId, jobName}` in
+  actual session files, live events, and reopened history, never the clicking admin.
+- Rename/delete the job after dispatch: historical author labels retain the old name.
+- A provider failure after user-message persistence preserves job attribution; a
+  preflight/metadata failure records a safe failed run without false success.
+- Logging out the admin after run admission does not stop the trusted runner. A member
+  can read the job conversation but cannot obtain job definitions/diagnostics/control.
+
+### Steps
+
+1. Extend real `JobRunner`/SQLite/Pi execution tests with scheduled and manual triggers.
+2. Pass an explicit trusted job submission context from runner to `runJobPrompt` and
+   the adapter, without inventing an admin browser session.
+3. Exercise native cancellation, persistence faults, queue cleanup, and runtime release;
+   retain owning-run notification and terminal-status persistence.
+4. Reuse author serialization rather than creating a separate job-message format.
+
+### Constraints
+
+Do not extend authorization bypass options into request handlers. Hooks/scheduling and
+job ownership remain trusted internal services. Job name is a historical snapshot,
+not a browser-provided author or live join to the current definition.
+
+## Task 6 — Guard admin workspace CRUD at mutation boundaries
+
+**Approach:** admin configuration vertical slice, TDD.
+
+### Requirements
+
+Execute workspace create/update/delete from genuine frozen admissions with active admin
+checks at protected reads/transaction mutations and original completion checks. Preserve
+live-runtime/job-reference restrictions and stored/effective sandbox/path invariants.
+
+### Acceptance criteria and concrete tests
+
+- A user sending each CRUD command causes no repository mutation, directory probing,
+  or job-reference disclosure; an admin can perform the corresponding valid operation.
+- Queue an admitted admin command, log out before execution: SQLite and filesystem
+  state remain unchanged. Revoke after commit: mutation remains, requester completion
+  is suppressed, and independent authorized list refreshes reflect committed state.
+- Assign members while switching to unrestricted: either the valid assignment or the
+  valid profile change commits, never unrestricted-with-members. Exercise real SQLite
+  constraint/transaction behavior and rollback, not just mocked repository responses.
+- Busy runtime/job-reference deletion and credential-path exposure fail without partial
+  mutation. Deletion commits membership cascade before authorization invalidation.
+
+### Steps
+
+1. Add executor tests using real workspace/membership repositories and trusted registry.
+2. Implement the small explicit CRUD executor, forwarding guards inside any relevant
+   async validation and immediately before transactional changes.
+3. Return ack/result envelopes with original admin-session checks; regenerate role
+   workspace lists independently after commit, rather than rebroadcasting admin data.
+4. Reuse existing path/profile validation and search invalidation semantics.
+
+### Constraints
+
+No single outer call to the legacy dispatcher. Do not weaken existing SQL constraints,
+allow nested mutation transactions with premature notifications, or roll back committed
+shared state because the requesting session ended.
+
+## Task 7 — Guard every admin job command and diagnostic read
+
+**Approach:** job administration vertical slice, TDD.
+
+### Requirements
+
+Cover `job.list/create/update/delete/run/abort/runs/run.state` using explicit admin
+admissions, guarded service/repository actions, detached responses, and original
+final-delivery checks. Keep scheduled background work independent of browser identity.
+
+### Acceptance criteria and concrete tests
+
+- Parameterize all job commands for admin and ordinary users: users trigger no job
+  repository read, hooks, runtime allocation, or diagnostics; valid admin actions work.
+- Pause run-history/state IO, log out the admin, then finish or fail IO: no diagnostic
+  payload is delivered. Repeat with a backpressured completed result.
+- Logout before run/abort admission prevents queued-run creation/cancellation; logout
+  after the service commits admission does not undo shared execution/cancellation.
+- `conversation.abort` by an admin on a job-owned runtime still updates the owning
+  `JobRunner` run; users remain denied. Existing same-job exclusion is preserved.
+
+### Steps
+
+1. Write role and before/after action tests with real JobService/SQLite/registry.
+2. Add a bounded job executor and only the necessary internal synchronous guard seams.
+3. Establish run admission at the service's durable/enqueued transition; after that,
+   the runner uses its trusted APIs rather than retained browser-session authority.
+4. Retain original request checks for results/errors and admin-only event audiences.
+
+### Constraints
+
+No new scheduling engine or fake browser principal for jobs. Do not attach an admin's
+session to a scheduled run's lifetime. Keep hook output bounded and admin-only; public
+errors must not contain paths, child output, SQL messages, or provider diagnostics.
+
+## Task 8 — Define safe conversation, history, and event projections
+
+**Approach:** serializer-to-wire vertical slice, TDD.
+
+### Requirements
+
+Extend existing `RoleProjections` with explicit role-appropriate conversation/history
+and event contracts. Current state/history schemas include `sessionFile` and `cwd`;
+these must not accidentally bypass the safe workspace/config views. Carry validated
+authors and pending authors, never parent-only receipts or submission internals.
+
+### Acceptance criteria and concrete tests
+
+- Serialize a real runtime/history summary containing host-path and policy canaries:
+  the admin retains intended diagnostics; user state/history/live metadata contains
+  only approved identity, messages, activity, capabilities, and disclosure fields.
+- Inject extra nested fields into producer objects: closed projection schemas reject
+  or omit them explicitly; no arbitrary tool catalog, membership directory, or global
+  settings reaches a user. Transcript text is not rewritten as historical redaction.
+- Empty and multi-workspace lists preserve their original collection receipt. Revoke/
+  regrant before delivery invalidates old empty lists as well as populated lists.
+- Live and reopened user messages have the same tagged author; assistants keep their
+  assistant identity, and invalid metadata produces the same unknown fallback.
+
+### Steps
+
+1. Enumerate public state/history/event fields, including image URLs and queue payloads;
+   write explicit allowlist assertions against real serializer output.
+2. Update shared closed schemas, role response unions, command response mappings, and
+   browser transport correlation types together. Reuse existing config/workspace views.
+3. Add the minimum explicit projection functions at the serialization/delivery boundary;
+   preserve detached frozen data plus original `recheck` callbacks server-side.
+4. Test outbound schema/audience compatibility and current browser transport parsing.
+
+### Constraints
+
+Do not use generic recursive key stripping or claim to redact host paths already in
+conversation text/tool output. Preserve trusted runtime/history APIs internally. No
+user projection may need to read admin-only settings just to discard them afterward.
+
+## Task 9 — Build a real authenticated transport tracer bullet
+
+**Approach:** HTTP login → cookie/WS → safe workspace list → logout.
+
+### Requirements
+
+Compose existing services around the actual HTTP/router/protocol modules with explicit
+required security dependencies. Prove one authenticated read path through final delivery
+before filling out the rest. Unimplemented paths in this composed stack deny by default.
+
+### Acceptance criteria and concrete tests
+
+- Anonymous config/list/WS access fails; real HTTP login yields a cookie; exact-origin
+  `/ws` binds the service-owned session and receives only the user's safe list.
+- Admin login receives the admin list. A no-membership user receives an empty user
+  list, not global data. No account hash/token/digest appears in payloads or logs.
+- Logout closes associated sockets and prevents queued list delivery, while a separate
+  device session survives. A real expiry timer closes an otherwise idle test socket.
+- Missing security dependencies fail construction. Spoofed identity headers, URL
+  tokens, mismatched Host/Origin, and an unknown API path cannot select an identity or
+  reach an unprotected handler.
+
+### Steps
+
+1. Add a shared integration fixture with disposable accounts, SQLite, registry/history,
+   actual readiness input, and real Argon2 login. It composes production modules.
+2. Make required authenticated construction explicit; mount `AuthTransport` before
+   protected parsers/routes and its sanitized error handler after protected routes.
+3. Mount `/api/config` through `RoleProjections` with the request's session and an
+   immediate final-response recheck. Bind upgrade/session checks before protocol
+   registration; route ready/list output through `AuthorizedOutbound` and existing
+   projections with original checks.
+4. Test cleanup of subscriptions, session timers, sockets, and storage after failures.
+
+### Constraints
+
+Do not introduce a deployable partial-auth switch, test login endpoint, absent-service
+admin shell, or parallel fake server. This is not production rollout. Replace existing
+optional construction seams without turning missing services into anonymous authority;
+final entrypoint cutover occurs in task 14 after all protected families are integrated.
+
+## Task 10 — Route all WS commands and frames through guarded execution
+
+**Approach:** complete command-to-result vertical slices by family, TDD.
+
+### Requirements
+
+Use the current exhaustive command union (27 commands at the checkpoint), all existing
+and new executors, role projections, and `AuthorizedOutbound` in `WebSocketProtocol`.
+Replace every application send/broadcast, including errors and shutdown notices.
+
+### Acceptance criteria and concrete tests
+
+- Real logged-in sockets exercise every command for admin, assigned user, disjoint
+  user, and no-membership user with a known allowed/denied outcome. Include a same-
+  workspace member deleting another author's conversation and users reading job output.
+- A command waiting behind socket work is reauthorized before execution; a queued
+  revoke/regrant, same-record runtime replacement, or job-owner change cannot reuse it.
+- Register, stream, rename, close, fork, rewind, refresh history, and update jobs:
+  only appropriate workspace/admin recipients receive projected frames. Untouched
+  workspaces' clients see none of their canary content or identifying metadata.
+- Backpressure a correlated state/ack/error, revoke before actual write, then release:
+  stale bytes are absent. A new audience grant cannot replace the original request
+  check. Legitimate peers still receive independent shared lifecycle events.
+- Unknown command/frame/audience combinations fail closed; shutdown/ready frames
+  retain active-session enforcement and existing shutdown bounds.
+
+### Steps
+
+1. Replace legacy dispatch family by family with a small exhaustive guarded dispatcher;
+   retain decode limits, per-socket ordering, request correlation, and frozen commands.
+2. Adapt results through role projections, preserving executor-specific post-transition
+   checks, absence receipts, original generation, and exact identity constraints.
+3. Select explicit audiences for every shared event and request result. Regenerate
+   per-principal workspace lists instead of broadcasting one full list.
+4. Remove raw application `socket.send`, unqualified broadcasts, and reachable legacy
+   dispatch paths; retain low-level writes only behind the authorized transport.
+5. Preserve shared refresh/search invalidation and the trusted job-abort subscription.
+
+### Constraints
+
+Do not wrap the old dispatcher in one authorization call. Do not broaden common
+executor envelopes just to erase distinct identity transitions. Safe admission errors
+must not resolve inaccessible objects to construct a detailed public error.
+
+## Task 11 — Authorize HTTP workspace and message-image reads
+
+**Approach:** authenticated request → trusted ownership → image IO → final bytes.
+
+### Requirements
+
+Guard both image endpoints in `src/server/index.ts` using the transport-derived session,
+trusted live/scoped persisted ownership where supported, existing protected paths,
+internal image IO guards, and a final synchronous response check.
+
+### Acceptance criteria and concrete tests
+
+- A member reads a valid workspace image and generated-message image; a disjoint user
+  guessing identical conversation/entry IDs gets the same generic 404 as missing data,
+  with no foreign file read or worker image request.
+- Pause canonicalization/worker read, revoke/regrant or replace the runtime identity,
+  then finish or fail IO: no image bytes are sent. Repeat logout/expiry before send.
+- Synthetic credentials accessed through direct path, symlink, parent directory,
+  encoded alias, and relocated mount are denied through real HTTP. A nearby safe
+  image succeeds, proving this is not simply a broken route.
+- Responses are private/no-store with safe MIME, nosniff, bounded index/path input,
+  and no token in generated image URLs or diagnostic errors.
+
+### Steps
+
+1. Add real HTTP tests for both routes against actual registry/image services.
+2. Resolve ownership before content IO and forward original checks through async
+   registry, protected-path, descriptor, and worker boundaries as needed.
+3. Recheck immediately before headers/body; sanitize access and native errors without
+   serializing filenames. Preserve bounded image reading and descriptor cleanup.
+4. Run existing credential/image and worker-replacement regression tests.
+
+### Constraints
+
+Cache listings and URL IDs are not authority. Do not assume a synchronous cache read
+makes its subsequent send safe. Bytes already handed to HTTP/network cannot be
+retracted; define final-send admission rather than promise rollback of sent bytes.
+
+## Task 12 — Mount scoped browser search, reads, status, and admin refresh
+
+**Approach:** real authenticated HTTP retrieval vertical slice, TDD.
+
+### Requirements
+
+Replace raw browser access in `src/server/search/routes.ts` with
+`BrowserConversationHistory` and transport-derived session handles. Preserve its
+`{response, recheck}` through the final send. Refresh/rebuild remain admin-only and
+all HTTP mutations receive Origin/CSRF enforcement, including search POSTs.
+
+### Acceptance criteria and concrete tests
+
+- Two disjoint users searching the same canary term receive only their workspace's
+  lexical/vector results, reads, cursors, and scoped counts. Admin search remains global;
+  zero memberships causes empty responses and no embedding/cache/provider IO.
+- Foreign explicit workspace filters and cached read/cursor scopes fail before
+  protected retrieval. A cursor obtained before revocation is not an access grant.
+- Pause retrieval, deferred provider dispatch, reranking, read, or counts; revoke/
+  regrant and release. No newly forbidden excerpt reaches an undispatched reranker;
+  already-dispatched provider work may finish but no stale response is sent.
+- Users cannot refresh/rebuild, including with forged headers or workspace IDs. Admin
+  refresh works with valid CSRF; parser/provider/authorization failures remain safe.
+- Disabled/optional-unavailable search still yields intended scoped capability and
+  error behavior, never a fallback to the raw global service.
+
+### Steps
+
+1. Convert current HTTP search tests to real logins and add final-send races.
+2. Thread required browser retrieval/auth services into routes; retain closed request
+   parsing, cancellation, response budgets, and original completion checks.
+3. Guard admin refresh/rebuild immediately before indexer admission; treat admitted
+   indexing as shared background work, not session-owned work.
+4. Add disposable pgvector coverage for real candidate scope/count SQL in task 18;
+   preserve the already-integrated workspace-bound agent tool tests throughout.
+
+### Constraints
+
+No client-supplied parent scope or final-results-only filtering. Do not add global
+freshness diagnostics after the adapter has intentionally redacted them. Never convert
+an access-change error into optional reranker fallback or global retry.
+
+## Task 13 — Enforce revocation, subscription removal, and bounded resync
+
+**Approach:** membership commit → transport pruning → current views, TDD.
+
+### Requirements
+
+Integrate membership invalidations into protocol subscriptions, outbound flows, and
+minimal access-change/resync notices. Suppress stale original-request results without
+stranding clients indefinitely or automatically retrying destructive commands.
+
+### Acceptance criteria and concrete tests
+
+- Remove Alice while two of her device sessions subscribe to a conversation/history:
+  both lose those subscriptions and queued bytes; Bob remains subscribed and the
+  shared run/accepted queue continues. Other device sessions are not logged out.
+- Revoke/regrant while a result is buffered: the old result never revives; a newly
+  requested safe read can succeed. Empty/multi-workspace views are also invalidated.
+- A minimal notice and fresh filtered list expose no revoked workspace names, paths,
+  member IDs, or transcript. Admin membership responses remain admin-only.
+- Sandbox outage/policy invalidation prevents subsequent workspace delivery even
+  without a membership notification. Reconnect/resync obtains a fresh allowed view.
+- Dropped receipts from close/open/fork/rewind conservative identity changes trigger
+  bounded resync or safe request settlement, not endless pending promises or duplicate
+  delete/run/rewind submissions.
+
+### Steps
+
+1. Define closed minimal access-change/resync frames and their explicit audiences;
+   update shared schemas, authorized outbound allowlists, and client parser together.
+2. Subscribe to post-commit invalidation; recompute current access, remove subscriptions,
+   prune stale queues, and generate new role-safe list projections with new receipts.
+3. Define how pending requests settle on access change (safe correlated failure when
+   deliverable, or connection reset/resync), without delivering stale details.
+4. Exercise deterministic backpressure, reentrant notification, disconnect/reconnect,
+   policy-readiness failure, and idempotent listener disposal.
+
+### Constraints
+
+Notifications are not grants. No global run abort, replay of old payloads with fresh
+checks, or automatic mutation retry. Byte buffers already passed to the network are
+outside the retractable boundary. Keep the single-process repository notification model.
+
+## Task 14 — Require security at startup and cut over production coherently
+
+**Approach:** production entrypoint vertical slice and explicit integration gate.
+
+### Requirements
+
+Wire tasks 1–13 into `src/server/index.ts` startup. Make users-file/public-origin config
+mandatory; load/validate accounts before traffic; reconcile memberships; construct one
+shared authorization graph with actual sandbox readiness; mount the authenticated
+HTTP/WS stack. Eliminate optional path-only rollout and anonymous constructor behavior.
+
+### Acceptance criteria and concrete tests
+
+- Start the actual entrypoint with missing origin/users file, invalid/no-admin accounts,
+  unsupported hash, or credential-exposing configuration: no traffic is accepted,
+  startup fails safely, and output contains no configured account values or hashes.
+- Against a migrated disposable v9 database, startup reaches v10 with no default
+  grants. Removed/admin-account rows reconcile before listening; stable renamed user
+  IDs retain intended grants, and historical author snapshots are untouched.
+- Real login against the production-built server enables all authorized HTTP/WS paths;
+  anonymous access, unknown API paths/verbs, and forged principals fail closed. Only
+  minimal health and static login assets are public.
+- Actual sandbox probe failure denies ordinary-user access without unrestricted
+  fallback. Configured/canonical credentials identity is consistent between account
+  loading, path authority, static serving, images, hooks, and worker admission.
+- Restart invalidates prior tokens. Shutdown disposes session timers/auth listeners,
+  closes sockets with bounded cleanup, and retains current shared runtime/job teardown.
+
+### Steps
+
+1. Add process-level startup tests with temporary config and explicit accounts; migrate
+   existing startup/server/HTTP/protocol fixtures to required auth dependencies.
+2. Load required auth configuration/account/path protection before probes, storage
+   mutation where practical, or network listening; clean up resources on every failure.
+3. Reconcile memberships before readiness and construct the same repository, registry,
+   history, session, projection, retrieval, and outbound instances used throughout.
+4. Switch the production entrypoint to the already-tested authenticated composition;
+   remove remaining raw routes/sends, optional security branches, and old origin logic.
+5. Run all route/command-family integration tests against that entrypoint, not only
+   the composed fixture. Audit production imports/call sites of guardless APIs.
+
+### Constraints
+
+No compatibility flag, default credentials, anonymous-admin shell, or default-true
+sandbox readiness. No deployment/restart of the user's running service as part of
+implementation. This gate establishes integrated enforcement, not release approval.
+
+## Task 15 — Add the browser authentication and session lifecycle
+
+**Approach:** first browser-facing vertical slice, TDD/Playwright.
+
+### Requirements
+
+Query session before protected config requests or WS startup. Add login, username/logout,
+in-memory CSRF, expiration handling, and cross-account state reset. Use cookies only;
+never store passwords/session tokens in web storage.
+
+### Acceptance criteria and concrete tests
+
+- A fresh browser loads public assets/session check and the login form; network
+  assertions show no protected config fetch or WS attempt before authentication.
+- Correct credentials enter the app. Wrong and unknown usernames have equivalent
+  public errors; a 429 gives useful bounded retry guidance without exposing accounts.
+- Logout, session 401, WS auth-expiry close, and restart-invalidated cookie stop
+  reconnect loops and clear messages, searches, images/object URLs, workspace/job
+  state, and pending requests. Tabs sharing a cookie also stop private access.
+- Alice logs out and Bob logs in in the same tab with different memberships: no Alice
+  content, cached late fetch result, draft, or search preview appears for Bob.
+- Inspect local/session storage, URLs, and logs: no password, cookie token, or CSRF
+  persistence. Authenticated HTTP mutations send in-memory CSRF and correct Origin.
+
+### Steps
+
+1. Extend real browser fixtures to log in through production auth modules, not a
+   test-only endpoint; add network-order and same-tab account-switch tests.
+2. Add a small auth API/session state boundary around `App.tsx` and API initialization.
+3. Centralize authenticated fetch/401 handling and distinguish auth closure from
+   recoverable WS disconnect/shutdown; discard stale async completions by session epoch.
+4. Implement accessible login/throttle/logout UI and deterministic private-state teardown.
+
+### Constraints
+
+Do not hide server failures by infinite login/reconnect retries or store CSRF in local
+storage. Preserve useful non-auth network/shutdown behavior. UI session state is not
+a substitute for server authorization.
+
+## Task 16 — Render role-safe navigation and the admin membership editor
+
+**Approach:** admin assigns access → user sees permitted workspace, TDD.
+
+### Requirements
+
+Consume role-discriminated config/workspace responses. Admins retain management/jobs;
+users get read-only workspace information and assigned chat/search. Admin membership
+selection uses the safe configured-user directory and atomic membership commands.
+
+### Acceptance criteria and concrete tests
+
+- Admin can create/manage workspaces and jobs. Users see no management/job controls
+  or admin-only requests; crafted API/WS operations still fail server-side.
+- A user with zero memberships sees “No workspaces assigned; contact an administrator”
+  and no accidental default/global search or workspace selection.
+- Admin assigns Alice from configured user accounts to a usable sandboxed workspace;
+  Alice's sessions receive the new list and can use it without server restart.
+- Unrestricted assignment is explained and denied. During sandbox outage admin can
+  list/clear memberships, but cannot add grants. Invalid/stale replacement does not
+  display a locally fabricated successful state.
+- User Workspace Info is read-only and shows stable disclosure text/capabilities;
+  no hidden form or fallback component depends on admin host-path/catalog fields.
+
+### Steps
+
+1. Add browser coverage for admin/user/no-membership navigation and request capture.
+2. Update API state/view-state and components to consume explicit role unions instead
+   of filling missing admin fields with unsafe defaults.
+3. Implement the member selector in admin workspace management, filtering admin
+   accounts out of choices and using correlated authoritative responses.
+4. Handle access-change list updates, assignment errors, unavailable policies, and
+   membership-edit conflicts with refetch rather than silent optimistic success.
+
+### Constraints
+
+No account-management UI, free-form identity grants, or duplicated frontend permission
+matrix pretending to be enforcement. Do not expose the account directory to users.
+
+## Task 17 — Show shared attribution and clear revoked browser state
+
+**Approach:** two-browser collaboration/revocation vertical slice, TDD.
+
+### Requirements
+
+Render author labels consistently for live/history/pending messages and job output.
+Explain shared delete/rewind/close effects. On access-change/resync, clear inaccessible
+state and select an accessible workspace or the empty state without replaying mutations.
+
+### Acceptance criteria and concrete tests
+
+- Alice/Bob submit identical/interleaved prompts; pending queues and live timelines
+  show correct authors. Reload/reopen/fork/rewind retain them. Legacy messages show
+  “Unknown user”; job messages show “Scheduled job: <job name>”. Labels render as text.
+- Rewind of Alice's message into Bob's editor has no author until Bob submits it;
+  the new message shows Bob. A same-workspace member can delete Alice's conversation.
+- Delete/rewind confirmations explicitly affect all members; close explains releasing
+  the shared runtime, not hiding a personal tab.
+- Revoke Alice while a search preview/image/state fetch is pending: affected content,
+  drafts, selection, previews, and object URLs clear; late completions cannot restore
+  them. Bob still sees the ongoing shared run and Alice's admitted messages.
+- Conservative resync settles pending UI work without duplicating prompts, jobs,
+  deletes, forks, or rewinds; an allowed read can be explicitly refreshed.
+
+### Steps
+
+1. Add two-context Playwright tests backed by actual auth/attribution/revocation services.
+2. Update `MessageTimeline`, pending composer views, search/history previews where
+   applicable, and shared-action dialogs using the tagged author contract.
+3. Implement targeted private-state eviction plus request/session/access epochs in
+   the client state layer; coordinate WS and HTTP completions.
+4. Test keyboard/accessibility behavior and existing streaming/image/reconnect layouts.
+
+### Constraints
+
+Do not guess authors client-side or fetch the account directory to label old messages.
+Clearing UI is usability, not retroactive secrecy. No per-author ownership locks or
+automatic resubmission of a shared mutation after an uncertain outcome.
+
+## Task 18 — Prove adversarial isolation on the production stack
+
+**Approach:** cross-boundary verification, not another service layer.
+
+### Requirements
+
+Exercise the integrated built server, real authenticated transports, native Pi storage,
+disposable PostgreSQL/pgvector, and real isolated/managed-egress workers. Repeat existing
+credential-path attacks after auth integration. Validate supported platform installation.
+
+### Acceptance criteria and concrete tests
+
+- An admin, two disjoint users, a same-workspace peer, and a zero-membership user run
+  the complete route/command/event matrix against production startup. Canary workspace
+  names, paths, transcript text, images, jobs, diagnostics, and author metadata do not
+  leak into unauthorized frames, bodies, provider calls, or ordinary-user workers.
+- With real pgvector lexical/vector candidates, duplicate IDs and revoked cached
+  cursors cannot cross scopes. Barrier-controlled reranking/final-HTTP races suppress
+  stale results and scoped counts, not merely final visible excerpts.
+- A logged-in ordinary user creates/prompts/aborts/reopens a real sandboxed runtime in
+  both profiles. Sandbox unavailability and initial/replacement admission races deny
+  safely; no unrestricted fallback. Own-workspace tools remain scoped for admins/jobs.
+- Real HTTP image requests and real workers cannot retrieve synthetic credentials
+  through direct/parent/symlink/global/relocated mount paths. Nearby safe data remains
+  readable. Hash/cookie/CSRF canaries stay out of workers/model/reranker content.
+- Repeated revoke/regrant, blocked buffers, logout/expiry, shared run continuation,
+  queue attribution, runtime replacement, and shutdown release resources without
+  cross-user delivery or author contamination.
+- Native Argon2 install/hash/login and the application smoke path run on the supported
+  Node 22 baseline and deployment architectures, including arm64 where supported.
+  Architecture-policy tests alone are not evidence of arm64 native installation.
+
+### Steps
+
+1. Extend existing integration/browser/sandbox fixtures rather than duplicating them;
+   use disposable databases/accounts and synthetic provider responses only.
+2. Add the missing authenticated ordinary-user and real image-path cases to the real
+   sandbox gate; execute the existing 16 credential-path attacks again.
+3. Provision disposable pgvector for required search tests, capture reranker inputs,
+   and run lexical/vector/count/cache and before-send race cases.
+4. Record platform versions, discovered test counts, passed/failed/skipped scenarios,
+   resource cleanup, and any unavailable environment as an explicit release blocker.
+5. Triage known dependency advisories with a narrow reviewed remediation or documented
+   release decision; do not smuggle a broad Pi upgrade into attribution verification.
+
+### Constraints
+
+Do not read production `.env`, accounts, databases, provider credentials, or sessions.
+No paid inference or deployment. Required gates cannot be satisfied by skips, no-test
+success, synthetic sandbox readiness, or a fake `forbidden` response.
+
+## Task 19 — Document the breaking deployment and recovery procedure
+
+**Approach:** executable operator walkthrough using disposable data.
+
+### Requirements
+
+Update `README.md`, `.env.example`, `deploy/`, `systemd/`, auth/sandbox/history/search
+operations guidance, and examples to describe actual enforced behavior and migration.
+Remove obsolete claims that all accepted clients are administrators.
+
+### Acceptance criteria and concrete tests
+
+- From a clean disposable installation, an operator can generate a hidden-prompt hash,
+  create a valid restrictive-permission account file, configure origin/cookies, start,
+  log in as admin, assign a sandboxed workspace, and verify disjoint-user denial.
+- Missing configuration fails as documented; HTTPS proxy to HTTP backend yields Secure
+  host-only cookies. Proxy examples preserve Host/Origin/cookies/WS, enforce mTLS for
+  HTTP and WS, disable private-response caching, and isolate the backend listener.
+- Backup/restore walkthrough includes SQLite, Pi/session directories, account JSON,
+  and deployment config; excludes in-memory login sessions. Restored sessions require
+  login. Rollback uses a compatible backup and protected deployment, not an exposed
+  unauthenticated old binary on the upgraded database.
+- Docs accurately explain stable IDs, exact username/password rules, restart-required
+  account changes, 72-hour absolute expiry, per-device logout, revocation limits,
+  shared destructive actions, job authors, unknown/crash-gap labels, and editable,
+  unsigned metadata limitations.
+
+### Steps
+
+1. Draft required config and proxy changes alongside task 14; use placeholders that
+   cannot accidentally serve as real credentials and never put plaintext in CLI args.
+2. Document migrations/no default memberships and historical disclosure review before
+   granting access; explain overlapping mounts/tools as deliberate residual grants.
+3. Run documented setup and backup/recovery steps with synthetic data, checking actual
+   cookies, WS upgrade, denied requests, helper non-echo behavior, and file permissions.
+4. Update implementation status/release checklist to separate verified local behavior
+   from target-host gates, platform limits, and accepted dependency risks.
+
+### Constraints
+
+Do not edit the real `.env` or propose anonymous fallback for convenience. Do not promise
+historical redaction, signed attribution, distributed sessions, seamless old-schema
+rollback, or containment of trusted admins/host operators.
+
+## Task 20 — Run final gates and close the implementation checkpoint
+
+**Approach:** release evidence and final simplification review.
+
+### Requirements
+
+Run the complete applicable release suite on the final tree, verify no legacy production
+security bypass remains, and publish an acceptance-to-evidence map for design section 16.
+
+### Acceptance criteria and concrete tests
+
+- Typecheck, production build, unit, integration, browser, SDK smoke, native/helper,
+  architecture-policy, and real sandbox gates pass. Required pgvector/authenticated
+  scenarios and platform checks from task 18 are executed, not silently skipped.
+- Static call-site review plus production request tests find no reachable raw browser
+  search service, unguarded dispatcher, anonymous construction fallback, implicit
+  broadcast audience, leaked parent receipt, or unguarded final application send.
+- Each design acceptance item points to a concrete test/scenario and current result.
+  Missing environment/platform evidence is visible and blocks the corresponding
+  release claim; old checkpoint counts are not copied forward as proof.
+- Remaining changes are focused and readable; no dead parallel auth path, speculative
+  framework, unnecessary dependency upgrade, or test-only production endpoint remains.
+
+### Steps
+
+1. Run the repository gates from a clean disposable environment:
+   ```sh
+   npm run typecheck
+   npm run build
+   npm run test:unit
+   npm run test:integration
+   npm run test:browser
+   npm run test:sdk-smoke
+   npm run test:native
+   npm run test:native:architectures
+   npm run test:sandbox-real
+   git diff --check
+   ```
+   `npm run test:release-gates` combines the main gates, but its scripts currently
+   permit no-test success. Check discovery/counts and required environment setup
+   explicitly. Also run focused strict test typechecking and configured pgvector,
+   target-platform, and opt-in resource-stress cases as required by release scope.
+2. Re-run credential-path/ordinary-user runtime gates after any final worker, SDK,
+   startup, mount, image, or authorization change; rerun affected browser race tests
+   after client-state/protocol changes.
+3. Audit production call sites and error/log output, trace each frame audience and
+   each side-effect admission, and remove dead legacy integration branches.
+4. Finalize `checkpoint.md`, `docs/auth-implementation.md`, and the release evidence
+   map with actual commands/results, remaining blockers, and operator rollout steps.
+
+### Constraints
+
+Do not mark a release ready on unit coverage alone. Do not hide required skips or
+known failing gates behind aggregate success. A final docs/code change invalidating
+earlier evidence must rerun the affected gate. Implementation work does not itself
+authorize deployment or service restart.
+
+## Definition of done
+
+All tasks have their concrete acceptance evidence; production requires valid account
+and origin configuration; every browser read/action/delivery is authenticated and
+correctly scoped; revocation suppresses stale delivery without corrupting shared work;
+exact user/job attribution survives native persistence and branch operations; browser
+state respects role/session/access changes; and operators can deploy, back up, and
+recover using the verified documented procedure. No anonymous compatibility path remains.

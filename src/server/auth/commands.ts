@@ -28,6 +28,7 @@ interface AdmissionRecord {
   readonly sessionFile?: string;
   readonly closeWorkspaceRecheck?: () => void;
   readonly openWorkspaceRecheck?: () => void;
+  readonly rewindWorkspaceRecheck?: () => void;
 }
 
 function freeze(value: unknown): void {
@@ -211,6 +212,14 @@ export class CommandAuthorization {
       ...(policy === undefined ? {} : { policy }),
       ...(sessionFile === undefined ? {} : { sessionFile }),
       ...(closeWorkspaceRecheck === undefined ? {} : { closeWorkspaceRecheck }),
+      ...(command.type !== "conversation.rewind" ? {} : {
+        // Rewind retires source identity ONLY after exact registry removal. Keep
+        // all original runtime/workspace/generation and interactive checks.
+        rewindWorkspaceRecheck: (() => {
+          const retained = checks.filter((check) => check !== conversationCheck);
+          return () => { for (const check of retained) check(); };
+        })(),
+      }),
       ...(command.type !== "conversation.open" || sessionFile === undefined ? {} : {
         // Retire ONLY the original absent-conversation check at registration.
         // Original principal/workspace/runtime generations remain unchanged.
@@ -253,6 +262,20 @@ export class CommandAuthorization {
       throw new AppError(ERROR_CODES.INVALID_COMMAND);
     }
     return record.openWorkspaceRecheck;
+  }
+
+  /**
+   * Original runtime/workspace checks for rewind's post-source-removal phase ONLY.
+   * Executor must retain full admission until close commits, then pin source
+   * absence AND the exact committed fork. This is not a new authorization grant.
+   */
+  rewindWorkspaceRecheck(admission: CommandAdmission): () => void {
+    const record = this.#record(admission);
+    record.recheck();
+    if (admission.command.type !== "conversation.rewind" || !record.rewindWorkspaceRecheck) {
+      throw new AppError(ERROR_CODES.INVALID_COMMAND);
+    }
+    return record.rewindWorkspaceRecheck;
   }
 
   /** Parent-only session digest handle for guarded executors. NEVER serialize. */

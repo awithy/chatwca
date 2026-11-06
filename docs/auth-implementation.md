@@ -927,6 +927,51 @@ were not run. No worker/path-protection, dependency, deployment or browser chang
 no `.env` access, production accounts/database/provider access, restart or deployment.
 No authenticated multi-user rollout is enabled.
 
+## Increment 19: guarded rewind orchestration (not production-mounted)
+
+`src/server/auth/rewind-command.ts` adds `RewindCommandExecutor` for
+**`conversation.rewind` only**, using genuine frozen admissions, original runtime
+policy and the existing guarded registry/history APIs. No new grant or legacy fallback.
+
+- Resolves the exact original live file through fresh scoped canonical history before
+  fork construction. Forks first, then closes the exact source and deletes only its
+  original canonical file. History IDs/cache entries alone cannot select another file.
+- Retains full original admission until registry-owned source removal. The new
+  `CommandAuthorization.rewindWorkspaceRecheck()` retires only source identity after
+  that commit, retaining original runtime/workspace/session/generation checks. Exact
+  committed fork record/Pi/file identity and registry source-absence checks survive
+  through history IO/cache publication and final delivery. Reopen/close ABA, same-record
+  replacements and revoke/regrant cannot revive old results. The registry's conservative
+  identity epoch may also stale a result after unrelated registrations; transport must
+  resynchronize rather than send old bytes under a new grant.
+- Exact fork identity is pinned before shared registration observers. Uncommitted work
+  uses existing fork cleanup. Committed forks and admitted source teardown remain
+  shared work on revocation or state-read failure. A stale requester cannot proceed to
+  subsequent deletion or deliver results; an already-admitted unlink is not undone.
+  Failures may leave both histories or a closed source, never destructively roll back
+  committed shared work just because request completion failed.
+- Returns detached/frozen state/editor text/history with original `recheck()` for response
+  and request-derived refresh delivery. Role projections, subscriptions/resync, shared
+  event audiences and attribution remain integration work; no production route changes.
+
+Verification: **78 new tests** in `tests/unit/auth-rewind-command.test.ts` use actual
+SQLite/accounts/sessions/registry and pinned-Pi JSONL/forks, synthetic worker startup,
+no inference. Covers roles/disjoint scopes, frozen/forged receipts, queued and successful/
+failed history/construction/deletion waits, revoke/regrant/logout/expiry/outage/settings
+races, exact source/fork/canonical identities, observer/state faults, teardown faults,
+cache publication and final unlink checks, reopen/close ABA, post-unlink completion,
+job/busy/target/capacity rules and guarded state/history outbound backpressure.
+Full unit suite: **108 files, 2,210 tests passed**. Normal typecheck/server build,
+strict NodeNext checks for rewind/admission/fork/close suites and six targeted integration
+files (**54 tests**) passed. `git diff --check` passed.
+
+Production authentication/authorized dispatch remains unmounted. Protected prompt/abort,
+role-safe conversation views, subscriptions/resync, browser UI and attribution remain
+undone. These tests are not authenticated ordinary-user HTTP/runtime verification. Full
+integration/browser/SDK/native/PostgreSQL/real-sandbox release gates were not run. No
+worker/path-protection, dependency, deployment or browser changes; no `.env` access,
+production accounts/database/provider access, restart or deployment. No multi-user rollout.
+
 ### Next increments (not implemented)
 
 1. Required startup integration with one validated account/path identity, startup
@@ -935,10 +980,11 @@ No authenticated multi-user rollout is enabled.
    make ordinary-user traffic available with authentication alone. Existing
    production fixtures must supply explicit identities—never add an absent-service
    anonymous-admin fallback.
-2. Extend authorized execution beyond guarded history, live state/rename, close, create, open and fork.
-   Integrate `CommandAuthorization` at remaining registry-internal protected IO/mutation
-   boundaries and handle rewind transitions without losing original generations;
-   admission alone is not safe dispatch. Extend real registry/runtime race tests.
+2. Extend authorized execution beyond guarded history, live state/rename, close, create,
+   open, fork and rewind. Protect prompt/steer/follow-up and abort at internal admission/
+   action boundaries without cancelling already-admitted shared work; admission alone
+   is not safe dispatch. Preserve original generations across waits and final delivery.
+   Extend real registry/runtime race tests.
    Mount the guarded admin membership executor with subscription invalidation/resync.
    Mount `RoleProjections` for HTTP config
    and per-principal workspace lists (including command response typing and browser

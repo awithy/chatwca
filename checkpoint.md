@@ -6,10 +6,10 @@ The user requested: read `./design.md`, start implementation, and work increment
 The complete design has been read. It specifies built-in authentication, workspace
 RBAC, scoped retrieval, persistent message attribution, and browser/deployment changes.
 
-Eighteen increments now implement **part of work packages 1–2 plus workspace-bound agent
+Nineteen increments now implement **part of work packages 1–2 plus workspace-bound agent
 history tools and an unmounted authorized browser retrieval adapter from package 4,
 unmounted explicit-audience outbound, role-safe projection, command-admission and bounded
-history/live-state/rename/close/create/open/fork/admin-membership execution adapters from package 3, and local real-sandbox credential-path
+history/live-state/rename/close/create/open/fork/rewind/admin-membership execution adapters from package 3, and local real-sandbox credential-path
 verification**. Account/session primitives,
 membership storage, authorization helpers, auth-file path protection, HTTP/WebSocket auth admission,
 and own-workspace agent retrieval are verified. The v10 migration, workspace guards,
@@ -118,6 +118,15 @@ Continue incrementally.
   or state-read failure. Source/capacity reservations are always released. It is **not
   called by production dispatch**. Rewind, prompt/abort, role-safe conversation views,
   subscriptions/resync, attribution and production integration remain undone.
+- `RewindCommandExecutor` now executes **conversation.rewind only**, preserving original
+  admission through source-preserving fork and exact source close. Only the original
+  source-identity check retires at registry-owned removal; original runtime/workspace/
+  session/generation checks, exact fork identity and registry absence checks remain
+  through canonical source deletion, history publication and final delivery. Committed
+  forks and admitted source teardown/unlink remain shared work after revocation. Errors
+  can leave both histories or a closed source; there is no destructive rollback of
+  shared commits. It is **not called by production dispatch**. Prompt/abort execution,
+  role-safe views, subscriptions/resync, attribution and production wiring remain undone.
 - Do not expose this intermediate state as an authenticated multi-user application.
 - Do not introduce an absent-auth-service anonymous-admin fallback during integration.
 
@@ -850,6 +859,42 @@ attribution remain undone. These are not authenticated ordinary-user HTTP/runtim
 verification. Workers/path protection, dependencies and deployment config are unchanged.
 No authenticated multi-user rollout is enabled.
 
+### Increment 19: guarded rewind orchestration (not production-mounted)
+
+- New `src/server/auth/rewind-command.ts`: `RewindCommandExecutor` executes
+  **conversation.rewind only** from genuine frozen admissions and the original runtime
+  policy. Uses existing guarded fork, close and history APIs; no legacy fallback or
+  fresh post-IO grant. Resolves the original exact live file through fresh scoped
+  canonical history before construction, then forks before closing/deleting the source.
+- `CommandAuthorization.rewindWorkspaceRecheck()` captures all original checks except
+  source conversation identity. The executor retains full admission until exact
+  registry-owned source removal, then retains original workspace/runtime/session/
+  generation checks plus exact fork identity and the registry's conservative absence
+  receipt. Reopen/close ABA, same-record identity changes and revoke/regrant cannot
+  revive old results. The original canonical source file is pinned through deletion.
+- Exact fork record/Pi/file identity is captured at registration before shared observers.
+  Uncommitted work uses existing fork cleanup; committed forks remain shared on stale
+  completion/state faults. Admitted source teardown finishes after revocation, but
+  stale requests cannot admit subsequent unlink, publish caches or deliver results.
+  Already-admitted unlink cannot be undone. Failures may leave both histories or a
+  closed source, never roll back committed shared work just for requester revocation.
+- Detached/frozen state/editor text/history results return original `recheck()` for
+  response and request-derived refresh delivery. No production mounting, role-safe
+  conversation projection, shared-event audiences, resync or attribution is added.
+- **78 new tests** in `tests/unit/auth-rewind-command.test.ts`, actual SQLite, accounts,
+  sessions, registry and pinned-Pi JSONL/forks; synthetic worker startup, no inference.
+  Covers shared/admin/disjoint access, immutable/forged receipts, queued and successful/
+  failed history/construction/deletion waits, revoke/regrant/logout/expiry/outage/
+  settings races, exact source/fork identity and canonical target remapping, fork
+  observer/state faults, teardown faults and post-admission completion, original cache
+  receipts, final unlink checks, reopen/close ABA, post-unlink races, job/busy/target/
+  capacity rules and guarded state/history outbound backpressure.
+
+Production authentication/authorized dispatch remains unmounted. Protected prompt/abort,
+role-safe conversation views, subscriptions/resync, browser UI and attribution remain
+undone. These are not authenticated ordinary-user HTTP/runtime verification. No workers/
+path protection, dependencies, deployment or browser changes. No multi-user rollout.
+
 ### Local helper
 
 - `scripts/hash-password.mjs`
@@ -890,7 +935,23 @@ Login admission tests mock native password work; separate tests exercise the rea
 
 ## Verification completed
 
-Latest checks for increment 18:
+Latest checks for increment 19:
+
+- `npm run test:unit`: **108 files, 2,210 tests passed**.
+- `npm run typecheck` and `npm run build:server`: passed.
+- Additional strict NodeNext typecheck for `auth-rewind-command.test.ts`,
+  `auth-commands.test.ts`, `auth-fork-command.test.ts` and
+  `auth-close-command.test.ts`: passed with flags below.
+- Targeted integration: conversation-runtime, workspace-startup, server-protocol,
+  server-smoke, jobs-protocol and search-api: **6 files, 54 tests passed**.
+- `git diff --check`: passed.
+
+Not run: full integration/browser/SDK/native/PostgreSQL/real-sandbox release suites,
+opt-in stress, Node 22 or arm64. No `.env` access, production accounts/database/provider
+access, restart or deployment. Production auth/RBAC remains unmounted. Guarded rewind
+execution/queue tests are not complete authenticated runtime verification.
+
+Historical checks for increment 18:
 
 - `npm run test:unit`: **107 files, 2,132 tests passed**.
 - `npm run typecheck` and `npm run build:server`: passed.
@@ -1207,9 +1268,14 @@ increment; do not silently fold a broad Pi upgrade into attribution implementati
 
 Continue toward required startup/transport authentication, incrementally. A bounded
 next step is extending authorized execution beyond guarded history, live state/rename,
-close, create, open and fork using `CommandAuthorization`: replace remaining registry-internal
-unguarded async IO/action gaps, explicitly handle rewind transitions while
-preserving original access generations, and extend real registry/runtime mutation races.
+close, create, open, fork and rewind using `CommandAuthorization`: protect prompt/steer/
+follow-up and abort admission at their internal action boundaries while preserving
+already-admitted shared runs/queues, then extend real registry/runtime mutation races.
+Rewind now preserves original runtime/workspace/session/generation receipts across
+exact source removal plus exact fork/absence checks through canonical deletion and
+final delivery. Do not reacquire grants or roll back committed shared forks for stale
+requests; partial completion needs transport resync. Attribution is still a separate
+pinned-SDK step and must not be inferred from the latest submitter.
 Fork now retains the full original source admission plus exact committed fork identity;
 never replace it with a fresh grant or dispose committed shared work for a stale request.
 Open now retains original workspace/runtime receipts after exact registration while
@@ -1277,6 +1343,18 @@ fork tests; browser integration; and deployment/release gates. Own-workspace age
 tools are now integrated; do not regress them to principal-based/global scope.
 
 ## Working-tree notes
+
+Increment 19 began with a clean working tree containing previous increments. No commits
+were made. New files: `src/server/auth/rewind-command.ts` and
+`tests/unit/auth-rewind-command.test.ts`. Targeted changes: command admission,
+`docs/auth-implementation.md` and this checkpoint. Existing registry/history guard
+APIs were reused unchanged. Production startup/HTTP/WS/dispatcher/outbound wiring,
+dependencies, shared schemas, workers/path protection, deployment config, browser code
+and `design.md` are unchanged. `.env` was neither read nor changed; no production
+accounts/database/provider access, restart or deployment. Production authentication/
+authorized dispatch remains unmounted.
+
+Historical working-tree notes:
 
 Increment 18 began with a clean working tree containing previous increments. No commits
 were made. New files: `src/server/auth/fork-command.ts` and

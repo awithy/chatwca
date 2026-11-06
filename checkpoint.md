@@ -6,10 +6,10 @@ The user requested: read `./design.md`, start implementation, and work increment
 The complete design has been read. It specifies built-in authentication, workspace
 RBAC, scoped retrieval, persistent message attribution, and browser/deployment changes.
 
-Seventeen increments now implement **part of work packages 1–2 plus workspace-bound agent
+Eighteen increments now implement **part of work packages 1–2 plus workspace-bound agent
 history tools and an unmounted authorized browser retrieval adapter from package 4,
 unmounted explicit-audience outbound, role-safe projection, command-admission and bounded
-history/live-state/rename/close/create/open/admin-membership execution adapters from package 3, and local real-sandbox credential-path
+history/live-state/rename/close/create/open/fork/admin-membership execution adapters from package 3, and local real-sandbox credential-path
 verification**. Account/session primitives,
 membership storage, authorization helpers, auth-file path protection, HTTP/WebSocket auth admission,
 and own-workspace agent retrieval are verified. The v10 migration, workspace guards,
@@ -110,6 +110,14 @@ Continue incrementally.
   Pending-open conflicts require fresh admission/retry; stale requests never cancel
   committed shared work. It is **not called by production dispatch**. Fork/rewind,
   prompt/abort, role-safe conversation views and production integration remain undone.
+- `ForkCommandExecutor` now executes **conversation.fork only**, retaining the full
+  original source/workspace/runtime/session/generation admission and pinning exact
+  fork record/Pi/file identity at shared commit. Guarded capacity/construction/Pi fork/
+  registration/state/history boundaries reject stale requests; uncommitted candidates
+  and artifacts are cleaned up while committed forks remain shared work after revocation
+  or state-read failure. Source/capacity reservations are always released. It is **not
+  called by production dispatch**. Rewind, prompt/abort, role-safe conversation views,
+  subscriptions/resync, attribution and production integration remain undone.
 - Do not expose this intermediate state as an authenticated multi-user application.
 - Do not introduce an absent-auth-service anonymous-admin fallback during integration.
 
@@ -805,6 +813,43 @@ and attribution remain undone. These are not authenticated ordinary-user HTTP/ru
 verification. Workers/path protection, dependencies and deployment config are unchanged.
 No authenticated multi-user rollout is enabled.
 
+### Increment 18: guarded source-preserving fork (not production-mounted)
+
+- New `src/server/auth/fork-command.ts`: `ForkCommandExecutor` executes
+  **conversation.fork only**, from genuine frozen admissions and the original runtime
+  policy. Source identity never transitions, so its full original receipt remains
+  required through final delivery alongside the exact committed fork identity. No
+  fresh post-IO grant or legacy fallback is used.
+- `ConversationRegistry.fork()` accepts a parent-only `ConversationForkGuard` across
+  capacity queues/eviction, temporary runtime construction, Pi fork admission/completion,
+  canonical registration/final insertion, state IO and guarded history/cache publication,
+  including failed waits. Source record/Pi/file identity is pinned. Source reservations
+  still block prompt/close/eviction; busy/job/target/policy rules remain enforced.
+- Uncommitted candidates and fork artifacts are cleaned up on failure and reservations
+  released. Already-admitted Pi copy/replacement and cleanup may finish after revocation;
+  stale requests cannot register, publish request-derived caches or complete/deliver.
+  At exact registration, fork identity is pinned before shared observers and temporary
+  ownership is promoted to the registry. Committed forks/lifecycle publication remain
+  shared work after requester revocation or state IO failure; never cancel/unlink them
+  merely for stale completion. Guardless trusted callers retain legacy snapshot-failure
+  rollback. Callback capture and synchronous-void validation fail closed.
+- Detached/frozen state/editor-text envelopes retain original final-delivery `recheck()`.
+  Role-safe views, subscriptions/resync and authorized shared events remain integration
+  work. Fork attribution metadata preservation is not implemented by this increment.
+- **69 new tests** in `tests/unit/auth-fork-command.test.ts`: actual SQLite, accounts,
+  sessions, registry and pinned-Pi JSONL/forks; synthetic worker startup, no inference.
+  Covers roles/disjoint scopes, immutable/forged receipts, queued and successful/failed
+  construction/Pi replacement/registration waits, revoke/regrant/logout/expiry/outage/
+  settings races, source/target identity/canonical remapping, final insertion/observers,
+  capacity/source protection/cleanup, cancelled/duplicate forks, job/busy/target rules,
+  guarded history-cache publication and original outbound backpressure.
+
+Production startup/HTTP/WS/dispatcher/outbound remains unmounted. Rewind, protected
+prompt/abort, role-safe conversation views, subscriptions/resync, browser UI and
+attribution remain undone. These are not authenticated ordinary-user HTTP/runtime
+verification. Workers/path protection, dependencies and deployment config are unchanged.
+No authenticated multi-user rollout is enabled.
+
 ### Local helper
 
 - `scripts/hash-password.mjs`
@@ -845,7 +890,23 @@ Login admission tests mock native password work; separate tests exercise the rea
 
 ## Verification completed
 
-Latest checks for increment 17:
+Latest checks for increment 18:
+
+- `npm run test:unit`: **107 files, 2,132 tests passed**.
+- `npm run typecheck` and `npm run build:server`: passed.
+- Additional strict NodeNext typecheck for `auth-fork-command.test.ts`,
+  `auth-open-command.test.ts`, `auth-create-command.test.ts` and
+  `auth-commands.test.ts`: passed with flags below.
+- Targeted integration: conversation-runtime, workspace-startup, server-protocol,
+  server-smoke, jobs-protocol and search-api: **6 files, 54 tests passed**.
+- `git diff --check`: passed.
+
+Not run: full integration/browser/SDK/native/PostgreSQL/real-sandbox release suites,
+opt-in stress, Node 22 or arm64. No `.env` access, production accounts/database/provider
+access, restart or deployment. Production auth/RBAC remains unmounted. Guarded native
+fork execution/queue tests are not complete authenticated runtime verification.
+
+Historical checks for increment 17:
 
 - `npm run test:unit`: **106 files, 2,063 tests passed**.
 - `npm run typecheck` and `npm run build:server`: passed.
@@ -1146,9 +1207,11 @@ increment; do not silently fold a broad Pi upgrade into attribution implementati
 
 Continue toward required startup/transport authentication, incrementally. A bounded
 next step is extending authorized execution beyond guarded history, live state/rename,
-close, create and open using `CommandAuthorization`: replace remaining registry-internal
-unguarded async IO/action gaps, explicitly handle fork/rewind transitions while
+close, create, open and fork using `CommandAuthorization`: replace remaining registry-internal
+unguarded async IO/action gaps, explicitly handle rewind transitions while
 preserving original access generations, and extend real registry/runtime mutation races.
+Fork now retains the full original source admission plus exact committed fork identity;
+never replace it with a fresh grant or dispose committed shared work for a stale request.
 Open now retains original workspace/runtime receipts after exact registration while
 retiring only the original absent-conversation check. Preserve its original delivery
 check; pending-open conflicts require fresh admission/retry, not revived old bytes.
@@ -1214,6 +1277,17 @@ fork tests; browser integration; and deployment/release gates. Own-workspace age
 tools are now integrated; do not regress them to principal-based/global scope.
 
 ## Working-tree notes
+
+Increment 18 began with a clean working tree containing previous increments. No commits
+were made. New files: `src/server/auth/fork-command.ts` and
+`tests/unit/auth-fork-command.test.ts`. Targeted changes: `ConversationRegistry`,
+`docs/auth-implementation.md` and this checkpoint. Production startup/HTTP/WS/dispatcher/
+outbound wiring, command admission, dependencies, shared schemas, workers/path protection,
+deployment config, browser code and `design.md` are unchanged. `.env` was neither read
+nor changed; no production accounts/database/provider access, restart or deployment.
+Production authentication/authorized dispatch remains unmounted.
+
+Historical working-tree notes:
 
 Increment 17 began with a clean working tree containing previous increments. No commits
 were made. New files: `src/server/auth/open-command.ts` and

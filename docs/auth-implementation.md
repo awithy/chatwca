@@ -883,6 +883,50 @@ gates were not run. No worker/path-protection, dependency, deployment or browser
 no `.env` access, production accounts/database/provider access, restart or deployment.
 No multi-user rollout is enabled.
 
+## Increment 18: guarded source-preserving fork (not production-mounted)
+
+`src/server/auth/fork-command.ts` adds `ForkCommandExecutor` for
+**`conversation.fork` only**, from genuine frozen admissions and the original runtime
+policy. The source does not transition: its full original conversation/workspace/
+runtime/session/generation checks remain required through final delivery, together
+with the exact newly committed fork identity. No fresh grant or legacy fallback.
+
+- Parent-only `ConversationForkGuard` checks cover capacity queues/eviction, temporary
+  runtime construction, Pi fork admission/completion, canonical registration, final
+  insertion, state IO and guarded history/cache publication, including failed waits.
+  Source record/Pi/file identity is pinned; source reservations continue blocking
+  prompt/close/eviction and existing busy/job/target/policy rules remain enforced.
+- Uncommitted candidates and fork artifacts are cleaned up and capacity/source
+  reservations released on failure. Already-admitted Pi copy/replacement and cleanup
+  may finish after revocation; stale requests cannot register, refresh or deliver.
+- Exact fork identity is pinned at registry commit before shared observers. Registered
+  forks and lifecycle publication remain shared work after requester revocation or
+  state-read failure, never cancelled or unlinked for a stale requester. Guardless
+  trusted fork callers retain their existing post-snapshot-failure rollback behavior.
+- Callbacks are captured before waits and synchronous-void guards fail closed. Returned
+  response/editor text are detached/frozen and require the original `recheck()` through
+  outbound queues. Role projections, subscriptions/resync and shared event delivery
+  remain transport duties. Fork author-metadata preservation is not implemented here.
+
+Verification: **69 new tests** in `tests/unit/auth-fork-command.test.ts`, with actual
+SQLite/accounts/sessions/registry and pinned-Pi JSONL/forks; synthetic worker startup,
+no inference. Covers roles/disjoint scopes, frozen/forged receipts, queued and successful/
+failed construction/Pi replacement/registration waits, revoke/regrant/logout/expiry/
+outage/settings races, source/target identity and canonical remapping, pre-insertion/
+observer races, capacity/source protection and cleanup, cancelled/duplicate forks,
+job/busy/target rules, guarded history publication and original outbound backpressure.
+Full unit suite: **107 files, 2,132 tests passed**. Normal typecheck/server build,
+strict NodeNext checks for fork/open/create/admission suites and six targeted integration
+files (**54 tests**) passed. `git diff --check` passed.
+
+Production authentication/authorized dispatch remains unmounted. Rewind, protected
+prompt/abort, role-safe conversation views, subscriptions/resync, browser UI and
+attribution remain undone. These are not authenticated ordinary-user HTTP/runtime
+verification. Full integration/browser/SDK/native/PostgreSQL/real-sandbox release gates
+were not run. No worker/path-protection, dependency, deployment or browser changes;
+no `.env` access, production accounts/database/provider access, restart or deployment.
+No authenticated multi-user rollout is enabled.
+
 ### Next increments (not implemented)
 
 1. Required startup integration with one validated account/path identity, startup
@@ -891,9 +935,9 @@ No multi-user rollout is enabled.
    make ordinary-user traffic available with authentication alone. Existing
    production fixtures must supply explicit identities—never add an absent-service
    anonymous-admin fallback.
-2. Extend authorized execution beyond guarded history, live state/rename, close, create and open.
+2. Extend authorized execution beyond guarded history, live state/rename, close, create, open and fork.
    Integrate `CommandAuthorization` at remaining registry-internal protected IO/mutation
-   boundaries and handle fork/rewind transitions without losing original generations;
+   boundaries and handle rewind transitions without losing original generations;
    admission alone is not safe dispatch. Extend real registry/runtime race tests.
    Mount the guarded admin membership executor with subscription invalidation/resync.
    Mount `RoleProjections` for HTTP config

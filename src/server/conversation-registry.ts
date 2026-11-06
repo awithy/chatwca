@@ -189,6 +189,9 @@ export interface ConversationCreateGuard extends ConversationOperationGuard {
   registered(record: ConversationRecord): void;
 }
 
+/** Parent-only fork commit; the original source receipt remains valid throughout. */
+export interface ConversationForkGuard extends ConversationCreateGuard {}
+
 /** Parent-only persisted-open transition. Expected identity is checked before commit. */
 export interface ConversationOpenGuard extends ConversationCreateGuard {
   readonly conversationId: string;
@@ -1073,21 +1076,30 @@ export class ConversationRegistry {
   async reserveFork(
     conversationId: string,
     entryId: string,
+    guard?: ConversationOperationGuard,
   ): Promise<ForkCapacityReservation> {
+    const checkAccess = captureOperationGuard(guard);
     this.#assertAcceptingWork();
     const record = this.#required(conversationId);
-    this.#assertForkSource(record, entryId);
+    const session = record.session;
+    const sessionFile = record.sessionFile;
+    const recheck = () => {
+      checkAccess();
+      if (guard !== undefined && (this.#byId.get(conversationId) !== record || record.id !== conversationId ||
+        record.session !== session || record.sessionFile !== sessionFile)) throw new AppError(ERROR_CODES.ACCESS_CHANGED);
+      this.#assertForkSource(record, entryId);
+    };
+    recheck();
     this.#incrementForkReservation(record);
 
     let releaseCapacity: (() => void) | undefined;
     try {
-      releaseCapacity = await this.#reserveCapacity(record, () => {
-        // Recheck after waiting for the serialized capacity decision. This
-        // closes the window with a prompt that started immediately beforehand.
-        this.#assertForkSource(record, entryId);
-      });
+      releaseCapacity = await this.#reserveCapacity(record, recheck);
+      recheck();
     } catch (error) {
+      releaseCapacity?.();
       this.#decrementForkReservation(record);
+      checkAccess();
       throw error;
     }
 
@@ -1117,31 +1129,48 @@ export class ConversationRegistry {
    *
    * The reserved slot accounts for that temporary runtime. It is converted to
    * registry ownership only after Pi has replaced the temporary session with a
-   * distinct fork. Any failed replacement, registration, or snapshot rolls the
-   * fork artifact back and leaves the live source untouched.
+   * distinct fork. Uncommitted failures roll the artifact back and leave the source
+   * untouched. With a guard, committed forks remain shared even if request completion
+   * fails/revokes. Guardless trusted callers retain legacy post-snapshot rollback.
    */
   async fork(
     conversationId: string,
     entryId: string,
     policy: ConversationWorkspace,
+    guard?: ConversationForkGuard,
   ): Promise<ForkConversationResult> {
+    const checkAccess = captureOperationGuard(guard);
+    if (guard !== undefined && typeof guard.registered !== "function") throw new AppError(ERROR_CODES.FORBIDDEN);
+    const onRegistered = guard === undefined ? undefined : guard.registered.bind(guard);
     const forkPolicy = this.#normalizePolicy(policy);
-    const ownedSource = this.#required(conversationId);
-    this.#assertWorkspaceOwner(ownedSource, forkPolicy);
-    const reservation = await this.reserveFork(conversationId, entryId);
-    const source = this.#required(reservation.sourceConversationId);
+    const source = this.#required(conversationId);
+    const sourceSession = source.session;
+    const sourceFile = source.sessionFile;
+    let identityCheck: (() => void) | undefined;
+    const recheck = () => {
+      checkAccess();
+      if (guard !== undefined && (this.#byId.get(conversationId) !== source || source.id !== conversationId ||
+        source.session !== sourceSession || source.sessionFile !== sourceFile)) throw new AppError(ERROR_CODES.ACCESS_CHANGED);
+      identityCheck?.();
+    };
+    recheck();
     this.#assertWorkspaceOwner(source, forkPolicy);
+    const reservation = await this.reserveFork(conversationId, entryId, guard === undefined ? undefined : { recheck });
     let temporary: PiConversationRuntimePort | undefined;
     let registered: ConversationRecord | undefined;
+    let committed: ConversationRecord | undefined;
     let promoted = false;
     let forkSessionFile: string | undefined;
 
     try {
+      recheck();
+      this.#assertWorkspaceOwner(source, forkPolicy);
       temporary = await this.#runtimeFactory.openPersistent(
         forkPolicy,
         reservation.sourceSessionFile,
       );
       this.#temporaryRuntimes.add(temporary);
+      recheck();
       this.#assertAcceptingWork();
       if (
         temporary.securityProfile !== forkPolicy.securityProfile ||
@@ -1157,7 +1186,9 @@ export class ConversationRegistry {
         throw new AppError(ERROR_CODES.SESSION_UNAVAILABLE);
       }
 
+      recheck(); // Final admission before Pi reads/copies/replaces the temporary session.
       const result = await temporary.fork(entryId);
+      recheck();
       if (result.cancelled) {
         throw new AppError(ERROR_CODES.PI_RUNTIME_REPLACE_FAILED);
       }
@@ -1175,19 +1206,45 @@ export class ConversationRegistry {
         temporary,
         forkPolicy,
         "fork",
-        reservation.promote,
+        (record) => {
+          committed = record; // Exact registry commit, before shared observers run.
+          this.#temporaryRuntimes.delete(record.runtime);
+          reservation.promote();
+          if (guard !== undefined) {
+            const id = record.id;
+            const session = record.session;
+            const file = record.sessionFile;
+            identityCheck = () => {
+              if (this.#byId.get(id) !== record || record.id !== id || record.session !== session || record.sessionFile !== file) {
+                throw new AppError(ERROR_CODES.ACCESS_CHANGED);
+              }
+            };
+            synchronousOperationCheck(() => onRegistered!(record))();
+          }
+        },
+        undefined,
+        guard === undefined ? undefined : { recheck },
       );
+      recheck();
       if (registered.runtime !== temporary) {
         throw new AppError(ERROR_CODES.SESSION_UNAVAILABLE);
       }
       promoted = true;
       this.#temporaryRuntimes.delete(temporary);
-      temporary = undefined; // Registry ownership starts only here.
+      temporary = undefined; // Registry already owns it; retain no cleanup candidate.
 
-      const conversation = await this.getState(registered.id);
-      await this.#refreshHistory(registered.workspaceId);
+      const conversation = await this.getState(registered.id, guard === undefined ? undefined : { recheck });
+      recheck();
+      await this.#refreshHistory(registered.workspaceId, guard === undefined ? undefined : { recheck });
+      recheck();
       return { conversation, editorText: result.editorText ?? "" };
     } catch (error) {
+      // Once published, a guarded fork belongs to all members. Never tear it down
+      // or unlink it merely because the request's result is stale or state IO failed.
+      if (guard !== undefined && committed !== undefined) {
+        recheck();
+        throw error;
+      }
       const failedForkFile =
         forkSessionFile ?? this.#forkFileAfterReplacement(temporary, reservation);
       if (
@@ -1204,6 +1261,7 @@ export class ConversationRegistry {
         failedForkFile,
         reservation.sourceSessionFile,
       );
+      recheck(); // Cleanup is admitted shared work, but completion is still scoped.
       throw error;
     } finally {
       if (temporary !== undefined) this.#temporaryRuntimes.delete(temporary);

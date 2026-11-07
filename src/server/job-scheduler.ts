@@ -1,6 +1,6 @@
 import { AppError, ERROR_CODES } from "../shared/errors.js";
 import type { JobRunState, JobSummary } from "../shared/jobs.js";
-import type { ClaimedJobRun } from "./job-repository.js";
+import type { ClaimedJobRun, JobActionGuard } from "./job-repository.js";
 
 /** Kept below Node's signed 32-bit timeout ceiling. */
 export const JOB_SCHEDULER_MAX_TIMER_DELAY_MS = 2_147_000_000;
@@ -11,7 +11,7 @@ export interface JobSchedulerRepositoryPort {
   listDue(now?: number): readonly JobSummary[];
   claimStartupCatchUp(jobId: string, startupAt?: number): ClaimedJobRun | null;
   claimDue(jobId: string, now?: number): ClaimedJobRun | null;
-  claimManual(jobId: string, now?: number): ClaimedJobRun;
+  claimManual(jobId: string, now?: number, guard?: JobActionGuard): ClaimedJobRun;
 }
 
 export interface JobSchedulerRunnerPort {
@@ -152,11 +152,14 @@ export class JobScheduler {
   /**
    * Protocol admission returns the durable queued attempt immediately. Runner
    * ownership is detached from the requesting socket, so a disconnect cannot
-   * cancel execution or withhold the correlated acknowledgement.
+   * cancel execution. Requester delivery retains its own original receipt.
    */
-  runNowAccepted(jobId: string): JobRunState {
+  runNowAccepted(jobId: string, guard?: JobActionGuard): JobRunState {
+    guard?.recheck();
     this.#assertAccepting();
-    const claim = this.#repository.claimManual(jobId, safeNow(this.#clock));
+    const now = safeNow(this.#clock);
+    guard?.recheck();
+    const claim = this.#repository.claimManual(jobId, now, guard);
     setImmediate(() => this.#dispatch(claim));
     return claim.run;
   }

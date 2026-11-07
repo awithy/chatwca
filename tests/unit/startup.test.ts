@@ -12,11 +12,15 @@ import {
   type ChatWcaDatabase,
 } from "../../src/server/database.js";
 import {
-  startChatWcaServer,
+  startChatWcaServer as startProductionServer,
   type ChatWcaServer,
+  type ChatWcaStartupOptions,
 } from "../../src/server/index.js";
 import { PiRuntimeFactory, type PiRuntimeFactoryPort } from "../../src/server/pi-runtime.js";
 import { AuthFileProtection } from "../../src/server/auth/protected-paths.js";
+import { loadAuthConfig } from "../../src/server/auth/config.js";
+import { accountDocument, TEST_PASSWORD_HASH } from "../fixtures/auth.js";
+import { AUTH_STARTUP_ORIGIN, createStartupAuth, loginStartupAdmin, startupHttpResponse } from "../fixtures/auth-startup.js";
 import { JobRepository } from "../../src/server/job-repository.js";
 import { JobRunner } from "../../src/server/job-runner.js";
 import { JobScheduler } from "../../src/server/job-scheduler.js";
@@ -36,6 +40,16 @@ function temporaryDirectory(): string {
   const directory = mkdtempSync(path.join(tmpdir(), "chatwca-startup-"));
   temporaryDirectories.push(directory);
   return directory;
+}
+
+/** Test-only composition uses the real required account loader and login transport. */
+function startChatWcaServer(options: ChatWcaStartupOptions): Promise<ChatWcaServer> {
+  const authentication = createStartupAuth(temporaryDirectory());
+  return startProductionServer({ loadAuthConfiguration: () => authentication, ...options });
+}
+
+async function authenticatedConfig(server: ChatWcaServer): Promise<Response> {
+  return startupHttpResponse(server.httpServer, "/api/config", await loginStartupAdmin(server.httpServer));
 }
 
 function config(root: string): Readonly<ServerConfig> {
@@ -98,7 +112,7 @@ describe("production startup wiring", () => {
     const root = realpathSync(temporaryDirectory());
     const credential = path.join(root, "users.json");
     const alias = path.join(root, "users-alias.json");
-    writeFileSync(credential, "private credential fixture");
+    writeFileSync(credential, JSON.stringify(accountDocument()), { mode: 0o600 });
     symlinkSync(credential, alias);
     const loaded = loadConfig({
       CHATWCA_DATA_DIR: path.join(root, "data"),
@@ -110,6 +124,7 @@ describe("production startup wiring", () => {
     try {
       const probe = vi.fn(async (_input: unknown) => ({ succeeded: true as const, managedEgressSucceeded: false, bwrapVersion: "test", nodeVersion: "test", rgVersion: "test", workerSha256: workerArtifact.sha256 }));
       const server = await startChatWcaServer({
+        loadAuthConfiguration: () => loadAuthConfig({ CHATWCA_USERS_FILE: alias, CHATWCA_PUBLIC_ORIGIN: AUTH_STARTUP_ORIGIN }),
         loadConfiguration: () => loaded,
         loadSandboxWorkerArtifact: async () => workerArtifact,
         validateSandboxHost: () => validatedHost,
@@ -123,11 +138,11 @@ describe("production startup wiring", () => {
       expect(sandbox?.validatePaths).toBeTypeOf("function");
       expect(() => sandbox?.validatePaths?.([root])).toThrow();
       expect(() => sandbox?.validatePaths?.([path.join(root, "safe-missing-project")])).not.toThrow();
-      const address = server.httpServer.address() as AddressInfo;
-      const response = await fetch(`http://127.0.0.1:${address.port}/api/config`);
+      const response = await authenticatedConfig(server);
       const body = await response.text();
       expect(body).not.toContain(credential);
-      expect(body).not.toContain("private credential fixture");
+      expect(response.status).toBe(200);
+      expect(body).not.toContain(TEST_PASSWORD_HASH);
       unlinkSync(alias);
       symlinkSync(path.join(root, "missing"), alias);
       expect(() => sandbox?.validatePaths?.(["/unrelated"])).toThrow();
@@ -139,14 +154,17 @@ describe("production startup wiring", () => {
   it("rejects unsafe authentication exposure before opening SQLite even with injected configuration", async () => {
     const root = temporaryDirectory();
     const credential = path.join(root, "users.json");
-    writeFileSync(credential, "private fixture");
+    writeFileSync(credential, JSON.stringify(accountDocument()), { mode: 0o600 });
     const base = config(root);
     const loaded = { ...base, authFileProtection: new AuthFileProtection(credential), sandbox: {
       ...base.sandbox, mode: "optional" as const,
       readOnlyMounts: [{ source: root, destination: root, kind: "directory" as const }],
     } };
     const open = vi.fn(() => { throw new Error("must not open storage"); });
-    await expect(startChatWcaServer({ loadConfiguration: () => loaded, openDatabase: open })).rejects.toThrow("Authentication file path protection failed");
+    await expect(startChatWcaServer({
+      loadAuthConfiguration: () => loadAuthConfig({ CHATWCA_USERS_FILE: credential, CHATWCA_PUBLIC_ORIGIN: AUTH_STARTUP_ORIGIN }),
+      loadConfiguration: () => loaded, openDatabase: open,
+    })).rejects.toThrow("Authentication file path protection failed");
     expect(open).not.toHaveBeenCalled();
   });
 
@@ -156,8 +174,9 @@ describe("production startup wiring", () => {
     Object.defineProperty(runtimeFactory, "globalModelDefaults", { get: readDefaults });
     const server = await startChatWcaServer({ loadConfiguration: () => config(root), createRuntimeFactory: async () => runtimeFactory, createSearchService, listen: bindEphemeral });
     runningServers.push(server); expect(createSearchService).not.toHaveBeenCalled(); expect(readDefaults).not.toHaveBeenCalled();
-    const address = server.httpServer.address() as AddressInfo;
-    expect((await (await fetch(`http://127.0.0.1:${address.port}/api/config`)).json()).search).toMatchObject({ mode: "disabled", available: false });
+    const response = await authenticatedConfig(server);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ role: "admin", config: { search: { mode: "disabled", available: false } } });
   });
 
   it("optional search checks dependencies only after listener readiness and cannot delay startup on schema/database failure", async () => {
@@ -288,10 +307,7 @@ describe("production startup wiring", () => {
     const response = await fetch(
       `http://127.0.0.1:${String(address.port)}/api/health`,
     );
-    expect(await response.json()).toEqual({
-      ready: true,
-      version: "startup-test",
-    });
+    expect(await response.json()).toEqual({ ready: true });
 
     await server.shutdown();
     expect(database?.closed).toBe(true);
@@ -395,7 +411,8 @@ describe("production startup wiring", () => {
       validateSandboxHost: () => { calls.push("validate"); return validatedHost; },
       runSandboxStartupProbe: async (input) => {
         calls.push("probe");
-        expect(input.protectedPaths).toEqual([realpathSync(hookRoot)]);
+        expect(input.protectedPaths).toEqual(expect.arrayContaining([realpathSync(hookRoot)]));
+        expect(input.protectedPaths?.some((value) => value.endsWith("accounts.json"))).toBe(true);
         return { succeeded: true, managedEgressSucceeded: true, bwrapVersion: "bubblewrap 0.6.1", nodeVersion: "v22.19.0", rgVersion: "ripgrep 14.0.0", workerSha256: workerArtifact.sha256 };
       },
       createWorkspaceRepository: (connection) => {
@@ -411,28 +428,31 @@ describe("production startup wiring", () => {
       "config", "sqlite", "network-helper", "worker", "validate", "probe",
       "workspace-repository", "pi-services", "listeners",
     ]);
-    const address = server.httpServer.address() as AddressInfo;
-    const response = await fetch(`http://127.0.0.1:${String(address.port)}/api/config`);
+    const response = await authenticatedConfig(server);
+    expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({
-      sandbox: { mode: "optional", functionalProbeSucceeded: true },
-      managedEgress: {
-        mode: "optional",
-        selectablePolicies: ["isolated", "managed-egress"],
-        policySets: [{
-          id: "default",
-          label: "Example destinations",
+      role: "admin",
+      config: {
+        sandbox: { mode: "optional", functionalProbeSucceeded: true },
+        managedEgress: {
+          mode: "optional",
+          selectablePolicies: ["isolated", "managed-egress"],
+          policySets: [{
+            id: "default",
+            label: "Example destinations",
+            allowedDomainPatterns: ["example.com"],
+            allowedPorts: [443],
+          }],
           allowedDomainPatterns: ["example.com"],
-          allowedPorts: [443],
-        }],
-        allowedDomainPatterns: ["example.com"],
-        functionalProbeSucceeded: true,
-      },
-      jobs: {
-        schedulerAvailable: true,
-        hooksAvailable: true,
-        scriptRoots: [realpathSync(hookRoot)],
-        minIntervalMinutes: 1,
-        maxIntervalMinutes: 525_600,
+          functionalProbeSucceeded: true,
+        },
+        jobs: {
+          schedulerAvailable: true,
+          hooksAvailable: true,
+          scriptRoots: [realpathSync(hookRoot)],
+          minIntervalMinutes: 1,
+          maxIntervalMinutes: 525_600,
+        },
       },
     });
     await server.shutdown();

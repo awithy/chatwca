@@ -60,6 +60,7 @@ describe("session serialization", () => {
     expect(messages[0]).toEqual({
       entryId: "user-1",
       role: "user",
+      author: { kind: "unknown" },
       timestamp: 1000,
       forkEligible: false,
       blocks: [
@@ -144,6 +145,7 @@ describe("session serialization", () => {
     expect(messages[6]).toEqual({
       entryId: "malformed-user",
       role: "user",
+      author: { kind: "unknown" },
       blocks: [],
       forkEligible: false,
     });

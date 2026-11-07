@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, unlink } from "node:fs/promises";
-import type { AddressInfo } from "node:net";
+import { mkdir, mkdtemp, readFile, rm, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -17,25 +16,24 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import NodeWebSocket from "ws";
 
-import { loadConfig } from "../../src/server/config.js";
-import {
-  ConversationRegistry,
-  type ConversationRecord,
-  type ConversationRegistryEvent,
+import type {
+  ConversationRecord,
+  ConversationRegistryEvent,
 } from "../../src/server/conversation-registry.js";
-import {
-  createChatWcaServer,
-  type ChatWcaServer,
-} from "../../src/server/index.js";
 import {
   PiRuntimeFactory,
   type PiRuntimeFactoryPort,
 } from "../../src/server/pi-runtime.js";
-import type { ProtocolWorkspaceRepository } from "../../src/server/protocol.js";
-import { SessionHistory } from "../../src/server/session-history.js";
+import type { RuntimeWorkspacePolicy } from "../../src/server/workspace-repository.js";
+import type { SessionHistoryWorkspace } from "../../src/server/session-history.js";
+import { AUTHOR_CUSTOM_TYPE } from "../../src/server/message-attribution.js";
+import {
+  authenticatedLifecycle,
+  AuthenticatedLifecycleSocket,
+} from "../fixtures/authenticated-lifecycle.js";
+import type { Cleanup } from "../fixtures/authenticated-transport.js";
 import { ERROR_CODES } from "../../src/shared/errors.js";
 import type {
-  ConversationState,
   NormalizedMessage,
   ServerMessage,
 } from "../../src/shared/protocol.js";
@@ -49,60 +47,19 @@ interface IsolatedPi {
   readonly faux: FauxProviderHandle;
 }
 
-interface RuntimeServices {
-  readonly registry: ConversationRegistry;
-  readonly history: SessionHistory;
-}
-
+// Cache genuine repository-resolved policies so external directory removal can
+// still exercise native history/open failure paths with the original identity.
+const workspacePolicies = new Map<string, RuntimeWorkspacePolicy & SessionHistoryWorkspace>();
 function historyWorkspace(cwd: string) {
-  return {
-    id: cwd,
-    path: cwd,
-    workspaceId: cwd,
-    cwd,
-    sessionStorage: "pi-default",
-    sessionDirectory: null,
-    securityProfile: "unrestricted",
-    effectiveSecurityProfile: "unrestricted",
-    available: true,
-    usable: true,
-    policyIssue: null,
-  } as const;
-}
-
-function fixedWorkspaceRepository(cwd: string): ProtocolWorkspaceRepository {
-  const workspace = {
-    ...historyWorkspace(cwd),
-    name: "Integration workspace",
-    createdAt: 1,
-    updatedAt: 1,
-    available: true,
-  };
-  return {
-    list: () => [workspace],
-    requireAvailable: (workspaceId) => {
-      if (workspaceId !== workspace.id) throw new Error("Unknown test workspace");
-      return workspace;
-    },
-    requireUsable: (workspaceId) => {
-      if (workspaceId !== workspace.id) throw new Error("Unknown test workspace");
-      return {
-        workspaceId: workspace.id,
-        cwd: workspace.path,
-        sessionDirectory: null,
-        securityProfile: "unrestricted",
-      };
-    },
-    create: () => { throw new Error("Unexpected workspace create"); },
-    update: () => { throw new Error("Unexpected workspace update"); },
-    delete: () => { throw new Error("Unexpected workspace delete"); },
-  };
+  const workspace = workspacePolicies.get(cwd);
+  if (workspace === undefined) throw new Error("Workspace was not registered in real SQLite");
+  return workspace;
 }
 
 const temporaryRoots: string[] = [];
-const registries: ConversationRegistry[] = [];
-const servers: ChatWcaServer[] = [];
+const cleanups: Cleanup[] = [];
 const clients: ChatSocketClient[] = [];
+const adminAuthor = { kind: "user", userId: "operator", username: "admin" } as const;
 
 async function isolatedPi(tokensPerSecond = 10_000): Promise<IsolatedPi> {
   const root = await mkdtemp(path.join(tmpdir(), "chatwca-lifecycle-integration-"));
@@ -143,47 +100,41 @@ async function isolatedPi(tokensPerSecond = 10_000): Promise<IsolatedPi> {
   return { cwd, secondCwd, sessionDir, factory, faux };
 }
 
-function createServices(
+async function createServices(
   factory: PiRuntimeFactoryPort,
   sessionDir: string,
   options: {
     readonly maxLiveConversations?: number;
     readonly now?: () => number;
   } = {},
-): RuntimeServices {
-  let registry: ConversationRegistry;
-  const history = new SessionHistory({
-    sessionDir,
-    getLiveStatus: (identity) => {
-      const record =
-        registry?.get(identity.id) ??
-        registry?.getBySessionFile(identity.sessionFile);
-      return record === undefined
-        ? undefined
-        : { workspaceId: record.workspaceId, status: record.status };
-    },
-  });
-  registry = new ConversationRegistry({
-    runtimeFactory: factory,
-    ...(options.maxLiveConversations === undefined
-      ? {}
-      : { maxLiveConversations: options.maxLiveConversations }),
-    ...(options.now === undefined ? {} : { now: options.now }),
-    refreshHistory: (workspaceId) =>
-      history.refresh(historyWorkspace(workspaceId)).then(() => undefined),
-  });
-  registries.push(registry);
-  return { registry, history };
+) {
+  const services = await authenticatedLifecycle(cleanups, factory, sessionDir, options);
+  for (const workspace of services.workspaces.list()) {
+    workspacePolicies.set(workspace.path, {
+      ...services.workspaces.requireAvailable(workspace.id),
+      ...await services.workspaces.requireUsable(workspace.id),
+    });
+  }
+  return services;
 }
 
 function textOf(message: NormalizedMessage): string {
-  return message.blocks
-    .filter(
-      (block): block is Extract<(typeof message.blocks)[number], { type: "text" }> =>
-        block.type === "text",
-    )
-    .map((block) => block.text)
-    .join("");
+  return message.blocks.flatMap((block) => block.type === "text" ? [block.text] : []).join("");
+}
+
+async function expectNativeAuthors(state: { readonly sessionFile: string; readonly messages: readonly NormalizedMessage[] }): Promise<void> {
+  const entries: unknown[] = (await readFile(state.sessionFile, "utf8")).trim().split("\n").map((line): unknown => JSON.parse(line));
+  const metadata = entries.flatMap((entry) => typeof entry === "object" && entry !== null &&
+    "type" in entry && entry.type === "custom" && "customType" in entry && entry.customType === AUTHOR_CUSTOM_TYPE && "data" in entry ? [entry.data] : []);
+  const users = state.messages.filter((message) => message.role === "user");
+  expect(metadata).toHaveLength(users.length);
+  for (const user of users) {
+    expect(user.author).toEqual(adminAuthor);
+    expect(metadata).toContainEqual({ version: 1, targetEntryId: user.entryId, author: adminAuthor,
+      submissionId: expect.stringMatching(/^[0-9a-f-]{36}$/u) });
+  }
+  const submissions = metadata.flatMap((data) => typeof data === "object" && data !== null && "submissionId" in data ? [data.submissionId] : []);
+  expect(new Set(submissions).size).toBe(users.length);
 }
 
 async function waitForIdle(record: ConversationRecord): Promise<void> {
@@ -196,27 +147,39 @@ async function waitForIdle(record: ConversationRecord): Promise<void> {
   );
 }
 
-function nextSocketMessage(socket: NodeWebSocket): Promise<ServerMessage> {
+function nextSocketMessage(
+  socket: NodeWebSocket,
+  matches: (message: ServerMessage) => boolean,
+): Promise<ServerMessage> {
   return new Promise((resolve, reject) => {
-    socket.once("message", (data) => {
+    const finish = () => {
+      clearTimeout(timeout);
+      socket.off("message", receive);
+      socket.off("error", fail);
+    };
+    const fail = (error: Error) => { finish(); reject(error); };
+    const timeout = setTimeout(() => fail(new Error("Missing lifecycle frame")), 5_000);
+    const receive = (data: NodeWebSocket.RawData) => {
       try {
-        resolve(JSON.parse(data.toString()) as ServerMessage);
+        const message = JSON.parse(data.toString()) as ServerMessage;
+        if (matches(message)) {
+          finish();
+          resolve(message);
+        }
       } catch (error) {
+        finish();
         reject(error);
       }
-    });
-    socket.once("error", reject);
+    };
+    socket.on("message", receive);
+    socket.once("error", fail);
   });
-}
-
-async function closeServer(server: ChatWcaServer): Promise<void> {
-  await server.shutdown();
 }
 
 afterEach(async () => {
   for (const client of clients.splice(0)) client.disconnect();
-  await Promise.allSettled(servers.splice(0).map(closeServer));
-  await Promise.allSettled(registries.splice(0).map((registry) => registry.dispose()));
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  workspacePolicies.clear();
   await Promise.all(
     temporaryRoots.splice(0).map((root) =>
       rm(root, { recursive: true, force: true }),
@@ -227,21 +190,25 @@ afterEach(async () => {
 describe("complete conversation lifecycle integration", () => {
   it("creates, prompts, persists, disposes, reopens, and guardedly deletes a Pi session", async () => {
     const { cwd, sessionDir, factory, faux } = await isolatedPi();
-    faux.setResponses([fauxAssistantMessage("Persisted deterministic response")]);
-    const firstServices = createServices(factory, sessionDir);
+    let providerContext: unknown;
+    faux.setResponses([(context) => {
+      providerContext = context;
+      return fauxAssistantMessage("Persisted deterministic response");
+    }]);
+    const firstServices = await createServices(factory, sessionDir);
 
-    const created = await firstServices.registry.create(historyWorkspace(cwd));
+    const created = await firstServices.create(historyWorkspace(cwd));
     const initial = await firstServices.registry.getState(created.id);
     expect(initial).toMatchObject({ durable: false, messages: [] });
 
-    await firstServices.registry.prompt(created.id, "Persist this conversation", []);
+    await firstServices.prompt(created.id, "Persist this conversation", []);
     await waitForIdle(created);
     const persisted = await firstServices.registry.getState(created.id);
     expect(persisted).toMatchObject({
       durable: true,
       title: "Persist this conversation",
       messages: [
-        { role: "user", forkEligible: true },
+        { role: "user", forkEligible: true, author: adminAuthor },
         { role: "assistant", stopReason: "stop" },
       ],
     });
@@ -255,22 +222,23 @@ describe("complete conversation lifecycle integration", () => {
       percent: expect.any(Number),
     });
     expect(existsSync(persisted.sessionFile)).toBe(true);
+    await expectNativeAuthors(persisted);
+    expect(JSON.stringify(providerContext)).not.toContain(AUTHOR_CUSTOM_TYPE);
+    expect(JSON.stringify(providerContext)).not.toContain("submissionId");
+    expect(JSON.stringify(providerContext)).not.toContain("targetEntryId");
 
-    const renamed = await firstServices.registry.rename(
-      created.id,
-      "Persistent custom title",
-    );
-    expect(renamed.title).toBe("Persistent custom title");
+    await expect(firstServices.command({ type: "conversation.rename", conversationId: created.id,
+      title: "Persistent custom title" })).resolves.toMatchObject({ type: "state", conversation: { title: "Persistent custom title" } });
 
     await expect(
       firstServices.history.delete(historyWorkspace(cwd), created.id),
     ).rejects.toMatchObject({ code: ERROR_CODES.LIVE_SESSION_DELETE });
 
     const entryIds = persisted.messages.map(({ entryId }) => entryId);
-    await firstServices.registry.dispose();
+    await firstServices.server.shutdown();
     expect(created.runtime.disposed).toBe(true);
 
-    const secondServices = createServices(factory, sessionDir);
+    const secondServices = await createServices(factory, sessionDir);
     const listed = await secondServices.history.list(historyWorkspace(cwd));
     expect(listed).toContainEqual(
       expect.objectContaining({
@@ -279,25 +247,31 @@ describe("complete conversation lifecycle integration", () => {
         title: "Persistent custom title",
         status: "closed",
         runnable: true,
-        // SDK listing counts persisted system/tool declarations too.
+        // Native listing includes the attribution entry in its message count.
         messageCount: 3,
       }),
     );
 
-    const reopened = await secondServices.registry.open(historyWorkspace(cwd), persisted.sessionFile);
+    const openResponse = await secondServices.command({ type: "conversation.open", workspaceId: created.workspaceId, conversationId: created.id });
+    expect(openResponse.type).toBe("state");
+    const reopened = secondServices.registry.get(created.id);
+    if (reopened === undefined) throw new Error("Guarded open did not register the runtime");
     const recovered = await secondServices.registry.getState(reopened.id);
+    expect(recovered.messages.filter((message) => message.role === "user")).toMatchObject([{ author: adminAuthor }]);
     expect(recovered.id).toBe(created.id);
+    expect(recovered.workspaceId).toBe(created.workspaceId);
+    expect(recovered.workspaceId).not.toBe(cwd);
     expect(recovered.title).toBe("Persistent custom title");
     expect(recovered.messages.map(({ entryId }) => entryId)).toEqual(entryIds);
     expect(recovered.messages.map(textOf)).toEqual(persisted.messages.map(textOf));
+    await expectNativeAuthors(recovered);
 
     await expect(
       secondServices.history.delete(historyWorkspace(cwd), reopened.id),
     ).rejects.toMatchObject({ code: ERROR_CODES.LIVE_SESSION_DELETE });
-    await secondServices.registry.close(reopened.id);
-    await expect(
-      secondServices.history.delete(historyWorkspace(cwd), reopened.id),
-    ).resolves.toEqual([]);
+    await expect(secondServices.command({ type: "conversation.close", conversationId: reopened.id })).resolves.toMatchObject({ type: "ack" });
+    await expect(secondServices.command({ type: "conversation.delete", workspaceId: reopened.workspaceId, conversationId: reopened.id })).resolves.toMatchObject({ type: "ack", command: "conversation.delete" });
+    await expect(secondServices.history.list(historyWorkspace(cwd))).resolves.toEqual([]);
     expect(existsSync(persisted.sessionFile)).toBe(false);
   });
 
@@ -307,26 +281,28 @@ describe("complete conversation lifecycle integration", () => {
       fauxAssistantMessage("Workspace A response"),
       fauxAssistantMessage("Workspace B response"),
     ]);
-    const { registry, history } = createServices(factory, sessionDir);
+    const { history, create, prompt, command } = await createServices(factory, sessionDir);
 
-    const first = await registry.create(historyWorkspace(cwd));
-    await registry.prompt(first.id, "Workspace A prompt", []);
+    const first = await create(historyWorkspace(cwd));
+    await prompt(first.id, "Workspace A prompt", []);
     await waitForIdle(first);
     const firstFile = first.sessionFile;
-    await registry.close(first.id);
+    await expect(command({ type: "conversation.close", conversationId: first.id })).resolves.toMatchObject({ type: "ack" });
 
-    const second = await registry.create(historyWorkspace(secondCwd));
-    await registry.prompt(second.id, "Workspace B prompt", []);
+    const second = await create(historyWorkspace(secondCwd));
+    await prompt(second.id, "Workspace B prompt", []);
     await waitForIdle(second);
     const secondFile = second.sessionFile;
-    await registry.close(second.id);
+    await expect(command({ type: "conversation.close", conversationId: second.id })).resolves.toMatchObject({ type: "ack" });
 
     await expect(history.list(historyWorkspace(cwd))).resolves.toMatchObject([
-      { id: first.id, workspaceId: cwd, cwd },
+      { id: first.id, workspaceId: first.workspaceId, cwd },
     ]);
     await expect(history.list(historyWorkspace(secondCwd))).resolves.toMatchObject([
-      { id: second.id, workspaceId: secondCwd, cwd: secondCwd },
+      { id: second.id, workspaceId: second.workspaceId, cwd: secondCwd },
     ]);
+    await expect(command({ type: "conversation.open", workspaceId: first.workspaceId, conversationId: second.id })).resolves.toMatchObject({ type: "error" });
+    await expect(command({ type: "conversation.delete", workspaceId: first.workspaceId, conversationId: second.id })).resolves.toMatchObject({ type: "error" });
     await expect(
       history.resolve(historyWorkspace(cwd), second.id),
     ).rejects.toMatchObject({ code: ERROR_CODES.SESSION_NOT_LISTED });
@@ -345,34 +321,20 @@ describe("complete conversation lifecycle integration", () => {
     faux.setResponses([
       fauxAssistantMessage("Incremental first response. ".repeat(12)),
     ]);
-    const services = createServices(factory, sessionDir);
-    const record = await services.registry.create(historyWorkspace(cwd));
-    const config = loadConfig(
-      { CHATWCA_DATA_DIR: cwd, CHATWCA_SHUTDOWN_GRACE_MS: "100" },
-      cwd,
-    );
-    const server = createChatWcaServer(config, "first-stream-integration", {
-      registry: services.registry,
-      history: services.history,
-      workspaces: fixedWorkspaceRepository(cwd),
-      shutdown: services.registry,
-    });
-    servers.push(server);
-    await new Promise<void>((resolve) =>
-      server.httpServer.listen(0, "127.0.0.1", resolve),
-    );
-    const { port } = server.httpServer.address() as AddressInfo;
-    const socket = new NodeWebSocket(`ws://127.0.0.1:${String(port)}/ws`);
-    await expect(nextSocketMessage(socket)).resolves.toMatchObject({ type: "ready" });
+    const services = await createServices(factory, sessionDir);
+    const record = await services.create(historyWorkspace(cwd));
+    const socket = new NodeWebSocket(services.socketUrl, { headers: services.headers });
+    cleanups.push(() => socket.terminate());
+    await expect(nextSocketMessage(socket, (message) => message.type === "ready")).resolves.toMatchObject({ type: "ready" });
 
-    const stateResponse = nextSocketMessage(socket);
+    const stateResponse = nextSocketMessage(socket, (message) => "requestId" in message && message.requestId === "initial-state");
     socket.send(JSON.stringify({
       type: "conversation.state",
       requestId: "initial-state",
       conversationId: record.id,
     }));
     await expect(stateResponse).resolves.toMatchObject({
-      type: "state",
+      type: "state", requestId: "initial-state",
       conversation: { id: record.id, revision: 0 },
     });
 
@@ -400,6 +362,7 @@ describe("complete conversation lifecycle integration", () => {
         }
       });
     });
+    const promptResponse = nextSocketMessage(socket, (message) => "requestId" in message && message.requestId === "first-prompt");
     socket.send(JSON.stringify({
       type: "prompt.submit",
       requestId: "first-prompt",
@@ -407,14 +370,17 @@ describe("complete conversation lifecycle integration", () => {
       text: "First prompt title",
       images: [],
     }));
+    await expect(promptResponse).resolves.toMatchObject({ type: "ack", requestId: "first-prompt", command: "prompt.submit" });
     await firstRun;
 
     const events = received.filter(
       (message): message is Extract<ServerMessage, { conversationId: string }> =>
         "conversationId" in message && message.conversationId === record.id,
     );
+    const lastEvent = events.at(-1);
+    if (lastEvent === undefined) throw new Error("No streamed conversation events received");
     expect(events.map(({ revision }) => revision)).toEqual(
-      Array.from({ length: events.at(-1)!.revision }, (_, index) => index + 1),
+      Array.from({ length: lastEvent.revision }, (_, index) => index + 1),
     );
     const metadataIndex = events.findIndex(
       (event) => event.type === "conversation.metadata" &&
@@ -428,6 +394,9 @@ describe("complete conversation lifecycle integration", () => {
       (event) => event.type === "message.completed" &&
         event.payload.message.role === "assistant",
     );
+    expect(events.filter((event) => event.type === "message.completed" && event.payload.message.role === "user")).toMatchObject([
+      { payload: { message: { author: adminAuthor } } },
+    ]);
     expect(metadataIndex).toBeGreaterThanOrEqual(0);
     expect(assistantStartIndex).toBeGreaterThan(metadataIndex);
     expect(assistantCompleteIndex).toBeGreaterThan(assistantStartIndex);
@@ -457,11 +426,11 @@ describe("complete conversation lifecycle integration", () => {
         return fauxAssistantMessage("Second foreground result");
       },
     ]);
-    const { registry } = createServices(factory, sessionDir);
-    const first = await registry.create(historyWorkspace(cwd));
-    const second = await registry.create(historyWorkspace(secondCwd));
+    const { registry, create, prompt } = await createServices(factory, sessionDir);
+    const first = await create(historyWorkspace(cwd));
+    const second = await create(historyWorkspace(secondCwd));
 
-    await registry.prompt(first.id, "Run in the background", []);
+    await prompt(first.id, "Run in the background", []);
     await vi.waitFor(() => {
       expect(first.status).toBe("streaming");
       // No assistant response yet: the user message already made the session durable.
@@ -469,7 +438,7 @@ describe("complete conversation lifecycle integration", () => {
       expect(first.durable).toBe(true);
       expect(existsSync(first.sessionFile)).toBe(true);
     });
-    await registry.prompt(second.id, "Run in the foreground", []);
+    await prompt(second.id, "Run in the foreground", []);
     await vi.waitFor(() => expect(second.status).toBe("streaming"));
 
     // Equivalent to switching selection: asking for the second authoritative
@@ -521,8 +490,8 @@ describe("complete conversation lifecycle integration", () => {
       fauxAssistantMessage("Answer after steering"),
       fauxAssistantMessage("Answer after follow-up"),
     ]);
-    const { registry } = createServices(factory, sessionDir);
-    const record = await registry.create(historyWorkspace(cwd));
+    const { registry, create, prompt } = await createServices(factory, sessionDir);
+    const record = await create(historyWorkspace(cwd));
     const queueEvents: Extract<ConversationRegistryEvent, { type: "conversation.event" }>[] = [];
     registry.subscribe((event) => {
       if (
@@ -533,19 +502,19 @@ describe("complete conversation lifecycle integration", () => {
       }
     });
 
-    await registry.prompt(record.id, "Initial prompt", []);
+    await prompt(record.id, "Initial prompt", []);
     await vi.waitFor(() => expect(record.status).toBe("streaming"));
-    await registry.prompt(record.id, "Steer this run", [], "steer");
-    await registry.prompt(record.id, "Then follow up", [], "followUp");
+    await prompt(record.id, "Steer this run", [], "steer");
+    await prompt(record.id, "Then follow up", [], "followUp");
 
     const queued = await registry.getState(record.id);
     expect(queued.queue).toEqual({
-      steering: [{ text: "Steer this run", imageCount: 0 }],
-      followUp: [{ text: "Then follow up", imageCount: 0 }],
+      steering: [{ text: "Steer this run", imageCount: 0, author: adminAuthor }],
+      followUp: [{ text: "Then follow up", imageCount: 0, author: adminAuthor }],
     });
     expect(queueEvents.map(({ event }) => event.payload)).toContainEqual({
-      steering: [{ text: "Steer this run", imageCount: 0 }],
-      followUp: [{ text: "Then follow up", imageCount: 0 }],
+      steering: [{ text: "Steer this run", imageCount: 0, author: adminAuthor }],
+      followUp: [{ text: "Then follow up", imageCount: 0, author: adminAuthor }],
     });
 
     releaseInitial?.();
@@ -555,6 +524,11 @@ describe("complete conversation lifecycle integration", () => {
     await waitForIdle(record);
     const completed = await registry.getState(record.id);
     expect(completed.queue).toEqual({ steering: [], followUp: [] });
+    await expectNativeAuthors(completed);
+    expect(completed.messages.filter((message) => message.role === "user")).toMatchObject([
+      { author: adminAuthor }, { author: adminAuthor }, { author: adminAuthor },
+    ]);
+    expect(new Set(completed.messages.map(({ entryId }) => entryId)).size).toBe(completed.messages.length);
     expect(completed.messages.map(textOf)).toEqual([
       "Initial prompt",
       "Initial answer",
@@ -578,8 +552,8 @@ describe("complete conversation lifecycle integration", () => {
         errorMessage: "private fake provider failure detail",
       }),
     ]);
-    const { registry } = createServices(factory, sessionDir);
-    const record = await registry.create(historyWorkspace(cwd));
+    const { registry, create, prompt, command } = await createServices(factory, sessionDir);
+    const record = await create(historyWorkspace(cwd));
     const statuses: string[] = [];
     registry.subscribe((event) => {
       if (
@@ -590,7 +564,7 @@ describe("complete conversation lifecycle integration", () => {
       }
     });
 
-    await registry.prompt(record.id, "Abort this response", []);
+    await prompt(record.id, "Abort this response", []);
     await vi.waitFor(() => {
       expect(record.status).toBe("streaming");
       expect(
@@ -599,7 +573,7 @@ describe("complete conversation lifecycle integration", () => {
           .filter((entry) => entry.type === "message" && entry.message.role !== "system"),
       ).toHaveLength(1);
     });
-    await registry.abort(record.id);
+    await expect(command({ type: "conversation.abort", conversationId: record.id })).resolves.toMatchObject({ type: "ack" });
     await waitForIdle(record);
     const aborted = await registry.getState(record.id);
     expect(aborted.messages.at(-1)).toMatchObject({
@@ -609,7 +583,7 @@ describe("complete conversation lifecycle integration", () => {
     expect(statuses).toContain("aborting");
     expect(statuses.at(-1)).toBe("idle");
 
-    await registry.prompt(record.id, "Produce a model failure", []);
+    await prompt(record.id, "Produce a model failure", []);
     await waitForIdle(record);
     const failed = await registry.getState(record.id);
     expect(failed.status).toBe("idle");
@@ -621,6 +595,7 @@ describe("complete conversation lifecycle integration", () => {
         message: "The model failed while processing the prompt.",
       },
     });
+    await expectNativeAuthors(failed);
     expect(JSON.stringify(failed)).not.toContain("private fake provider failure detail");
     expect(existsSync(failed.sessionFile)).toBe(true);
   });
@@ -628,9 +603,9 @@ describe("complete conversation lifecycle integration", () => {
   it("reconnects during a real background stream and replaces missed events from a snapshot", async () => {
     const { cwd, sessionDir, factory, faux } = await isolatedPi();
     faux.setResponses([fauxAssistantMessage("Baseline response")]);
-    const services = createServices(factory, sessionDir);
-    const record = await services.registry.create(historyWorkspace(cwd));
-    await services.registry.prompt(record.id, "Baseline prompt", []);
+    const services = await createServices(factory, sessionDir);
+    const record = await services.create(historyWorkspace(cwd));
+    await services.prompt(record.id, "Baseline prompt", []);
     await waitForIdle(record);
 
     let releaseBackground: (() => void) | undefined;
@@ -644,29 +619,11 @@ describe("complete conversation lifecycle integration", () => {
       },
     ]);
 
-    const config = loadConfig(
-      {
-        CHATWCA_DATA_DIR: cwd,
-        CHATWCA_SHUTDOWN_GRACE_MS: "100",
-      },
-      cwd,
-    );
-    const server = createChatWcaServer(config, "lifecycle-integration", {
-      registry: services.registry,
-      history: services.history,
-      workspaces: fixedWorkspaceRepository(cwd),
-      shutdown: services.registry,
-    });
-    servers.push(server);
-    await new Promise<void>((resolve) =>
-      server.httpServer.listen(0, "127.0.0.1", resolve),
-    );
-    const { port } = server.httpServer.address() as AddressInfo;
-
+    const server = services.server;
     let request = 0;
     const client = new ChatSocketClient({
-      url: `ws://127.0.0.1:${String(port)}/ws`,
-      webSocketFactory: (url) => new NodeWebSocket(url) as unknown as WebSocket,
+      url: services.socketUrl,
+      webSocketFactory: (url) => new AuthenticatedLifecycleSocket(url, services.headers),
       initialReconnectDelayMs: 10,
       maxReconnectDelayMs: 20,
       requestId: () => `lifecycle-${String(++request)}`,
@@ -718,20 +675,26 @@ describe("complete conversation lifecycle integration", () => {
       },
       { timeout: 5_000 },
     );
+    // Reconnect restores snapshots only; it must never replay a prompt or a
+    // destructive close/delete that could replace the surviving shared writer.
+    expect(services.registry.get(record.id)).toBe(record);
+    expect(record.runtime.disposed).toBe(false);
+    expect(faux.state.callCount).toBe(2);
+    await expectNativeAuthors(await services.registry.getState(record.id));
   });
 
   it("evicts the actual idle LRU and rejects capacity when every remaining Pi runtime is active", async () => {
     const { cwd, secondCwd, sessionDir, factory, faux } = await isolatedPi();
     let clock = 1_000;
-    const { registry } = createServices(factory, sessionDir, {
+    const { registry, create, prompt, command } = await createServices(factory, sessionDir, {
       maxLiveConversations: 2,
       now: () => ++clock,
     });
 
-    const first = await registry.create(historyWorkspace(cwd));
-    const second = await registry.create(historyWorkspace(secondCwd));
+    const first = await create(historyWorkspace(cwd));
+    const second = await create(historyWorkspace(secondCwd));
     await registry.getState(first.id);
-    const third = await registry.create(historyWorkspace(cwd));
+    const third = await create(historyWorkspace(cwd));
 
     expect(registry.records).toEqual([first, third]);
     expect(first.runtime.disposed).toBe(false);
@@ -756,15 +719,15 @@ describe("complete conversation lifecycle integration", () => {
         return fauxAssistantMessage("Third active result");
       },
     ]);
-    await registry.prompt(first.id, "Keep first active", []);
-    await registry.prompt(third.id, "Keep third active", []);
+    await prompt(first.id, "Keep first active", []);
+    await prompt(third.id, "Keep third active", []);
     await vi.waitFor(() => {
       expect(first.status).toBe("streaming");
       expect(third.status).toBe("streaming");
     });
 
-    await expect(registry.create(historyWorkspace(secondCwd))).rejects.toMatchObject({
-      code: ERROR_CODES.LIVE_RUNTIME_LIMIT,
+    await expect(command({ type: "conversation.create", workspaceId: second.workspaceId })).resolves.toMatchObject({
+      type: "error", code: ERROR_CODES.LIVE_RUNTIME_LIMIT,
     });
     expect(registry.records).toEqual([first, third]);
     expect(first.runtime.disposed).toBe(false);
@@ -781,19 +744,19 @@ describe("complete conversation lifecycle integration", () => {
       fauxAssistantMessage("Workspace response"),
       fauxAssistantMessage("Session response"),
     ]);
-    const { registry, history } = createServices(factory, sessionDir);
+    const { registry, history, create, prompt, command } = await createServices(factory, sessionDir);
 
-    const missingWorkspace = await registry.create(historyWorkspace(cwd));
-    await registry.prompt(missingWorkspace.id, "Stored in removed workspace", []);
+    const missingWorkspace = await create(historyWorkspace(cwd));
+    await prompt(missingWorkspace.id, "Stored in removed workspace", []);
     await waitForIdle(missingWorkspace);
     const missingWorkspaceFile = missingWorkspace.sessionFile;
-    await registry.close(missingWorkspace.id);
+    await expect(command({ type: "conversation.close", conversationId: missingWorkspace.id })).resolves.toMatchObject({ type: "ack" });
 
-    const missingSession = await registry.create(historyWorkspace(secondCwd));
-    await registry.prompt(missingSession.id, "Session file will disappear", []);
+    const missingSession = await create(historyWorkspace(secondCwd));
+    await prompt(missingSession.id, "Session file will disappear", []);
     await waitForIdle(missingSession);
     const missingSessionFile = missingSession.sessionFile;
-    await registry.close(missingSession.id);
+    await expect(command({ type: "conversation.close", conversationId: missingSession.id })).resolves.toMatchObject({ type: "ack" });
 
     await rm(cwd, { recursive: true });
     await expect(history.list(historyWorkspace(cwd))).rejects.toMatchObject({

@@ -1,10 +1,12 @@
 import { constants as fsConstants } from "node:fs";
+import { randomUUID } from "node:crypto";
+import type { MessageAuthor } from "../shared/message-author.js";
+import { attributedQueue, type RuntimePromptOptions } from "./pi-attribution.js";
 import { access, open, realpath, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 
 import type {
   AgentSession,
-  PromptOptions,
 } from "@earendil-works/pi-coding-agent";
 
 import { AppError, ERROR_CODES, toAppError } from "../shared/errors.js";
@@ -661,7 +663,7 @@ export class ConversationRegistry {
         toolImageUrl: (entryId, imageIndex) =>
           conversationImageUrl(record.id, entryId, imageIndex),
       }),
-      queue: queueOf(record.session),
+      queue: attributedQueue(record.session) ?? queueOf(record.session),
       securityProfile: record.securityProfile,
       networkPolicy: record.networkPolicy,
       networkPolicySetId: record.networkPolicySetId,
@@ -719,7 +721,10 @@ export class ConversationRegistry {
     conversationId: string,
     entryId: string,
     imageIndex: number,
+    guard?: ConversationOperationGuard,
   ): ConversationImage | undefined {
+    const recheck = guard === undefined ? () => undefined : this.#liveOperationCheck(conversationId, guard);
+    recheck();
     if (!Number.isSafeInteger(imageIndex) || imageIndex < 0) return undefined;
     const conversation = this.#byId.get(conversationId);
     if (conversation === undefined || this.#pendingCloses.has(conversation)) {
@@ -773,14 +778,17 @@ export class ConversationRegistry {
           { supportsImages: true, limits: this.#imageLimits },
         );
         if (validated === undefined) return undefined;
+        recheck();
         return {
           mimeType: part.mimeType as ImageMimeType,
           data: Buffer.from(validated.data, "base64"),
         };
       } catch {
+        recheck();
         return undefined;
       }
     }
+    recheck();
     return undefined;
   }
 
@@ -788,7 +796,15 @@ export class ConversationRegistry {
   async getWorkspaceImage(
     conversationId: string,
     filePath: string,
+    guard?: ConversationOperationGuard,
   ): Promise<ConversationImage | undefined> {
+    const recheck = guard === undefined ? () => undefined : this.#liveOperationCheck(conversationId, guard);
+    const checked = async <T>(operation: () => Promise<T>): Promise<T> => {
+      recheck();
+      try { const value = await operation(); recheck(); return value; }
+      catch (error) { recheck(); throw error; }
+    };
+    recheck();
     const conversation = this.#byId.get(conversationId);
     if (
       conversation === undefined ||
@@ -813,11 +829,11 @@ export class ConversationRegistry {
       const reader = conversation.runtime.sandboxFileReader;
       if (reader === undefined) return undefined;
       try {
-        const result = await reader.readFile({
+        const result = await checked(() => reader.readFile({
           path: filePath,
           maxBytes: Math.min(this.#imageLimits.maxImageBytes, 16 * 1024 * 1024),
           detectMime: true,
-        });
+        }));
         if (
           result.mimeType !== "image/png" &&
           result.mimeType !== "image/jpeg" &&
@@ -828,10 +844,12 @@ export class ConversationRegistry {
           { supportsImages: true, limits: this.#imageLimits },
         );
         this.#protectedImagePaths();
+        recheck();
         return validated === undefined
           ? undefined
           : { mimeType: result.mimeType, data: result.data };
       } catch {
+        recheck();
         return undefined;
       }
     }
@@ -859,7 +877,7 @@ export class ConversationRegistry {
       if (this.#protectedImagePaths().some((protectedPath) => canonicalPathsOverlap(candidate, protectedPath))) {
         return undefined;
       }
-      const canonical = await realpath(candidate);
+      const canonical = await checked(() => realpath(candidate));
       if (this.#protectedImagePaths().some((protectedPath) => canonicalPathsOverlap(canonical, protectedPath))) {
         return undefined;
       }
@@ -873,30 +891,32 @@ export class ConversationRegistry {
         return undefined;
       }
 
-      const metadata = await stat(canonical);
+      const metadata = await checked(() => stat(canonical));
       if (!metadata.isFile() || metadata.size > this.#imageLimits.maxImageBytes) {
         return undefined;
       }
       // Re-resolve after stat and use a non-following open: a replaced final
       // symlink must not redirect a previously admitted image to protected state.
-      if (await realpath(candidate) !== canonical ||
+      if (await checked(() => realpath(candidate)) !== canonical ||
           this.#protectedImagePaths().some((protectedPath) => canonicalPathsOverlap(canonical, protectedPath))) {
         return undefined;
       }
+      recheck();
       const file = await open(canonical, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
       let bytes: Buffer;
       try {
-        const opened = await file.stat();
+        recheck(); // Enter descriptor cleanup BEFORE post-open authorization.
+        const opened = await checked(() => file.stat());
         if (!opened.isFile() || opened.dev !== metadata.dev || opened.ino !== metadata.ino ||
             opened.size > this.#imageLimits.maxImageBytes ||
-            await realpath(candidate) !== canonical ||
+            await checked(() => realpath(candidate)) !== canonical ||
             this.#protectedImagePaths().some((protectedPath) => canonicalPathsOverlap(canonical, protectedPath))) {
           return undefined;
         }
         const buffer = Buffer.alloc(this.#imageLimits.maxImageBytes + 1);
         let total = 0;
         while (total < buffer.length) {
-          const { bytesRead } = await file.read(buffer, total, buffer.length - total, null);
+          const { bytesRead } = await checked(() => file.read(buffer, total, buffer.length - total, null));
           if (bytesRead === 0) break;
           total += bytesRead;
         }
@@ -904,8 +924,9 @@ export class ConversationRegistry {
         bytes = Buffer.from(buffer.subarray(0, total));
       } finally {
         await file.close();
+        recheck();
       }
-      if (await realpath(candidate) !== canonical ||
+      if (await checked(() => realpath(candidate)) !== canonical ||
           this.#protectedImagePaths().some((protectedPath) => canonicalPathsOverlap(canonical, protectedPath))) {
         return undefined;
       }
@@ -914,8 +935,10 @@ export class ConversationRegistry {
         { supportsImages: true, limits: this.#imageLimits },
       );
       if (validated === undefined) return undefined;
+      recheck();
       return { mimeType, data: bytes };
     } catch {
+      recheck();
       return undefined;
     }
   }
@@ -949,15 +972,17 @@ export class ConversationRegistry {
     conversationId: string,
     owner: ConversationOwner,
     text: string,
+    context: { readonly jobId: string; readonly jobName: string },
   ): Promise<JobPromptCompletion> {
     this.#assertAcceptingWork();
+    if (!context || context.jobId !== owner.jobId) throw new AppError(ERROR_CODES.JOB_INVALID);
     const record = this.#requiredOwned(conversationId, owner);
     if (record.status !== "idle" || record.session.isStreaming || !text.trim()) {
       throw new AppError(ERROR_CODES.CONVERSATION_BUSY);
     }
     this.#touch(record);
     try {
-      await record.runtime.prompt(text);
+      await record.runtime.prompt(text, { submission: { submissionId: randomUUID(), author: { kind: "job", jobId: context.jobId, jobName: context.jobName } } });
     } catch (error) {
       if (this.#jobAbortRequested.has(record)) return { kind: "aborted" };
       return {
@@ -1003,7 +1028,10 @@ export class ConversationRegistry {
     text: string,
     images: readonly UiImage[],
     streamingBehavior?: "steer" | "followUp",
+    submission?: { readonly author: MessageAuthor; readonly recheck: () => void },
   ): Promise<void> {
+    const recheck = captureOperationGuard(submission);
+    recheck();
     this.#assertAcceptingWork();
     const record = this.#required(conversationId);
     this.#assertInteractiveMutation(record);
@@ -1033,17 +1061,26 @@ export class ConversationRegistry {
     await new Promise<void>((resolve, reject) => {
       let accepted = false;
       let settled = false;
-      const options: PromptOptions = {
+      const options: RuntimePromptOptions = {
         ...(piImages.length === 0 ? {} : { images: piImages }),
         ...(streamingBehavior === undefined ? {} : { streamingBehavior }),
-        preflightResult: (success) => {
-          if (!success || settled) return;
+        preflightResult: (disposition) => {
+          if (settled) return;
+          if (disposition !== "started" && disposition !== "queued") {
+            settled = true;
+            reject(new AppError(ERROR_CODES.INVALID_PROMPT));
+            return;
+          }
           accepted = true;
           settled = true;
           resolve();
         },
+        submission: { submissionId: randomUUID(), author: Object.freeze(structuredClone(submission?.author ?? { kind: "unknown" as const })) },
       };
 
+      // Final ORIGINAL authority check and synchronous Pi handoff. No originating
+      // receipt is retained by SDK preparation, native queues or persistence.
+      recheck();
       const completion = record.runtime.prompt(text, options);
       void completion.then(
         () => {

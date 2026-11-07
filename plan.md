@@ -41,26 +41,45 @@ verification/documentation. Production currently remains single-user and unprote
    transport tracer bullet. Avoid more standalone adapters with no integration path.
 3. **TDD for behavior.** Start with the smallest failing case below, implement the
    minimum behavior, add failure/race cases, then refactor. Characterization tests in
-   task 1 record the pinned SDK's actual behavior; desired unsupported behavior must
-   remain an explicit blocker, not become an invented passing expectation.
+   task 1 record the pinned SDK's actual behavior; do not invent passing adapter
+   integration evidence. The characterized lack of a late SDK authorization hook is
+   not an admission blocker under the approved server-handoff policy.
 4. **Protect the action, not just dispatch.** Retain genuine original receipts across
-   waits, failed waits, cache publication, protected actions, and final delivery.
-   Execute detached admitted commands. A fresh grant after revoke/regrant cannot
+   server-side waits/validation (including failures), cache publication, protected
+   actions, and final delivery. Execute detached commands. For `prompt.submit`,
+   `prompt.steer`, and `prompt.followUp`, the final original session/workspace/live-
+   runtime/busy/job/fork-reservation check and synchronous Pi invocation are admission:
+   no async gap, and no originating-session reauthorization inside admitted SDK
+   execution or at queue consumption. Decoding, dispatch admission, and waiting in
+   server/socket queues are not accepted shared prompt work. All non-prompt read/
+   action/delivery checks remain unchanged. A fresh grant after revoke/regrant cannot
    validate old work. Intentional identity transitions retire only the relevant
    identity check, following existing executors.
-5. **Separate admitted shared work from requester delivery.** Once a run, queued
-   prompt, teardown, or mutation is admitted, revocation does not roll it back or
-   globally abort it. It prevents subsequent unadmitted actions and stale delivery.
-   Request-derived results keep their original checks; independent shared events
-   authorize each current recipient rather than inherit the submitter's session.
+5. **Separate admitted shared work from requester delivery.** After prompt handoff,
+   SDK input/image preparation, compaction, extension preparation, native queue
+   insertion/consumption, and model/tool execution may proceed despite membership/
+   session revocation, logout/expiry, or socket loss during Pi awaits. A provider call
+   or queue insertion may first occur after revocation: an explicit product tradeoff,
+   not a security failure. Admission is not ack, successful preflight/persistence, or
+   whole-run completion. Preserve native failures and explicit allowed abort/clear/
+   close/shutdown, ownership, busy-state, and lifecycle rules. Other admitted shared
+   teardown/mutations likewise are not rolled back. Deny subsequent unhanded work and
+   suppress stale requester ack/result/frame/image/search bytes using original checks.
+   Independent shared events authorize each current recipient, not the submitter's
+   session. Freeze submission ID/author at handoff; queues never need a new grant or
+   author. Exact correlation, durable metadata-before-publication, fault-safe cleanup,
+   crash-gap unknown, fork re-materialization, and native JSONL remain required.
 6. **Keep code small and explicit.** Reuse current services/executors; prefer a small
    exhaustive switch and explicit allowlist projections over a generic policy engine,
    executor framework, event bus, or arbitrary JSON filtering. Add abstractions only
    when a concrete repeated boundary justifies them. Do not combine unrelated cleanup
    or a broad dependency/SDK upgrade with security changes.
-7. **No product-policy changes.** Preserve 72-hour absolute sessions, two roles,
-   shared workspace conversations, admin-only configuration/jobs, sandbox-required
-   ordinary-user access, native Pi JSONL, and own-workspace agent tools.
+7. **Implement the approved policy, not a stronger one.** Preserve 72-hour absolute
+   sessions, two roles, shared workspace conversations, admin-only configuration/jobs,
+   sandbox-required ordinary-user access, native Pi JSONL, own-workspace agent tools,
+   and prompt admission at server handoff (rules 4–5; design §9.4). Do not require an
+   SDK patch/private admission hook merely for revocation, or silently move admission
+   to SDK preparation completion/core queue insertion.
 
 ## Test discipline
 
@@ -72,8 +91,12 @@ verification/documentation. Production currently remains single-user and unprote
   external-provider responses, not the policy decision or result being asserted.
 - Race tests use controlled barriers at actual IO/action boundaries, not sleeps.
   Pause, revoke/logout/change policy, release, then inspect files, queues, provider
-  requests, frames, and cleanup. Pair denials with permitted operations to exclude
-  broken-server/broken-worker false positives.
+  requests, frames, and cleanup. For prompts, distinguish barriers before server
+  handoff (deny stale invocation) from actual SDK preparation/queue barriers after
+  handoff (allow native continuation, including later queue/provider entry). Assert
+  authorized peer delivery and stale requester suppression in both queue and ordinary
+  cases. Pair denials with permitted operations to exclude broken-server/worker false
+  positives.
 - Use distinguishable canaries in two disjoint workspaces, two users, a same-workspace
   peer, an admin, and a zero-membership user. Also use duplicate conversation IDs
   across workspace histories and identical prompt text from different authors.
@@ -92,7 +115,7 @@ verification/documentation. Production currently remains single-user and unprote
 
 | Task | Slice | Depends on |
 |---|---|---|
-| 1 | Prove pinned-Pi admission/correlation seams | Existing runtime and smoke tests |
+| 1 | Characterize pinned-Pi handoff/correlation and failure seams | Existing runtime and smoke tests |
 | 2 | Authorized, persistently attributed ordinary/image prompt | 1 |
 | 3 | Authorized, attributed steering/follow-up queues | 2 |
 | 4 | Attribution across reopen, fork, rewind, extraction | 2–3 |
@@ -126,21 +149,26 @@ mock application whose security differs from production.
 
 ### Requirements
 
-Identify reliable before-action admission and exact submission-to-persisted-message
-correlation seams in the pinned `@earendil-works/pi-coding-agent@1.2.0`. Cover ordinary
-input, image-only input, steering/follow-up, cancellation, and forks before selecting
-an adapter design.
+Use the approved server check-and-synchronous-Pi-handoff admission boundary; identify
+exact submission-to-persisted-message correlation and failure/publication seams in
+pinned `@earendil-works/pi-coding-agent@1.2.0`. Cover ordinary/image-only input,
+steering/follow-up, cancellation, and forks before selecting a small adapter design.
+The existing characterization explains why `preflightResult` is not an authorization
+hook; the absence of an SDK-internal before-action hook no longer blocks admission.
+Exact-object/native-entry-ID probes do not prove the complete production adapter.
 
 ### Acceptance criteria and concrete tests
 
 - With synthetic model streaming and real session files, record the order of async
   input processing, queue insertion, user-message append, `preflightResult`, provider
-  dispatch, and browser-relevant events. Demonstrate why a post-acceptance callback
-  cannot prevent an earlier protected action.
+  dispatch, and browser-relevant events relative to the application's earlier handoff.
+  Retain evidence that `preflightResult` cannot veto earlier SDK work; under this
+  policy such work is already admitted, not an authorization defect.
 - Submit identical text as A's follow-up and B's steering input. Identify each exact
   SDK message object/token and canonical persisted entry ID despite overtaking.
-- Clear or abort queued A, then submit identical B; prove the observable identity is
-  distinct and no abandoned queue association transfers to B.
+- Clear queued A, then submit identical B; prove the observable identity is distinct
+  and no abandoned association transfers. Characterize abort separately: it is not
+  native queue clearing, and legitimately retained inputs keep their own identities.
 - Fork before an attribution custom row that refers to a retained message; inspect
   the actual new JSONL to establish what Pi keeps and omits.
 - Native `custom` metadata is absent from actual model request content, unlike a
@@ -152,17 +180,22 @@ an adapter design.
    pinned runtime and controlled model IO; inspect installed SDK source/types.
 2. Exercise success, rejection, async preflight, queued consumption, abort, replacement,
    append faults, and fork behavior. Capture only test identities, never credentials.
-3. Record a short compatibility decision with the smallest usable adapter seam and
-   the precise prompt/queue admission linearization point.
-4. If the seam is insufficient, isolate and prove a minimal compatibility patch with
-   smoke tests before tasks 2–3. Escalate a necessary SDK change explicitly.
+3. Record the smallest usable correlation/fault-handling seams, separating application
+   admission at final check-and-handoff from later native core queue insertion and
+   preflight dispositions. Keep original characterization findings as evidence.
+4. Identify remaining exact-correlation, lifecycle, failure/publication, and queue
+   integration proofs for tasks 2–3. No SDK patch/private admission hook is required
+   merely for revocation. Escalate only a demonstrated missing implementation seam,
+   not a speculative compatibility patch or broad upgrade prerequisite.
 
 ### Constraints
 
 Do not correlate by text, timestamps, queue length alone, or a global latest author.
 Do not modify installed `node_modules` as the shipped solution. Do not weaken the
-requirements or silently upgrade the SDK. This task is complete only with a proven
-implementation seam or an explicit blocking decision, not a speculative interface.
+requirements or silently upgrade the SDK. Characterization and a policy-compatible
+adapter decision are not completion of runtime integration. Keep any real unresolved
+correlation/fault-handling proof explicit; the superseded late-admission-hook decision
+is not an approval blocker for tasks 2–3.
 
 ## Task 2 — Submit one authorized prompt with durable user attribution
 
@@ -170,20 +203,30 @@ implementation seam or an explicit blocking decision, not a speculative interfac
 
 ### Requirements
 
-Execute `prompt.submit` from a genuine `CommandAuthorization` admission through
-registry/runtime preflight, persistence, normalized events, and ack. Include text,
-text-plus-image, and images-only prompts. Construct submission ID and author snapshot
-server-side; persist versioned native custom metadata targeting the exact user entry.
+Execute `prompt.submit` from a genuine detached `CommandAuthorization` receipt through
+final server checks, synchronous Pi handoff, native preparation/persistence, normalized
+events, and ack. Include text, text-plus-image, and images-only prompts. Dispatch
+admission is not shared-work admission: after server-side waits/validation, recheck
+original session/workspace and exact live-runtime/busy/job/fork-reservation authority,
+then invoke Pi without an async gap. Freeze server submission ID/author at handoff;
+persist versioned native custom metadata targeting the exact user entry. Do not
+reauthorize the originating session during admitted SDK preparation/execution.
 
 ### Acceptance criteria and concrete tests
 
 - Alice submits a prompt in her sandboxed workspace. The actual user JSONL entry,
   attribution row, live normalized message, and reloaded snapshot agree on entry ID,
   submission ID, user ID, and submission-time username. The model sees no metadata.
-- Revoke/regrant Alice while async input/image preflight is blocked before admission:
-  no prompt is enqueued, persisted, or dispatched to the provider.
-- Revoke Alice immediately after admission: shared work can complete and Bob, still
-  a member, sees Alice's persisted author; Alice receives no stale ack or result.
+- Block server-side waiting/validation before handoff, revoke/regrant Alice (also test
+  logout/expiry, runtime replacement, busy/job/fork-reservation changes), then release:
+  the original receipt denies invocation; no Pi queue entry, user append, or provider
+  request occurs. Pair with an authorized positive control.
+- Invoke real Pi, then block actual SDK input/image or extension preparation; revoke
+  Alice, release, and allow admitted work to finish natively. A provider call may
+  begin after revocation. Bob, still authorized, sees Alice's persisted author via
+  independently checked shared events; Alice gets no stale ack/result/frame or later
+  image/search bytes. Cover membership/session revocation, logout/expiry, and socket
+  loss, and deny subsequent new unhanded submissions.
 - Reject a forged author/submission/principal field through the closed command schema.
   A malformed image or failed preflight leaves no association that labels a later input.
 - Inject attribution append failure: do not publish a successfully attributed message
@@ -192,12 +235,15 @@ server-side; persist versioned native custom metadata targeting the exact user e
 
 ### Steps
 
-1. Write the happy-path real-Pi persistence test, then the before/after admission races.
-2. Add the small shared `MessageAuthor` contract and bounded versioned metadata parser
+1. Write failing happy-path real-Pi persistence and before-handoff denial tests, then
+   after-handoff revocation tests at actual SDK preparation barriers (not fake hooks).
+2. Reuse the shared `MessageAuthor` contract; add a bounded versioned metadata parser
    plus exact-ID author map. Invalid, duplicate, conflicting, or dangling metadata
    resolves deterministically to `unknown`, with private value-safe diagnostics.
-3. Implement the SDK adapter from task 1 and a bounded prompt executor. Put synchronous
-   original-receipt checks at the real action seam, including failed preflight paths.
+3. Implement the bounded prompt executor and exact-correlation adapter informed by
+   task 1. Recheck original authority after server-side waits/validation, including
+   failed paths; synchronously hand off to Pi with frozen submission identity. Do not
+   put an originating-session guard in SDK preparation, append, or provider execution.
 4. Integrate serialization/event publication after required attribution persistence;
    return the original final-delivery check with the ack/result.
 5. Refactor only duplicated boundary logic; retain image limits, busy/job ownership,
@@ -205,9 +251,12 @@ server-side; persist versioned native custom metadata targeting the exact user e
 
 ### Constraints
 
-Preflight acceptance is not whole-run completion. Attribution failure must fail the
-submission rather than knowingly accept an unattributed new message. Separate JSONL
-appends are not a transaction: document the crash gap and recover unknown safely.
+Handoff admission is not preflight acceptance, ack/success, or whole-run completion.
+Do not force malformed/preflight-failed/cancelled input to succeed. Establish required
+attribution setup before handoff; later attribution failure must fail the submission
+and suppress attributed success, not silently accept an unattributed new message.
+Separate JSONL appends are not a transaction: document the crash gap and recover unknown
+safely. Native failure conversion does not prove durable success; own the fault result.
 Keep metadata out of dialogue text, tool arguments, model context, and worker state.
 
 ## Task 3 — Preserve authorization and authors through steering/follow-up queues
@@ -217,8 +266,10 @@ Keep metadata out of dialogue text, tool arguments, model context, and worker st
 ### Requirements
 
 Apply task 2's explicit identity to `prompt.steer` and `prompt.followUp`, preserving
-separate queue ordering and immutable author snapshots through acceptance, consumption,
-abort, queue clearing, runtime replacement, and socket disappearance. Pending wire
+separate queue ordering and handoff-frozen submission IDs/author snapshots through SDK
+preparation, queue insertion/consumption, abort, clearing, runtime replacement, and
+socket disappearance. Admission precedes native queue insertion; the original session
+is not reauthorized inside admitted SDK work or at consumption. Pending wire
 representations carry the same author as the eventual user message.
 
 ### Acceptance criteria and concrete tests
@@ -226,11 +277,19 @@ representations carry the same author as the eventual user message.
 - While a real Pi run is streaming, Alice queues follow-up `same`, Bob queues steer
   `same`, and Alice queues another steer. Controlled model/tool turns consume them in
   SDK order; each persisted entry and pending/live view retains its correct author.
-- Revoke before queue insertion: nothing enters the queue. Revoke after insertion:
-  already-admitted input remains eligible to run for remaining members with its
-  original author, even after its originating socket disconnects.
+- Revoke during a server/socket wait before steer/follow-up handoff: no Pi invocation
+  or queue insertion. Revoke/regrant cannot revive the original receipt.
+- After handoff, block actual SDK preparation before native queue insertion, revoke,
+  then release: input may enter the queue after revocation with its frozen ID/author.
+  Separately revoke after insertion but before consumption: input remains eligible
+  under native queue/cancellation rules without originating-session reauthorization
+  or a new grant/author. Bob receives shared pending/live events under current access;
+  Alice gets no stale ack/result/frame/image/search bytes, even after socket loss.
+  Subsequent new unhanded steer/follow-up requests are denied.
 - Abort/clear/replace with pending inputs, then submit the same text as another user:
-  no old author leaks, no stale pending entries remain, and adapter state is bounded.
+  no old author leaks and adapter state is bounded. Preserve native abort-versus-clear
+  semantics: retained inputs keep their identity; abandoned inputs leave no stale
+  pending association or author available to label another submission.
 - A failed queue/preflight operation and image-only queued inputs obey the same
   correlation and cleanup rules; job-owned/busy/fork-reserved mutations remain denied.
 
@@ -239,17 +298,21 @@ representations carry the same author as the eventual user message.
 1. Add deterministic streaming tests for steering overtaking follow-up and duplicate
    text, checking persisted IDs rather than just visible text order.
 2. Extend the adapter's explicit submission lifecycle and pending queue serialization;
-   capture author at queue admission, not at later consumption.
-3. Check original access at insertion, then treat accepted queue work as shared work.
-   Preserve per-request checks only for later requester completion/delivery.
+   freeze ID/author at server handoff, never at native insertion or later consumption.
+3. Check original authority immediately before synchronous Pi handoff after server-side
+   waits/validation; then treat SDK preparation and queue work as admitted shared work.
+   TDD both before-handoff denial and revocation during actual preparation, later
+   insertion, and consumption. Retain original requester checks for completion/delivery.
 4. Implement cleanup on every SDK terminal/clear/replacement path established in task 1.
 5. Run prompt/abort/runtime regression tests and simplify common prompt handling.
 
 ### Constraints
 
-No reauthorization by the departed submitter at consumption that silently cancels
-already-admitted shared input. No ambient author, text-based queue matching, or new
-collaboration locks. Retain synchronous-void guard validation and exact live identity.
+No originating-session reauthorization during admitted preparation/insertion/consumption
+that silently cancels shared input. Admission does not override native failures or
+explicit allowed abort/clear/close/shutdown, ownership, busy-state, or lifecycle rules.
+No ambient author, text-based queue matching, or new collaboration locks. Retain
+synchronous-void server guard validation and exact live identity at handoff.
 
 ## Task 4 — Preserve attribution across history, branches, and search extraction
 
@@ -494,8 +557,12 @@ Replace every application send/broadcast, including errors and shutdown notices.
 - Real logged-in sockets exercise every command for admin, assigned user, disjoint
   user, and no-membership user with a known allowed/denied outcome. Include a same-
   workspace member deleting another author's conversation and users reading job output.
-- A command waiting behind socket work is reauthorized before execution; a queued
-  revoke/regrant, same-record runtime replacement, or job-owner change cannot reuse it.
+- A command waiting behind server/socket work retains its original receipt and is
+  rechecked before protected execution; revoke/regrant, same-record runtime replacement,
+  busy/job-owner or fork-reservation changes cannot revive stale prompt handoff. After
+  the final synchronous Pi handoff, SDK preparation/insertion/consumption is admitted
+  shared work, not a new originating-session action check. Exercise both sides with
+  real sockets, authorized peer events, and stale requester suppression.
 - Register, stream, rename, close, fork, rewind, refresh history, and update jobs:
   only appropriate workspace/admin recipients receive projected frames. Untouched
   workspaces' clients see none of their canary content or identifying metadata.
@@ -516,6 +583,8 @@ Replace every application send/broadcast, including errors and shutdown notices.
 4. Remove raw application `socket.send`, unqualified broadcasts, and reachable legacy
    dispatch paths; retain low-level writes only behind the authorized transport.
 5. Preserve shared refresh/search invalidation and the trusted job-abort subscription.
+   Route prompt families through tasks 2–3's final server check-and-handoff, not a
+   reauthorization callback in admitted Pi preparation or queue consumption.
 
 ### Constraints
 
@@ -616,8 +685,12 @@ stranding clients indefinitely or automatically retrying destructive commands.
 ### Acceptance criteria and concrete tests
 
 - Remove Alice while two of her device sessions subscribe to a conversation/history:
-  both lose those subscriptions and queued bytes; Bob remains subscribed and the
-  shared run/accepted queue continues. Other device sessions are not logged out.
+  both lose those subscriptions and queued outbound bytes; Bob remains subscribed.
+  Prompt work already handed to Pi continues subject to native failure/cancellation,
+  even if blocked SDK preparation only inserts into a Pi queue or begins provider IO
+  after revocation. Do not confuse an unhanded server/socket command with accepted
+  Pi work. Verify frozen author/ID, independent Bob delivery, no stale Alice bytes,
+  and denial of subsequent unhanded requests. Other device sessions are not logged out.
 - Revoke/regrant while a result is buffered: the old result never revives; a newly
   requested safe read can succeed. Empty/multi-workspace views are also invalidated.
 - A minimal notice and fresh filtered list expose no revoked workspace names, paths,
@@ -637,7 +710,9 @@ stranding clients indefinitely or automatically retrying destructive commands.
 3. Define how pending requests settle on access change (safe correlated failure when
    deliverable, or connection reset/resync), without delivering stale details.
 4. Exercise deterministic backpressure, reentrant notification, disconnect/reconnect,
-   policy-readiness failure, and idempotent listener disposal.
+   policy-readiness failure, and idempotent listener disposal. Include logout/expiry
+   during actual post-handoff SDK preparation and before native queue consumption;
+   suppress requester delivery without inserting originating-session execution guards.
 
 ### Constraints
 
@@ -791,7 +866,9 @@ state and select an accessible workspace or the empty state without replaying mu
   the shared runtime, not hiding a personal tab.
 - Revoke Alice while a search preview/image/state fetch is pending: affected content,
   drafts, selection, previews, and object URLs clear; late completions cannot restore
-  them. Bob still sees the ongoing shared run and Alice's admitted messages.
+  them. Bob still sees the shared run and Alice's admitted messages, even if actual
+  SDK preparation or native queue insertion/consumption happens only after handoff
+  and revocation. An unhanded pending server/socket command remains denied.
 - Conservative resync settles pending UI work without duplicating prompts, jobs,
   deletes, forks, or rewinds; an allowed read can be explicitly refreshed.
 
@@ -825,7 +902,9 @@ credential-path attacks after auth integration. Validate supported platform inst
 - An admin, two disjoint users, a same-workspace peer, and a zero-membership user run
   the complete route/command/event matrix against production startup. Canary workspace
   names, paths, transcript text, images, jobs, diagnostics, and author metadata do not
-  leak into unauthorized frames, bodies, provider calls, or ordinary-user workers.
+  leak into unauthorized frames/bodies or out-of-scope provider/worker inputs. Prompt
+  provider/tool work admitted at handoff may begin after submitter revocation within
+  its workspace/runtime scope; do not misclassify that permitted work as a leak.
 - With real pgvector lexical/vector candidates, duplicate IDs and revoked cached
   cursors cannot cross scopes. Barrier-controlled reranking/final-HTTP races suppress
   stale results and scoped counts, not merely final visible excerpts.
@@ -837,10 +916,16 @@ credential-path attacks after auth integration. Validate supported platform inst
   readable. Hash/cookie/CSRF canaries stay out of workers/model/reranker content.
 - Repeated revoke/regrant, blocked buffers, logout/expiry, shared run continuation,
   queue attribution, runtime replacement, and shutdown release resources without
-  cross-user delivery or author contamination.
+  cross-user delivery or author contamination. Prove before-handoff denial and
+  after-handoff revocation during actual SDK preparation, later queue insertion and
+  consumption: preserve native outcomes and frozen attribution, allow peer delivery,
+  suppress stale requester ack/result/frame/image/search bytes. No SDK admission
+  patch/private hook is required merely for revocation; attribution/fault-handling
+  and the supported native/platform proofs below remain required.
 - Native Argon2 install/hash/login and the application smoke path run on the supported
-  Node 22 baseline and deployment architectures, including arm64 where supported.
-  Architecture-policy tests alone are not evidence of arm64 native installation.
+  Node 22 baseline on Linux x86_64, the only supported deployment architecture.
+  ARM64 is out of scope and is not a release gate. Existing cross-architecture policy
+  tests may remain as regression checks; they do not create a support commitment.
 
 ### Steps
 
@@ -884,9 +969,11 @@ Remove obsolete claims that all accepted clients are administrators.
   login. Rollback uses a compatible backup and protected deployment, not an exposed
   unauthenticated old binary on the upgraded database.
 - Docs accurately explain stable IDs, exact username/password rules, restart-required
-  account changes, 72-hour absolute expiry, per-device logout, revocation limits,
-  shared destructive actions, job authors, unknown/crash-gap labels, and editable,
-  unsigned metadata limitations.
+  account changes, 72-hour absolute expiry, per-device logout, and revocation limits:
+  final check-and-Pi-handoff admits prompt work, not ack or SDK preparation completion;
+  provider/queue work may start after revocation but stale requester bytes are withheld.
+  Also explain shared destructive actions, job authors, unknown/crash-gap labels, and
+  editable, unsigned metadata limitations.
 
 ### Steps
 
@@ -922,7 +1009,11 @@ security bypass remains, and publish an acceptance-to-evidence map for design se
 - Static call-site review plus production request tests find no reachable raw browser
   search service, unguarded dispatcher, anonymous construction fallback, implicit
   broadcast audience, leaked parent receipt, or unguarded final application send.
-- Each design acceptance item points to a concrete test/scenario and current result.
+- Each design acceptance item points to a concrete test/scenario and current result,
+  including denial before handoff, allowed revocation during actual SDK preparation
+  and queue insertion/consumption after handoff, authorized peer delivery, and stale
+  requester suppression. Historical characterization is not complete adapter evidence;
+  the superseded SDK admission-patch decision is not a release prerequisite.
   Missing environment/platform evidence is visible and blocks the corresponding
   release claim; old checkpoint counts are not copied forward as proof.
 - Remaining changes are focused and readable; no dead parallel auth path, speculative
@@ -951,7 +1042,9 @@ security bypass remains, and publish an acceptance-to-evidence map for design se
    startup, mount, image, or authorization change; rerun affected browser race tests
    after client-state/protocol changes.
 3. Audit production call sites and error/log output, trace each frame audience and
-   each side-effect admission, and remove dead legacy integration branches.
+   each side-effect admission, and remove dead legacy integration branches. Confirm
+   prompt final checks and synchronous handoff have no async gap, no later originating-
+   session execution/consumption guards, and unchanged original delivery checks.
 4. Finalize `checkpoint.md`, `docs/auth-implementation.md`, and the release evidence
    map with actual commands/results, remaining blockers, and operator rollout steps.
 
@@ -966,7 +1059,10 @@ authorize deployment or service restart.
 
 All tasks have their concrete acceptance evidence; production requires valid account
 and origin configuration; every browser read/action/delivery is authenticated and
-correctly scoped; revocation suppresses stale delivery without corrupting shared work;
-exact user/job attribution survives native persistence and branch operations; browser
-state respects role/session/access changes; and operators can deploy, back up, and
+correctly scoped; prompts are admitted at the final original-authority check and
+synchronous Pi handoff, not SDK preparation completion or native queue insertion;
+revocation denies unhanded work and suppresses stale delivery without corrupting
+admitted shared execution; exact user/job attribution survives native persistence
+and branch operations; browser state respects role/session/access changes; and
+operators can deploy, back up, and
 recover using the verified documented procedure. No anonymous compatibility path remains.

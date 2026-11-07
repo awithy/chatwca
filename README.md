@@ -1,30 +1,32 @@
 # ChatWCA
 
-ChatWCA is a single-user, self-hosted web interface for the [Pi coding agent](https://pi.dev/). It brings workspace-based conversations, scheduled prompts, and optional sandboxing and conversation search to the browser while preserving Pi's native session format.
+ChatWCA is a self-hosted, shared-workspace web interface for the [Pi coding agent](https://pi.dev/). It brings workspace-based conversations, scheduled prompts, and optional sandboxing and conversation search to the browser while preserving Pi's native session format.
 
 ![ChatWCA web interface showing workspaces, conversations, and a Pi coding session](docs/assets/chatwca-interface.png)
 
 ## Features
 
+- **Authenticated shared workspaces** with admin/user roles, explicit memberships, and persistent message-author labels.
 - **Workspace-based conversations** with persistent history, editable titles, images, forks, and rewinds.
 - **Optional Linux sandboxing** with read-only or read-write mounts and administrator-defined network policies.
 - **Scheduled jobs** for recurring prompts, with optional trusted pre/post scripts.
 - **Conversation search** with local hybrid retrieval, optional provider reranking, and opt-in agent history tools.
 - **Extensible tools** through Brave Search and per-workspace HTTP integrations.
 
-> **Deployment model:** ChatWCA has no built-in authentication or per-client roles. Use it locally or behind an authenticated reverse proxy. Every accepted client has full application authority. Run only one ChatWCA server process per data/Pi state directory set.
-
-Built-in authentication is being implemented incrementally. The first increment adds server-side primitives and `npm run auth:hash`, but **does not yet protect application routes or WebSockets**. See [implementation progress and helper usage](docs/auth-implementation.md).
+> **Breaking deployment change:** application accounts and a canonical public origin are mandatory; there are no default credentials or anonymous-admin fallback. Use HTTPS behind an mTLS-enforcing reverse proxy, with an isolated backend. Certificate access does not replace application login. Run exactly one ChatWCA server per data/Pi state set.
+>
+> **Release gate:** this shared-tree implementation is not approval for multi-user exposure. Complete the [operator walkthrough and target-host release checklist](docs/auth-operations.md#release-evidence-and-remaining-gates) before deployment. See [implementation evidence](docs/auth-implementation.md) for integrated versus pending boundaries.
 
 ## Requirements
 
+- **Linux x86_64** (the supported deployment target; ARM64 is not supported).
 - **Node.js 22.19.0+** and npm.
 - **Stable Rust/Cargo** to build the native network helper; both `npm run dev` and `npm run build` include this step.
 - A Pi-supported host with a configured model provider and credentials available to the server user.
 - Read/search access to workspace directories and write access to ChatWCA data, Pi state, and any writable mounts or workspace-local session stores.
 - Network access to configured remote model providers and tools.
 
-Workspace sandboxing additionally requires Linux x86-64 or arm64, unprivileged user/network namespaces, Bubblewrap 0.6.1+, `/usr/bin/node` 22.19.0+, Bash, and ripgrep. See the [sandbox runbook](docs/bubblewrap-operations.md) and [managed-egress runbook](docs/network-sandbox-operations.md) before enabling these features. Both are disabled by default.
+Workspace sandboxing additionally requires unprivileged user/network namespaces, Bubblewrap 0.6.1+, `/usr/bin/node` 22.19.0+, Bash, and ripgrep. See the [sandbox runbook](docs/bubblewrap-operations.md) and [managed-egress runbook](docs/network-sandbox-operations.md) before enabling these features. Both are disabled by default.
 
 ## Quick start
 
@@ -34,12 +36,21 @@ Run commands from the repository root:
 npm ci
 npx pi --list-models
 npm run build
+```
+
+Before starting, follow [account setup](docs/auth-operations.md#first-install-account-setup): generate a hash with `npm run --silent auth:hash` (hidden interactive prompt), write a restrictive-permission account JSON outside the repository/workspaces, then configure the mandatory settings. There are no working example passwords or account files.
+
+```sh
+CHATWCA_USERS_FILE=/absolute/operator-controlled/auth/users.json \
+CHATWCA_PUBLIC_ORIGIN=http://127.0.0.1:8787 \
 CHATWCA_HOST=127.0.0.1 npm start
 ```
 
-Open **http://127.0.0.1:8787**. `npm start` uses the existing production build; it does not build first.
+Open **http://127.0.0.1:8787** and log in. This HTTP setup is for local loopback development only; production requires HTTPS/mTLS. `npm start` uses the existing production build; it does not build first. Existing and new workspaces have no user memberships until an admin assigns them.
 
 `npm ci` installs the pinned Pi SDK (**1.2.0**) and its local CLI. A global Pi installation is not required. Configure providers, credentials, and defaults through Pi; ChatWCA has no browser model or credential settings.
+
+> **Dependency boundary:** the locked npm graph audits clean after narrow security updates, but overrides apply to ChatWCA's unbundled SDK, not Pi1.2.0's prebundled CLI/RPC code. The `npx pi` commands in this README launch that bundled CLI and are **not security-approved by the clean audit**; do not use them with untrusted networks/packages. See [dependency updates and remaining artifact review](docs/dependency-updates.md). Release remains blocked.
 
 ### Model selection
 
@@ -50,14 +61,18 @@ Restart ChatWCA after changing the global default. See the [SDK integration note
 ### Development
 
 ```sh
-npm run dev
+CHATWCA_USERS_FILE=/absolute/operator-controlled/auth/users.json \
+CHATWCA_PUBLIC_ORIGIN=http://127.0.0.1:5173 \
+CHATWCA_HOST=127.0.0.1 npm run dev:server
+# In a second terminal:
+npm run dev:web -- --host 127.0.0.1
 ```
 
-Open **http://127.0.0.1:5173**. This starts Vite on port `5173` and the backend on port `8787`, both bound to `0.0.0.0` by default. The Vite proxy targets `127.0.0.1:8787`; keep the backend reachable there. Use only on a trusted network.
+Build the sandbox worker/native helper first with `npm run build:network-helper && npm run build:sandbox-worker` (the combined `npm run dev` normally does this). Open **http://127.0.0.1:5173** (not `localhost` if the configured origin uses `127.0.0.1`). The Vite proxy targets `127.0.0.1:8787` and must preserve browser-facing Host/Origin for auth. Vite's default host is `0.0.0.0`; isolate its listener or override it explicitly. Never expose the development server publicly.
 
 ### systemd
 
-The supplied [service unit](systemd/chatwca.service) targets this checkout and the `adrian` user. Adjust its user and paths for your deployment, and ensure `/usr/bin/node` meets the version requirement. Build before installing:
+The supplied [service unit](systemd/chatwca.service) uses a dedicated `chatwca` account, `/opt/chatwca`, and required `/etc/chatwca/chatwca.env`. Create/review these paths, the account file, and the [HTTPS/mTLS proxy](deploy/nginx/chatwca.conf.example) before installing; see the [deployment runbook](docs/auth-operations.md#production-service-and-proxy). Ensure `/usr/bin/node` meets the version requirement. Build before installing:
 
 ```sh
 npm ci
@@ -71,23 +86,26 @@ After updates, reinstall dependencies, rebuild, and restart the service. Inspect
 
 ## Workspaces and conversations
 
-1. Open **Manage workspaces → Add**.
+1. Log in as an admin and open **Manage workspaces → Add**.
 2. Enter a name and an existing directory on the **server**. An absolute path is recommended.
 3. Optionally enable **Store sessions in this workspace** to use `<workspace>/.chatwca/sessions` instead of Pi's default store. This choice cannot be changed later.
 4. Choose the security profile and any available mounts, network policy, or optional tools.
-5. Select the workspace, then create a conversation or open one from its history.
+5. Assign configured `user` accounts only to usable **sandboxed** workspaces. Admins need no memberships. Remove all members before switching to unrestricted tools.
+6. Select the workspace, then create a conversation or open one from its history. Users see only assigned sandboxed workspaces; a zero-membership account sees an empty state.
 
 ChatWCA does not discover workspaces automatically. Workspace definitions persist, but the browser's selected workspace resets on a full page reload. Session history is loaded for the selected workspace, not scanned globally at startup.
 
 Use **Workspace Info** to review effective policies and access grants. Close all live conversations before changing a workspace's path, mounts, security/network policy, or tool access. Removing a workspace unregisters its metadata only; files and Pi sessions remain. Delete any scheduled jobs referencing it first.
 
-**Fork** preserves the source conversation. **Rewind** replaces it with a fork and permanently deletes the source after successful fork creation. Closing a conversation only releases its runtime; it does not delete persisted history.
+Conversations are shared, not private to their author. Membership grants the workspace's entire visible history, images, job output, and current activity; review historical disclosure before assigning members. Any member may delete, rename, abort, fork, or rewind a conversation subject to runtime/job constraints. **Fork** preserves the source. **Rewind** replaces it with a fork and deletes the source after successful creation. Closing releases a **shared runtime**, not a personal tab; persisted history remains.
+
+User messages carry submission-time usernames, job prompts carry job-name snapshots (including **Run now**), and legacy/external/crash-gap messages display **Unknown user**. Native JSONL author metadata is editable and unsigned, not an audit trail. See [attribution and revocation limits](docs/auth-operations.md#sessions-revocation-and-shared-work).
 
 ## Optional capabilities
 
 ### Scheduled jobs
 
-Use **Jobs** to run saved prompts at fixed intervals or daily in an explicit timezone. Jobs run without connected browsers and create persistent conversations using the workspace's current policy. **Run now** does not alter the recurring schedule.
+Admins use **Jobs** to run saved prompts at fixed intervals or daily in an explicit timezone. Jobs run without connected browsers and create persistent conversations using the workspace's current policy. **Run now** does not alter the recurring schedule.
 
 Overlapping occurrences of the same job are skipped. After restart, unfinished attempts become `interrupted`, and each overdue enabled job receives at most one catch-up attempt. Jobs share the live-conversation limit with interactive work.
 
@@ -95,7 +113,7 @@ Optional pre/post scripts run **outside the sandbox**, with the service user's h
 
 ### Conversation search
 
-**Global Search** supports all-workspace or single-workspace queries, excerpts, and navigation to matching messages. It requires PostgreSQL 17 with pgvector, local Ollama embeddings, and `CHATWCA_SEARCH_MODE=optional`. Search is disabled by default; provision the database and run explicit migrations before enabling it.
+**Global Search** supports queries, excerpts, and navigation across the caller's currently authorized workspaces (all registered workspaces for admins; assigned sandboxed workspaces for users). No memberships means no results, not global access. Refresh/rebuild and job/config diagnostics are admin-only. It requires PostgreSQL 17 with pgvector, local Ollama embeddings, and `CHATWCA_SEARCH_MODE=optional`. Search is disabled by default; provision the database and run explicit migrations before enabling it.
 
 Retrieval is local. Optional Pi reranking is enabled by default and may send queries and excerpts to the configured provider; turn it off to keep search requests local. Search outages do not prevent chat or job startup.
 
@@ -122,7 +140,10 @@ cp .env.example .env
 
 | Variable | Application default | Purpose |
 |---|---|---|
-| `CHATWCA_HOST` | `0.0.0.0` | HTTP/WebSocket bind address; prefer `127.0.0.1` behind a proxy. |
+| `CHATWCA_USERS_FILE` | **required** | Startup-loaded version-1 account JSON; relative to the working directory if not absolute. |
+| `CHATWCA_PUBLIC_ORIGIN` | **required** | Canonical browser-facing HTTP(S) origin, no path/query/fragment/credentials. HTTP is loopback development only. |
+| `CHATWCA_COOKIE_SECURE` | derived from origin | Literal `true`/`false`; HTTPS always requires `true`. Proxy-to-backend HTTP does not disable Secure cookies. |
+| `CHATWCA_HOST` | `0.0.0.0` | HTTP/WebSocket bind address; set `127.0.0.1` behind a proxy. |
 | `CHATWCA_PORT` | `8787` | HTTP/WebSocket port. |
 | `CHATWCA_DATA_DIR` | `./data` | SQLite data directory, relative to the server's working directory. |
 | `CHATWCA_MAX_LIVE_CONVERSATIONS` | `8` | Shared runtime limit; idle runtimes may be evicted, active ones are not. |
@@ -139,8 +160,10 @@ Configuration is startup-only. Consult [.env.example](.env.example) and the feat
 
 ## Security
 
-- **Protect the listener.** Prefer loopback binding behind a reverse proxy requiring client certificates (mTLS) for HTTP and WebSocket connections. Preserve the browser-facing `Host` header and proxy `/ws` upgrades. Same-origin checks are not authentication; direct LAN access requires firewall isolation.
-- **Choose authority deliberately.** Unrestricted tools have the service user's full host authority. Sandboxing limits coding tools, not browser access or per-conversation CPU, memory, process, disk, or bandwidth usage. Accepted clients can configure mounts to non-protected directories accessible to the service user.
+- **Protect the listener.** Require HTTPS/mTLS for HTTP and WebSocket proxy paths; isolate the backend on loopback or a private/firewalled network. Preserve browser-facing `Host`, `Origin`, cookies and upgrades. Do not enable blanket `trust proxy` or derive account identity from certificate/forwarded headers.
+- **Require application login.** Cookies are host-only, HttpOnly, SameSite=Strict, and Secure for HTTPS. Sessions have a 72-hour absolute lifetime without sliding refresh; restart discards them. Logout revokes only the current browser/device token. HTTP mutations require exact Origin and in-memory `X-CSRF-Token`; no permissive CORS.
+- **Choose authority deliberately.** Admins are trusted operators. Only admins configure workspaces, mounts, members and jobs. Unrestricted tools have the service user's full host authority, so ordinary-user access requires usable sandboxing. Sandboxing does not provide per-user CPU, memory, process, disk, or bandwidth quotas or contain a malicious admin/host operator.
+- **Understand revocation.** Revoke denies new unhanded work and stale requester delivery; it cannot recall downloaded bytes. Final original-authority check plus synchronous Pi invocation admits shared prompt work. SDK preparation, queue insertion/consumption and provider/tool execution may start or continue after logout, expiry, revocation or disconnect; there is no originating-session recheck inside admitted SDK work.
 - **Treat mounts as data grants.** Read-only mounts disclose content to tools and models; read-write mounts also permit changes outside the workspace. Sandboxing still permits workspace and `.git` modifications.
 - **Understand network boundaries.** Isolated sandbox tools have no network access. Managed egress permits only administrator-defined public destinations through filtered proxies; it is not data-loss prevention. Allowed destinations can receive readable content and return untrusted code or data.
 - **Account for parent-owned capabilities.** Model requests, Brave Search, HTTP tools, history tools, and trusted job hooks operate outside the sandbox's network boundary. Sandboxed runtimes disable arbitrary Pi extensions, extension-only providers, skills, and prompt packages.
@@ -165,9 +188,9 @@ For a consistent file-copy backup, stop ChatWCA and copy:
 1. The entire `CHATWCA_DATA_DIR`.
 2. Pi's configured agent/session directory.
 3. Every workspace-local `.chatwca/sessions` directory.
-4. The deployment `.env`, HTTP-tool catalog, and any other administrator-managed configuration or scripts.
+4. The account JSON (`CHATWCA_USERS_FILE`), deployment `.env`/service configuration, HTTP-tool catalog, trusted scripts, and proxy/mTLS configuration (including separately protected keys as required by your recovery policy).
 
-SQLite uses WAL mode: copying only `chatwca.sqlite` while running is not a safe backup. Restore while stopped. Job metadata alone cannot restore generated conversations.
+SQLite uses WAL mode: copying only `chatwca.sqlite` while running is not safe. Restore the compatible whole set while stopped, preserve permissions, and require fresh login: in-memory login sessions are not backup data. Job metadata alone cannot restore generated conversations. Never run the old unauthenticated binary publicly against upgraded state; see [migration, backup, restore and rollback](docs/auth-operations.md#migration-backup-restore-and-rollback).
 
 `SIGINT` or `SIGTERM` initiates bounded graceful shutdown, stops job admission, aborts active work, and closes runtimes and storage. A browser disconnect does not stop server-side runs.
 
@@ -178,7 +201,10 @@ SQLite uses WAL mode: copying only `chatwca.sqlite` while running is not a safe 
 | `model_unavailable` | Run `npx pi --list-models` as the service user with the same environment; verify Pi's global default and credentials, then restart. Unset `PI_OFFLINE` for remote providers. |
 | Workspace unavailable | Restore access to the registered server path, or close its live conversations and edit the path. |
 | `live_runtime_limit` | Wait for or abort active work, close conversations, or raise the limit and restart. |
-| WebSocket `403` or reconnects | Use the same scheme/host/port for the UI and WebSocket; preserve `Host` and upgrade headers through the proxy. |
+| Login/WS `403` | Match `CHATWCA_PUBLIC_ORIGIN` exactly (scheme/host/port), preserve browser-facing Host/Origin and upgrades, and check CSRF on HTTP mutations; do not weaken checks. |
+| `401` or WS close `4401` | Session expired/revoked, restart, or cookie policy mismatch; log in again. Check Secure/host-only cookie behavior at the public HTTPS origin. |
+| WS close `4409` / access changed | A stale completion required resynchronization. Refresh authorized state; do not automatically replay mutations (shared work may already be admitted/committed). |
+| No workspaces for a user | No default grants; admin must assign a usable sandboxed workspace. Do not switch it to unrestricted as a workaround. |
 | Database/session errors | Check permissions, disk space, session files, and concurrent writers; inspect private server logs. |
 | Sandbox, network, or job failures | Follow the corresponding [sandbox](docs/bubblewrap-operations.md), [network](docs/network-sandbox-operations.md), or [jobs](docs/jobs-operations.md) runbook. |
 
@@ -205,7 +231,8 @@ npm run test:sandbox-real
 
 ## Documentation
 
-- [Application design](docs/design.md) and [Pi SDK integration](docs/pi-sdk-notes.md)
+- [Authentication/deployment/migration runbook](docs/auth-operations.md), [HTTPS/mTLS proxy example](deploy/nginx/chatwca.conf.example), and [security design](design.md)
+- [Historical application architecture](docs/design.md) (its old all-clients-admin trust model is superseded by the security design/runbook above) and [Pi SDK integration](docs/pi-sdk-notes.md)
 - [Sandbox design](docs/bubblewrap-design.md), [operations](docs/bubblewrap-operations.md), and [acceptance criteria](docs/bubblewrap-acceptance.md)
 - [Managed network design](docs/network-sandbox-design.md), [operations](docs/network-sandbox-operations.md), and [acceptance criteria](docs/network-sandbox-acceptance.md)
 - [Scheduled jobs design](docs/jobs-design.md) and [operations](docs/jobs-operations.md)

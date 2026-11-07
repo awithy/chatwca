@@ -1,10 +1,10 @@
 # Workspace Conversation Search and Read Tools
 
-**Status:** The original tool capability was implemented and locally validated, then deployed on this workstation following approval on 2026-10-03. The current branch narrows agent retrieval to the conversation’s own workspace as a prerequisite for the [authentication/RBAC design](../design.md); that change is not a deployed authentication rollout. Workspace selection remains default-off. See [`checkpoint.md`](../checkpoint.md) for current verification and remaining release gates.
+**Status:** The original tool capability was historically deployed following approval on 2026-10-03. The current implementation binds agent retrieval to the conversation's own workspace and mounts authenticated browser authorization independently; this does **not** mean the breaking multi-user rollout has been deployed/approved. Workspace selection remains default-off. See [auth operations](auth-operations.md), the [security design](../design.md) and [`checkpoint.md`](../checkpoint.md) for current gates.
 
 **Runtime:** Node.js 22.19+, TypeScript, Pi SDK 1.2.0
 
-**Deployment:** One trusted user, one ChatWCA server process
+**Deployment:** One ChatWCA server process per state set, authenticated admin/user roles and explicitly assigned sandboxed user workspaces; no anonymous-admin mode.
 
 ## 1. Decision
 
@@ -22,7 +22,9 @@ The agreed scope is:
 - Serve **cached indexed content**; source freshness and immediate deletion visibility are not guarantees.
 - Keep workspace sandboxing intact. The tools execute in the parent process without exposing session files, PostgreSQL, or general host/network access to workspace processes.
 
-The running application still has its original single-user trust model; built-in authentication/RBAC is not production-wired yet. Agent scope is independent of whichever account submits a prompt and never expands to all registrations. No per-source sharing permissions or account identity enter the tool adapter.
+Agent scope is independent of whichever account submits a prompt and never expands to all registrations. No per-source sharing permissions or account identity enter the tool adapter. Browser retrieval separately derives the caller's current authorized workspace set before excerpts/counts/reranking and rechecks original authority at final delivery; zero memberships never means global search. Ordinary users cannot change the workspace's tool grants.
+
+History-tool calls inside prompt work already admitted by the final server check and synchronous Pi handoff do not reauthorize the originating session at SDK/tool execution or queue consumption. They remain bound to that runtime's workspace even after submitter logout/revocation. Current authorized peers may observe the shared result; stale requester bytes are suppressed. Historical conversation material, overlapping mounts and administrator-selected endpoints remain disclosure grants to review before assigning members. Native unsigned author metadata is not dialogue text/model input or a tamper-proof audit trail.
 
 ## 2. Goals and non-goals
 
@@ -46,7 +48,7 @@ The running application still has its original single-user trust model; built-in
 - Tool calls/results, thinking, images, system/custom messages, or abandoned branches
 - Conversation mutation, opening, deletion, branch navigation, or file access
 - Agent-triggered refresh/rebuild maintenance
-- Instant revocation, filesystem membership proofs, or distributed coordination
+- Reauthorizing the originating session inside admitted shared Pi/tool work, filesystem membership proofs, or distributed coordination (browser access revocation remains enforced separately)
 - Browser editing of tool definitions or operational limits
 
 ## 3. Existing implementation to reuse

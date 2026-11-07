@@ -21,11 +21,20 @@ import {
   SettingsManager,
   type AgentSession,
   type AgentSessionEventListener,
+  type SessionMessageEntry,
   type PromptOptions,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import NodeWebSocket from "ws";
 
+import { AccountDirectory } from "../../src/server/auth/accounts.js";
+import { LoginVerifier } from "../../src/server/auth/login.js";
+import { SessionService } from "../../src/server/auth/sessions.js";
+import { openDatabase } from "../../src/server/database.js";
+import { MembershipRepository } from "../../src/server/membership-repository.js";
+import { WorkspaceRepository } from "../../src/server/workspace-repository.js";
+import { accountDocument } from "../fixtures/auth.js";
+import { createStartupAuth, loginStartupAdmin } from "../fixtures/auth-startup.js";
 import { loadConfig } from "../../src/server/config.js";
 import { ConversationRegistry } from "../../src/server/conversation-registry.js";
 import {
@@ -59,6 +68,7 @@ const temporaryRoots: string[] = [];
 const servers: ChatWcaServer[] = [];
 const registries: ConversationRegistry[] = [];
 const clients: ChatSocketClient[] = [];
+const cleanupServices: (() => void)[] = [];
 
 async function isolatedPi(tokensPerSecond = 10_000): Promise<IsolatedPi> {
   const root = await mkdtemp(path.join(tmpdir(), "chatwca-fork-integration-"));
@@ -98,6 +108,7 @@ afterEach(async () => {
   for (const client of clients.splice(0)) client.disconnect();
   await Promise.all(servers.splice(0).map(closeServer));
   await Promise.allSettled(registries.splice(0).map((registry) => registry.dispose()));
+  for (const cleanup of cleanupServices.splice(0).reverse()) cleanup();
   await Promise.all(
     temporaryRoots.splice(0).map((root) =>
       rm(root, { recursive: true, force: true }),
@@ -108,7 +119,7 @@ afterEach(async () => {
 function messageEntries(session: AgentSession) {
   return session.sessionManager
     .getBranch()
-    .filter((entry) => entry.type === "message" && entry.message.role !== "system");
+    .filter((entry): entry is SessionMessageEntry => entry.type === "message" && entry.message.role !== "system");
 }
 
 async function waitForIdle(record: ConversationRegistry["records"][number]) {
@@ -120,10 +131,12 @@ async function waitForIdle(record: ConversationRegistry["records"][number]) {
 
 function policy(cwd: string) {
   return {
-    workspaceId: cwd,
+    workspaceId: "workspace-fork",
     cwd,
     sessionDirectory: null,
     securityProfile: "unrestricted" as const,
+    networkPolicy: null, networkPolicySetId: "default", effectiveNetworkPolicySetId: null, networkPolicySet: null,
+    effectiveHttpTools: [], effectiveConversationTools: [],
   };
 }
 
@@ -157,6 +170,9 @@ class TrackingRuntime implements PiConversationRuntimePort {
   get networkPolicySet() {
     return this.inner.networkPolicySet;
   }
+
+  get effectiveHttpTools() { return this.inner.effectiveHttpTools; }
+  get effectiveConversationTools() { return this.inner.effectiveConversationTools; }
 
   get identity(): PiRuntimeIdentity {
     return this.inner.identity;
@@ -275,7 +291,7 @@ class TrackingFactory implements PiRuntimeFactoryPort {
 
 describe("conversation fork integration", () => {
   it("preserves the source and returns a distinct expected fork whose editor text remains editable", async () => {
-    const { cwd, sessionDir, factory, faux } = await isolatedPi();
+    const { root, cwd, sessionDir, factory, faux } = await isolatedPi();
     faux.setResponses([
       fauxAssistantMessage("First response"),
       fauxAssistantMessage("Second response"),
@@ -297,7 +313,7 @@ describe("conversation fork integration", () => {
       runtimeFactory: factory,
       maxLiveConversations: 2,
       refreshHistory: (workspaceId) =>
-        history.refresh({ id: workspaceId, path: workspaceId }).then(() => undefined),
+        history.refresh({ id: workspaceId, path: cwd, sessionDirectory: null }).then(() => undefined),
     });
     registries.push(registry);
 
@@ -324,34 +340,27 @@ describe("conversation fork integration", () => {
     const sourceBytes = await readFile(source.sessionFile);
     const sourceModifiedAt = (await stat(source.sessionFile)).mtimeMs;
 
-    const config = loadConfig({ CHATWCA_DATA_DIR: cwd }, cwd);
-    const server = createChatWcaServer(config, "fork-integration", {
-      registry,
-      history,
-      workspaces: {
-        list: () => [],
-        requireAvailable: (workspaceId) => ({ id: workspaceId, path: cwd }),
-        requireUsable: (workspaceId) => ({
-          workspaceId,
-          cwd,
-          sessionDirectory: null,
-          securityProfile: "unrestricted",
-        }),
-        create: () => { throw new Error("Unexpected workspace create"); },
-        update: () => { throw new Error("Unexpected workspace update"); },
-        delete: () => { throw new Error("Unexpected workspace delete"); },
-      },
-    });
+    const config = loadConfig({ CHATWCA_DATA_DIR: path.join(root, "data") }, cwd);
+    const database = openDatabase(config.dataDir, ":memory:"); cleanupServices.push(() => database.close());
+    const accounts = new AccountDirectory(accountDocument());
+    const sessions = new SessionService(accounts); cleanupServices.push(() => sessions.dispose());
+    const memberships = new MembershipRepository(database.connection, accounts);
+    const workspaces = new WorkspaceRepository(database.connection, { uuid: () => source.workspaceId });
+    workspaces.create({ name: "Fork workspace", path: cwd, sessionStorage: "pi-default", securityProfile: "unrestricted" });
+    const security = { config: createStartupAuth(root), accounts, sessions, memberships, login: await LoginVerifier.create(accounts) };
+    const server = createChatWcaServer(config, "fork-integration", { registry, history, workspaces, security });
     servers.push(server);
     await new Promise<void>((resolve) =>
       server.httpServer.listen(0, "127.0.0.1", resolve),
     );
     const { port } = server.httpServer.address() as AddressInfo;
 
+    const headers = await loginStartupAdmin(server.httpServer);
     const client = new ChatSocketClient({
+      role: "admin",
       url: `ws://127.0.0.1:${String(port)}/ws`,
       webSocketFactory: (url) =>
-        new NodeWebSocket(url) as unknown as WebSocket,
+        new NodeWebSocket(url, { headers }) as unknown as WebSocket,
       requestId: (() => {
         let value = 0;
         return () => `fork-integration-${String(++value)}`;
@@ -369,6 +378,7 @@ describe("conversation fork integration", () => {
 
     const result = await client.forkConversation(source.id, target!.id);
     const fork = result.conversation;
+    if (!("sessionFile" in fork)) throw new Error("Expected administrator fork state");
 
     expect(result.editorText).toBe("Copy this prompt into the editor.");
     expect(fork).toMatchObject({
@@ -412,7 +422,7 @@ describe("conversation fork integration", () => {
     expect(await readFile(source.sessionFile)).toEqual(sourceBytes);
     expect((await stat(source.sessionFile)).mtimeMs).toBe(sourceModifiedAt);
 
-    const listed = await history.list({ id: cwd, path: cwd });
+    const listed = await history.list({ id: source.workspaceId, path: cwd, sessionDirectory: null });
     expect(listed.map(({ id }) => id).sort()).toEqual(
       [source.id, fork.id].sort(),
     );

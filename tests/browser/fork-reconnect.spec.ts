@@ -1,4 +1,14 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+
+function conversationIdentities(page: Page): string[] {
+  const identities: string[] = [];
+  page.on("websocket", (socket) => socket.on("framereceived", ({ payload }) => {
+    if (typeof payload !== "string") return;
+    const frame = JSON.parse(payload) as { type?: string; conversation?: { id?: string } };
+    if (frame.type === "state" && frame.conversation?.id) identities.push(frame.conversation.id);
+  }));
+  return identities;
+}
 
 import {
   createConversation,
@@ -10,6 +20,7 @@ import {
 
 test("fork selects a new conversation and prefills an editable unsent prompt", async ({ page }) => {
   const sourcePrompt = "Fork this editable prompt";
+  const identities = conversationIdentities(page);
   await waitForConnected(page);
   await createConversation(page);
   await submitAndWait(page, sourcePrompt);
@@ -18,10 +29,17 @@ test("fork selects a new conversation and prefills an editable unsent prompt", a
     has: page.getByText(sourcePrompt, { exact: true }),
   });
   const sourceMessages = await page.locator(".chat-message").count();
+  const sourceEntry = await page.locator(".message-user").first().getAttribute("data-entry-id");
+  expect(sourceEntry).toBeTruthy();
+  const sourceId = identities.at(-1);
+  expect(sourceId).toBeDefined();
   await page.getByRole("button", { name: "Fork conversation from this message" }).click();
 
   const composer = page.getByRole("textbox", { name: "Message" });
-  await expect(page.getByRole("heading", { name: `Fork of ${sourcePrompt}` })).toBeVisible();
+  // Native Pi forks before the first user entry; the old fake invented a title.
+  await expect(page.getByRole("heading", { name: "Untitled conversation", exact: true })).toBeVisible();
+  expect(identities.at(-1)).toBeDefined();
+  expect(identities.at(-1)).not.toBe(sourceId);
   await expect(composer).toHaveValue(sourcePrompt);
   await expect(page.locator(".chat-message")).toHaveCount(0);
   await composer.fill(`${sourcePrompt} with browser edits`);
@@ -32,11 +50,14 @@ test("fork selects a new conversation and prefills an editable unsent prompt", a
   await deleteSelectedConversation(page);
   await sourceRow.click();
   await expect(page.locator(".chat-message")).toHaveCount(sourceMessages);
+  await expect(sourceRow).toHaveAttribute("aria-current", "page");
+  await expect(page.locator(".message-user").first()).toHaveAttribute("data-entry-id", sourceEntry!);
   await deleteSelectedConversation(page);
 });
 
 test("rewind replaces the source with a fork and prefills the selected prompt", async ({ page }) => {
   const sourcePrompt = "Rewind this editable prompt";
+  const identities = conversationIdentities(page);
   await waitForConnected(page);
   await createConversation(page);
   await submitAndWait(page, sourcePrompt);
@@ -45,11 +66,15 @@ test("rewind replaces the source with a fork and prefills the selected prompt", 
     has: page.getByText(sourcePrompt, { exact: true }),
   });
   await expect(sourceRow).toHaveCount(1);
+  const sourceId = identities.at(-1);
+  expect(sourceId).toBeDefined();
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Rewind conversation to this message" }).click();
 
   const composer = page.getByRole("textbox", { name: "Message" });
-  await expect(page.getByRole("heading", { name: `Fork of ${sourcePrompt}` })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Untitled conversation", exact: true })).toBeVisible();
+  expect(identities.at(-1)).toBeDefined();
+  expect(identities.at(-1)).not.toBe(sourceId);
   await expect(composer).toHaveValue(sourcePrompt);
   await expect(page.locator(".chat-message")).toHaveCount(0);
   await expect(sourceRow).toHaveCount(0);
@@ -77,7 +102,9 @@ test("managed badges and dismissible blocked notices survive reconnect and refre
   await expect(blocked).toContainText("blocked.example.com");
   await expect(blocked).toContainText("port 443");
   await expect(blocked).toContainText("https-connect");
-  await expect(blocked).toContainText("not_allowed");
+  // This destination is on the configured explicit deny list; the real proxy
+  // reports its precise reason rather than the old fake's generic allowlist miss.
+  await expect(blocked).toContainText("explicit_deny");
   await expect(blocked).toContainText("3 occurrences");
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
   await blocked.getByRole("button", { name: "Dismiss blocked network notices" }).click();
@@ -88,6 +115,8 @@ test("managed badges and dismissible blocked notices survive reconnect and refre
     hasNotText: `Fork of ${prompt}`,
   });
   await page.getByRole("button", { name: "Fork conversation from this message" }).click();
+  await expect(page.getByRole("heading", { name: "Untitled conversation", exact: true })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Message" })).toHaveValue(prompt);
   await expect(page.locator(".security-badge")).toHaveText("Sandboxed · Managed egress");
   await openConversationActions(page);
   page.once("dialog", (dialog) => dialog.accept());
@@ -96,6 +125,8 @@ test("managed badges and dismissible blocked notices survive reconnect and refre
 
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Rewind conversation to this message" }).click();
+  await expect(page.getByRole("heading", { name: "Untitled conversation", exact: true })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Message" })).toHaveValue(prompt);
   await expect(page.locator(".security-badge")).toHaveText("Sandboxed · Managed egress");
   await openConversationActions(page);
   page.once("dialog", (dialog) => dialog.accept());
@@ -138,8 +169,11 @@ test("recovers only the in-memory selected workspace and conversation after a so
   });
 
   const prompt = "Reconnect while streaming";
+  const identities = conversationIdentities(page);
   await waitForConnected(page);
   await createConversation(page);
+  const sourceId = identities.at(-1);
+  expect(sourceId).toBeDefined();
   await page.getByRole("textbox", { name: "Message" }).fill(prompt);
   await page.getByRole("button", { name: "Send" }).click();
   await expect(page.locator(".header-status")).toContainText("Running");
@@ -168,7 +202,7 @@ test("recovers only the in-memory selected workspace and conversation after a so
     expect.objectContaining({ workspaceId: initiallySelectedWorkspace }),
   ]);
   expect(reconnectCommands.filter(({ type }) => type === "conversation.state")).toEqual([
-    expect.objectContaining({ conversationId: expect.stringMatching(/^browser-created-/) }),
+    expect.objectContaining({ conversationId: sourceId }),
   ]);
 
   await deleteSelectedConversation(page);

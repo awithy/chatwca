@@ -72,6 +72,16 @@ import { hasAllowedWebSocketOrigin } from "./websocket-boundary.js";
 import { WorkspaceRepository } from "./workspace-repository.js";
 import { SearchService, type SearchServiceOptions, type SearchServicePort } from "./search/service.js";
 import { mountSearchRoutes } from "./search/routes.js";
+import { BrowserConversationHistory } from "./search/browser-service.js";
+import { createAuthorizationGraph, type ServerSecurity } from "./auth/composition.js";
+import { loadAuthConfig, type AuthConfig } from "./auth/config.js";
+import { loadAccountsFile } from "./auth/accounts.js";
+import { LoginVerifier } from "./auth/login.js";
+import { SessionService } from "./auth/sessions.js";
+import { AuthFileProtection } from "./auth/protected-paths.js";
+import { AuthTransport, AuthTransportError } from "./auth/transport.js";
+import { mountAuthorizedImageRoutes } from "./auth/http-images.js";
+import { MembershipRepository } from "./membership-repository.js";
 
 interface PackageMetadata {
   readonly version?: unknown;
@@ -80,19 +90,20 @@ interface PackageMetadata {
 export interface ChatWcaServer {
   readonly httpServer: Server;
   readonly webSocketServer: WebSocketServer;
-  readonly protocol: WebSocketProtocol | undefined;
+  readonly protocol: WebSocketProtocol;
   readonly isShuttingDown: boolean;
   shutdown(): Promise<void>;
 }
 
 export interface ChatWcaProtocolServices {
-  readonly registry: ProtocolRegistry;
-  readonly history: ProtocolHistory;
+  readonly security: ServerSecurity;
+  readonly registry: ConversationRegistry;
+  readonly history: SessionHistory;
   /** Optional HTTP owner for image blocks retained in live Pi sessions. */
   readonly images?: ConversationImageOwner;
   /** Required authority for every browser workspace and conversation lifecycle command. */
-  readonly workspaces: ProtocolWorkspaceRepository;
-  readonly jobs?: ProtocolJobs;
+  readonly workspaces: WorkspaceRepository;
+  readonly jobs?: JobService;
   readonly search?: SearchServicePort;
   readonly maxInboundMessageBytes?: number;
   readonly outboundFlow?: OutboundFlowOptions;
@@ -193,229 +204,86 @@ export function createChatWcaServer(
   serverVersion = readServerVersion(),
   services?: ChatWcaProtocolServices,
 ): ChatWcaServer {
+  if (!services?.security) throw new Error("Authenticated server dependencies required");
+  const security = services.security;
   const app = express();
-  // Readiness is distinct from construction: production constructs this shell
-  // only after SQLite and shared Pi services initialize, then becomes ready
-  // when its network listener is actually bound.
   let accepting = false;
-  const search = services?.search ?? new SearchService({ config: { ...config.search, mode: "disabled" }, registrations: { list: () => [] }, piAgentDirectory: "/" });
-
-  app.get("/api/health", (_request, response) => {
-    response.json({ ready: accepting, version: serverVersion });
+  let protocol: WebSocketProtocol | undefined;
+  const maxInboundMessageBytes = services.maxInboundMessageBytes ?? DEFAULT_MAX_INBOUND_MESSAGE_BYTES;
+  if (!Number.isSafeInteger(maxInboundMessageBytes) || maxInboundMessageBytes <= 0) throw new RangeError("Invalid inbound byte bound");
+  const transport = new AuthTransport({ ...security, ready: () => accepting });
+  const search = services.search ?? new SearchService({ config: { ...config.search, mode: "disabled" }, registrations: { list: () => [] }, piAgentDirectory: "/" });
+  const refreshSearch = (request: { readonly workspaceId?: string }) => { try { search.requestRefresh(request); } catch { /* Source changes remain durable. */ } };
+  const graph = createAuthorizationGraph({ security, registry: services.registry, history: services.history, workspaces: services.workspaces,
+    ...(services.jobs === undefined ? {} : { jobs: services.jobs }),
+    sandboxReady: () => services.sandboxFunctionalProbeSucceeded === true,
+    config: () => ({ maxImages: config.maxImages, maxImageBytes: config.maxImageBytes, maxTotalImageBytes: config.maxTotalImageBytes,
+      sandbox: publicSandboxConfig(config.sandbox, services.sandboxFunctionalProbeSucceeded === true),
+      managedEgress: publicManagedEgressConfig(config.managedNetwork, services.managedNetworkFunctionalProbeSucceeded === true),
+      httpTools: [...publicHttpTools(config.httpTools)], jobs: publicJobConfig(config.jobs), search: search.capability() }),
+    refreshSearch, onWorkspacesChanged: () => protocol?.resync(),
   });
-
-  app.get("/api/config", (_request, response) => {
-    response.json({
-      maxImages: config.maxImages,
-      maxImageBytes: config.maxImageBytes,
-      maxTotalImageBytes: config.maxTotalImageBytes,
-      sandbox: publicSandboxConfig(
-        config.sandbox,
-        services?.sandboxFunctionalProbeSucceeded ?? false,
-      ),
-      managedEgress: publicManagedEgressConfig(
-        config.managedNetwork,
-        services?.managedNetworkFunctionalProbeSucceeded ?? false,
-      ),
-      httpTools: publicHttpTools(config.httpTools),
-      jobs: publicJobConfig(config.jobs),
-      search: search.capability(),
-    });
+  app.disable("x-powered-by");
+  app.use("/api", transport.api);
+  app.get("/api/config", (request, response) => {
+    const session = transport.requireRequestSession(request);
+    const projection = graph.projections.config(session.id);
+    projection.recheck(); transport.requireRequestSession(request);
+    response.json(projection.response);
   });
-
-  app.get(
-    "/api/conversations/:conversationId/workspace-images",
-    async (request, response) => {
-      const filePath = request.query.path;
-      if (typeof filePath !== "string") {
-        response.sendStatus(404);
-        return;
-      }
-      const image = await services?.images?.getWorkspaceImage(
-        request.params.conversationId,
-        filePath,
-      );
-      if (image === undefined) {
-        response.sendStatus(404);
-        return;
-      }
-
-      response.set({
-        "Cache-Control": "private, no-store",
-        "Content-Type": image.mimeType,
-        "Content-Length": String(image.data.byteLength),
-        "Content-Disposition": "inline",
-        "X-Content-Type-Options": "nosniff",
-      });
-      response.send(image.data);
-    },
-  );
-
-  app.get(
-    "/api/conversations/:conversationId/messages/:entryId/images/:imageIndex",
-    (request, response) => {
-      const rawIndex = request.params.imageIndex;
-      if (!/^(0|[1-9]\d*)$/.test(rawIndex)) {
-        response.sendStatus(404);
-        return;
-      }
-      const image = services?.images?.getImage(
-        request.params.conversationId,
-        request.params.entryId,
-        Number(rawIndex),
-      );
-      if (image === undefined) {
-        response.sendStatus(404);
-        return;
-      }
-
-      response.set({
-        "Cache-Control": "private, no-store",
-        "Content-Type": image.mimeType,
-        "Content-Length": String(image.data.byteLength),
-        "Content-Disposition": "inline",
-        "X-Content-Type-Options": "nosniff",
-      });
-      response.send(image.data);
-    },
-  );
-
-  mountSearchRoutes(app, search, () => accepting);
+  if (services.images) mountAuthorizedImageRoutes(app, { transport, authorization: graph.authorization, images: services.images });
+  mountSearchRoutes(app, new BrowserConversationHistory(search, graph.authorization), transport, graph.authorization, search, () => accepting);
+  app.use("/api", (_request, response) => { response.status(404).json({ error: { code: "not_found" } }); });
+  app.use(transport.errors);
   serveWebApp(app, undefined, config.authFileProtection);
-
   const httpServer = createHttpServer(app);
-  const maxInboundMessageBytes =
-    services?.maxInboundMessageBytes ?? DEFAULT_MAX_INBOUND_MESSAGE_BYTES;
-  const webSocketServer = new WebSocketServer({
-    noServer: true,
-    // Enforce the same aggregate frame/fragment bound inside ws, before the
-    // command decoder allocates or parses the payload.
-    maxPayload: maxInboundMessageBytes,
+  const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: maxInboundMessageBytes });
+  protocol = new WebSocketProtocol({ webSocketServer, serverVersion, registry: services.registry,
+    ...(services.jobs === undefined ? {} : { jobs: services.jobs }),
+    transport, ...graph, sessions: security.sessions, memberships: security.memberships,
+    maxInboundMessageBytes, onSearchRefresh: refreshSearch,
+    ...(services.outboundFlow === undefined ? {} : { outboundFlow: services.outboundFlow }),
+    ...(services.onInternalError === undefined ? {} : { onInternalError: services.onInternalError }),
   });
-
-  httpServer.on("listening", () => {
-    if (!gracefulShutdown.started) accepting = true;
-  });
+  httpServer.on("listening", () => { if (!gracefulShutdown.started) accepting = true; });
   httpServer.on("upgrade", (request, socket, head) => {
-    if (!accepting) {
-      socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
-      return;
+    try {
+      const session = transport.admitUpgrade(request);
+      webSocketServer.handleUpgrade(request, socket, head, (client) => {
+        if (transport.bindSocket(client, session)) webSocketServer.emit("connection", client, request);
+      });
+    } catch (error) {
+      const status = error instanceof AuthTransportError ? error.status : 503;
+      socket.end("HTTP/1.1 STATUS Service Unavailable\r\nConnection: close\r\n\r\n".replace("STATUS", String(status)));
     }
-    if (request.url !== "/ws") {
-      socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
-      return;
-    }
-
-    if (!hasAllowedWebSocketOrigin(request)) {
-      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
-      return;
-    }
-
-    webSocketServer.handleUpgrade(request, socket, head, (client) => {
-      webSocketServer.emit("connection", client, request);
-    });
   });
-
-  const protocol =
-    services === undefined
-      ? undefined
-      : new WebSocketProtocol({
-          webSocketServer,
-          serverVersion,
-          registry: services.registry,
-          history: services.history,
-          workspaces: services.workspaces,
-          ...(services.jobs === undefined ? {} : { jobs: services.jobs }),
-          onSearchRefresh: (request) => { try { search.requestRefresh(request); } catch { /* Search failure never fails source mutations. */ } },
-          maxInboundMessageBytes,
-          ...(services.outboundFlow === undefined
-            ? {}
-            : { outboundFlow: services.outboundFlow }),
-          ...(services.onInternalError === undefined
-            ? {}
-            : { onInternalError: services.onInternalError }),
-        });
-
-  // The dependency-free shell remains useful for HTTP and upgrade-boundary
-  // tests. Production always supplies protocol services.
-  if (protocol === undefined) {
-    webSocketServer.on("connection", (socket) => {
-      socket.send(JSON.stringify({ type: "ready", serverVersion }));
-    });
-  }
-  webSocketServer.once("close", () => protocol?.dispose());
-
-  const onInternalError = services?.onInternalError ?? (() => undefined);
-  const shutdownOwner = services?.shutdown;
+  const shutdownOwner = services.shutdown;
   const gracefulShutdown = new GracefulShutdown({
     gracePeriodMs: config.shutdownGraceMs,
-    beginShutdown: () => {
-      void search.close();
-      shutdownOwner?.beginShutdown();
-    },
-    stopAccepting: () => {
-      accepting = false;
-    },
-    notifyAndCloseClients: () => {
-      if (protocol !== undefined) {
-        protocol.beginShutdown(config.shutdownGraceMs);
-        return;
-      }
-      const notice = JSON.stringify({
-        type: "server.shutdown",
-        gracePeriodMs: config.shutdownGraceMs,
-      });
-      for (const client of webSocketServer.clients) {
-        if (client.readyState !== WebSocket.OPEN) continue;
-        try {
-          client.send(notice);
-          client.close(
-            WEBSOCKET_RESTART_CLOSE_CODE,
-            WEBSOCKET_RESTART_CLOSE_REASON,
-          );
-        } catch (error) {
-          onInternalError(error);
-        }
-      }
-    },
-    closeTransports: async () => {
-      await Promise.all([
-        closeWebSocketServer(webSocketServer),
-        closeHttpServer(httpServer),
-      ]);
-    },
+    beginShutdown: () => { void search.close(); shutdownOwner?.beginShutdown(); },
+    stopAccepting: () => { accepting = false; },
+    notifyAndCloseClients: () => { protocol?.beginShutdown(config.shutdownGraceMs); security.sessions.dispose(); },
+    closeTransports: async () => { await Promise.all([closeWebSocketServer(webSocketServer), closeHttpServer(httpServer)]); },
     abortActive: async () => { await Promise.all([search.close(), shutdownOwner?.abortActive() ?? Promise.resolve()]); },
     disposeRuntimes: () => shutdownOwner?.dispose() ?? Promise.resolve(),
-    disposeListeners: () => protocol?.dispose(),
-    closeStorage: () => services?.closeStorage?.(),
-    forceClose: () => {
-      protocol?.terminateClients();
-      if (protocol === undefined) {
-        for (const client of webSocketServer.clients) client.terminate();
-      }
-      httpServer.closeAllConnections();
-    },
-    onError: onInternalError,
+    disposeListeners: () => { protocol?.dispose(); graph.authorization.dispose(); },
+    closeStorage: () => services.closeStorage?.(),
+    forceClose: () => { protocol?.terminateClients(); httpServer.closeAllConnections(); },
+    onError: services.onInternalError ?? (() => undefined),
   });
-
-  return {
-    httpServer,
-    webSocketServer,
-    protocol,
-    get isShuttingDown() {
-      return gracefulShutdown.started;
-    },
-    shutdown: () => gracefulShutdown.shutdown(),
-  };
+  webSocketServer.once("close", () => { protocol?.dispose(); graph.authorization.dispose(); });
+  return { httpServer, webSocketServer, protocol, get isShuttingDown() { return gracefulShutdown.started; }, shutdown: () => gracefulShutdown.shutdown() };
 }
 
 export interface ChatWcaStartupOptions {
   readonly loadConfiguration?: () => Readonly<ServerConfig>;
+  /** Required security config defaults to strict process-environment loading. */
+  readonly loadAuthConfiguration?: () => Readonly<AuthConfig>;
   readonly openDatabase?: (dataDir: string) => ChatWcaDatabase;
   readonly createWorkspaceRepository?: (
     connection: ChatWcaDatabase["connection"],
     config: Readonly<ServerConfig>,
-  ) => ProtocolWorkspaceRepository & Pick<WorkspaceRepository, "listRegistrations">;
+  ) => WorkspaceRepository;
   readonly loadSandboxWorkerArtifact?: () => Promise<Readonly<SandboxWorkerArtifact>>;
   readonly validateSandboxHost?: (
     config: Readonly<ServerConfig["sandbox"]>,
@@ -520,13 +388,24 @@ export async function startChatWcaServer(
   let coordinator: RuntimeCoordinator | undefined;
   let server: ChatWcaServer | undefined;
   let search: SearchServicePort | undefined;
+  let sessions: SessionService | undefined;
 
   try {
-    const config = (options.loadConfiguration ?? loadConfig)();
+    // Validate required origin/accounts before storage, probes, jobs or traffic.
+    const authConfig = (options.loadAuthConfiguration ?? loadAuthConfig)();
+    const loadedAccounts = await loadAccountsFile(authConfig.usersFile);
+    const authFileProtection = new AuthFileProtection(loadedAccounts.configuredPath);
+    if (!authFileProtection.paths().includes(loadedAccounts.canonicalPath)) throw new Error("Authentication file identity changed");
+    const config = Object.freeze({ ...(options.loadConfiguration ?? loadConfig)(), authFileProtection });
+    sessions = new SessionService(loadedAccounts.directory);
+    const login = await LoginVerifier.create(loadedAccounts.directory);
     config.authFileProtection?.assertNoExposure([path.resolve(process.cwd(), "dist/web")]);
     config.authFileProtection?.assertSandboxSafe(config.sandbox, config.managedNetwork.mode === "optional");
     const authProtectedPaths = config.authFileProtection?.paths() ?? [];
     database = (options.openDatabase ?? openDatabase)(config.dataDir);
+    const memberships = new MembershipRepository(database.connection, loadedAccounts.directory);
+    memberships.reconcileAccounts();
+    const security: ServerSecurity = { config: authConfig, accounts: loadedAccounts.directory, sessions, login, memberships };
     const dataDirectory = realpathSync(config.dataDir);
     const piAgentDirectory = canonicalPathIfPresent(
       config.piCodingAgentDir ?? path.join(homedir(), ".pi", "agent"),
@@ -760,6 +639,7 @@ export async function startChatWcaServer(
       config,
       options.serverVersion ?? readServerVersion(),
       {
+        security,
         registry,
         history,
         images: registry,
@@ -777,6 +657,7 @@ export async function startChatWcaServer(
     search?.start();
     return server;
   } catch (error) {
+    sessions?.dispose();
     if (server !== undefined) {
       // The normal shutdown coordinator owns registry/protocol/database order.
       await server.shutdown().catch(reportError);

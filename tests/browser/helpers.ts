@@ -1,4 +1,12 @@
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import { expect, type Page } from "@playwright/test";
+
+export function releaseBackgroundProvider(): void {
+  const controls = process.env.CHATWCA_BROWSER_CONTROL_DIR;
+  if (!controls) throw new Error("Disposable browser provider controls missing");
+  writeFileSync(path.join(controls, "background-release"), "release");
+}
 
 export const DEFAULT_WORKSPACE_PATH = "/tmp/chatwca-browser-workspace";
 

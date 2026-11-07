@@ -110,7 +110,7 @@ export function GlobalSearchPage({ search, rerankAvailable, workspaces, onOpenCo
                   <p>{result.workspaceName} · Modified {date(result.modifiedAt)}</p>
                   {result.excerpts.map((excerpt, index) => (
                     <div className="search-excerpt" key={`${excerpt.entryId}-${index}`}>
-                      <p>{excerpt.role === "user" ? "You" : "Assistant"} · {date(excerpt.timestamp)} · Indexed {date(excerpt.indexedAt)}</p>
+                      <p>{excerpt.role === "user" ? "Unknown user" : "Assistant"} · {date(excerpt.timestamp)} · Indexed {date(excerpt.indexedAt)}</p>
                       <p className="search-excerpt-text">{excerpt.text}{excerpt.truncated && <span aria-label="Excerpt truncated">…</span>}</p>
                       <button type="button" disabled={opening} onClick={() => void open(result, excerpt)}>Open matching message</button>
                     </div>

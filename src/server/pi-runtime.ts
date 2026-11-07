@@ -10,7 +10,6 @@ import {
   type CreateAgentSessionFromServicesOptions,
   type CreateAgentSessionServicesOptions,
   type ModelRuntime,
-  type PromptOptions,
   type ToolDefinition,
   SettingsManager,
   SessionManager,
@@ -27,6 +26,8 @@ import {
   toAppError,
 } from "../shared/errors.js";
 import { resolveConversationCwd } from "./cwd.js";
+import { PiAttribution, type RuntimePromptOptions } from "./pi-attribution.js";
+import { AUTHOR_CUSTOM_TYPE, resolveMessageAuthors, type AuthorMetadata } from "./message-attribution.js";
 import type { RuntimeWorkspacePolicy } from "./workspace-repository.js";
 import type {
   SandboxWorkerArtifact,
@@ -163,7 +164,7 @@ export interface PiConversationRuntimePort {
   onSessionReplaced(listener: PiRuntimeReplacementListener): () => void;
   onFatalFailure(listener: PiRuntimeFatalFailureListener): () => void;
   onNetworkBlocked(listener: PiRuntimeNetworkBlockedListener): () => void;
-  prompt(text: string, options?: PromptOptions): Promise<void>;
+  prompt(text: string, options?: RuntimePromptOptions): Promise<void>;
   abort(): Promise<void>;
   fork(entryId: string): Promise<PiForkResult>;
   dispose(): Promise<void>;
@@ -304,6 +305,8 @@ export class PiConversationRuntime implements PiConversationRuntimePort {
   readonly #eventListeners = new Set<AgentSessionEventListener>();
   readonly #replacementListeners = new Set<PiRuntimeReplacementListener>();
   readonly #fatalListeners = new Set<PiRuntimeFatalFailureListener>();
+  #attribution: PiAttribution;
+  #forkAuthors: ReadonlyMap<string, AuthorMetadata> | undefined;
   #unsubscribeSession: (() => void) | undefined;
   #unsubscribeControllerFatal: (() => void) | undefined;
   #unsubscribeNetworkFatal: (() => void) | undefined;
@@ -347,6 +350,7 @@ export class PiConversationRuntime implements PiConversationRuntimePort {
       throw new AppError(ERROR_CODES.SESSION_UNAVAILABLE);
     }
     this.#runtime = runtime;
+    this.#attribution = new PiAttribution(runtime.session, (error) => this.#notifyFatalFailure(error));
     this.#securityProfile = securityProfile;
     this.#networkPolicy = networkPolicy;
     this.#networkPolicySetId = networkPolicySetId;
@@ -372,8 +376,20 @@ export class PiConversationRuntime implements PiConversationRuntimePort {
 
     runtime.setBeforeSessionInvalidate(() => {
       this.#detachSession();
+      this.#attribution.dispose();
     });
     runtime.setRebindSession(() => {
+      if (this.#forkAuthors !== undefined) {
+        const manager = this.session.sessionManager;
+        const existing = resolveMessageAuthors(manager.getEntries());
+        for (const entry of manager.getBranch()) {
+          const metadata = this.#forkAuthors.get(entry.id);
+          if (entry.type === "message" && entry.message.role === "user" && metadata && !existing.has(entry.id)) {
+            manager.appendCustomEntry(AUTHOR_CUSTOM_TYPE, metadata);
+          }
+        }
+      }
+      this.#attribution = new PiAttribution(this.session, (error) => this.#notifyFatalFailure(error));
       this.#attachSession();
       const previous = this.#replacementSource;
       if (previous !== undefined) {
@@ -468,12 +484,10 @@ export class PiConversationRuntime implements PiConversationRuntimePort {
     return this.#managedNetwork?.subscribeBlocked(listener) ?? (() => undefined);
   }
 
-  async prompt(text: string, options?: PromptOptions): Promise<void> {
+  async prompt(text: string, options?: RuntimePromptOptions): Promise<void> {
     this.#assertUsable();
     try {
-      await (options === undefined
-        ? this.session.prompt(text)
-        : this.session.prompt(text, options));
+      await this.#attribution.prompt(text, options ?? {});
     } catch (error) {
       // Post-acceptance provider failures are represented by Pi messages/events;
       // a rejection here is a model/prompt preflight failure.
@@ -498,6 +512,7 @@ export class PiConversationRuntime implements PiConversationRuntimePort {
   async fork(entryId: string): Promise<PiForkResult> {
     this.#assertUsable();
     this.#replacementSource = this.identity;
+    this.#forkAuthors = resolveMessageAuthors(this.session.sessionManager.getEntries());
 
     try {
       // The replacement factory selects the global default again; neither the
@@ -510,6 +525,8 @@ export class PiConversationRuntime implements PiConversationRuntimePort {
     } catch (error) {
       this.#replacementSource = undefined;
       throw toAppError(error, { source: "pi", operation: "replace" });
+    } finally {
+      this.#forkAuthors = undefined;
     }
   }
 
@@ -545,6 +562,7 @@ export class PiConversationRuntime implements PiConversationRuntimePort {
       workerDisposal,
       networkDisposal,
     ]);
+    this.#attribution.dispose();
     this.#teardownComplete = true;
     if (networkResult.status === "rejected") throw networkResult.reason;
     if (workerResult.status === "rejected") throw workerResult.reason;
@@ -581,7 +599,7 @@ export class PiConversationRuntime implements PiConversationRuntimePort {
   }
 
   #dispatchSessionEvent(event: Parameters<AgentSessionEventListener>[0]): void {
-    if (this.#disposed) return;
+    if (this.#disposed || this.#fatalFailure !== undefined) return;
     for (const listener of this.#eventListeners) listener(event);
   }
 
@@ -606,6 +624,9 @@ export class PiConversationRuntime implements PiConversationRuntimePort {
     ) {
       throw new AppError(ERROR_CODES.SANDBOX_WORKER_FAILED);
     }
+    // Preserve the established terminal sandbox error rather than replaying its
+    // startup/root cause. Attribution-only failures still retire healthy writers.
+    if (this.#fatalFailure !== undefined) throw this.#fatalFailure;
   }
 }
 

@@ -56,7 +56,8 @@ export interface AuthTransportOptions {
 }
 
 /**
- * Authentication only, NOT workspace RBAC. Not wired into production yet.
+ * Production session transport. Workspace RBAC is supplied by the required
+ * shared authorization graph, not by this authentication-only adapter.
  * Mount api at /api BEFORE every data route/parser, errors AFTER protected routes,
  * and static assets afterward.
  * Only GET /health and POST /auth/login bypass session admission. There is no

@@ -1,912 +1,180 @@
-import type { AddressInfo } from "node:net";
-
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import WebSocket, { type RawData } from "ws";
+import WebSocket from "ws";
+import { loginStartupAdmin } from "../fixtures/auth-startup.js";
+import { authenticatedTransport, barrier, waitUntil, type Cleanup } from "../fixtures/authenticated-transport.js";
 
-import { loadConfig } from "../../src/server/config.js";
-import type { ConversationRegistryListener } from "../../src/server/conversation-registry.js";
-import {
-  createChatWcaServer,
-  type ChatWcaServer,
-} from "../../src/server/index.js";
-import type {
-  ProtocolHistory,
-  ProtocolRegistry,
-  ProtocolWorkspaceRepository,
-} from "../../src/server/protocol.js";
-import type {
-  ConversationState,
-  ConversationSummary,
-  ServerMessage,
-  WorkspaceSummary,
-} from "../../src/shared/protocol.js";
+const cleanups: Cleanup[] = [];
+afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); vi.restoreAllMocks(); });
 
-const servers: ChatWcaServer[] = [];
-const WORKSPACE_ID = "workspace-1";
-const state: ConversationState = {
-  id: "conversation-1",
-  workspaceId: WORKSPACE_ID,
-  sessionFile: "/sessions/conversation-1.jsonl",
-  title: "Protocol test",
-  cwd: "/workspace",
-  model: null,
-  status: "idle",
-  createdAt: 1,
-  lastActiveAt: 2,
-  revision: 0,
-  durable: true,
-  contextUsage: null,
-  messages: [],
-  queue: { steering: [], followUp: [] },
-  securityProfile: "unrestricted",
-};
-const defaultWorkspace: WorkspaceSummary = {
-  id: WORKSPACE_ID,
-  name: "Workspace",
-  path: state.cwd,
-  sessionStorage: "pi-default",
-  sessionDirectory: null,
-  securityProfile: "unrestricted",
-  effectiveSecurityProfile: "unrestricted",
-  createdAt: 1,
-  updatedAt: 1,
-  available: true,
-  usable: true,
-  policyIssue: null,
-};
-
-function fixedWorkspaces(
-  rows: readonly WorkspaceSummary[] = [
-    defaultWorkspace,
-    { ...defaultWorkspace, id: "workspace-2", name: "Other workspace", path: "/other" },
-  ],
-): ProtocolWorkspaceRepository {
-  return {
-    list: () => [...rows],
-    requireAvailable: (workspaceId) => {
-      const workspace = rows.find(({ id }) => id === workspaceId);
-      if (workspace === undefined) throw new Error("Unknown test workspace");
-      return workspace;
-    },
-    requireUsable: (workspaceId) => {
-      const workspace = rows.find(({ id }) => id === workspaceId);
-      if (workspace === undefined) throw new Error("Unknown test workspace");
-      return {
-        workspaceId: workspace.id,
-        cwd: workspace.path,
-        sessionDirectory: workspace.sessionDirectory,
-        securityProfile: workspace.effectiveSecurityProfile ?? "unrestricted",
-      };
-    },
-    create: () => { throw new Error("Unexpected workspace create"); },
-    update: () => { throw new Error("Unexpected workspace update"); },
-    delete: () => { throw new Error("Unexpected workspace delete"); },
-  };
-}
-
-const summary: ConversationSummary = {
-  id: state.id,
-  workspaceId: WORKSPACE_ID,
-  sessionFile: state.sessionFile,
-  title: state.title,
-  cwd: state.cwd,
-  modifiedAt: 2,
-  messageCount: 0,
-  status: "idle",
-  runnable: true,
-};
-
-function nextMessage(socket: WebSocket): Promise<ServerMessage> {
-  return new Promise((resolve, reject) => {
-    socket.once("message", (data) => {
-      try {
-        resolve(JSON.parse(data.toString()) as ServerMessage);
-      } catch (error) {
-        reject(error);
-      }
-    });
-    socket.once("error", reject);
-  });
-}
-
-function nextMessages(socket: WebSocket, count: number): Promise<ServerMessage[]> {
-  return new Promise((resolve, reject) => {
-    const messages: ServerMessage[] = [];
-    const onMessage = (data: RawData) => {
-      try {
-        messages.push(JSON.parse(data.toString()) as ServerMessage);
-        if (messages.length === count) {
-          socket.off("message", onMessage);
-          socket.off("error", onError);
-          resolve(messages);
-        }
-      } catch (error) {
-        socket.off("message", onMessage);
-        socket.off("error", onError);
-        reject(error);
-      }
-    };
-    const onError = (error: Error) => {
-      socket.off("message", onMessage);
-      reject(error);
-    };
-    socket.on("message", onMessage);
-    socket.once("error", onError);
-  });
-}
-
-async function closeServer(server: ChatWcaServer): Promise<void> {
-  for (const client of server.webSocketServer.clients) client.terminate();
-  await new Promise<void>((resolve) => server.webSocketServer.close(() => resolve()));
-  await new Promise<void>((resolve) => server.httpServer.close(() => resolve()));
-}
-
-afterEach(async () => {
-  await Promise.all(servers.splice(0).map(closeServer));
-});
-
-describe("WebSocket command server", () => {
-  it("keeps a run alive without clients and recovers history and state after reconnect", async () => {
-    let reconnectState: ConversationState = {
-      ...state,
-      title: "Reconnect test",
-    };
-    let releaseRun: (() => void) | undefined;
-    const runGate = new Promise<void>((resolve) => {
-      releaseRun = resolve;
-    });
-    let markRunComplete: (() => void) | undefined;
-    const runComplete = new Promise<void>((resolve) => {
-      markRunComplete = resolve;
-    });
-    const abort = vi.fn(async () => undefined);
-    const registry: ProtocolRegistry = {
-      create: vi.fn(async () => ({ id: reconnectState.id })),
-      open: vi.fn(async () => ({ id: reconnectState.id })),
-      getState: vi.fn(async () => reconnectState),
-      close: vi.fn(async () => undefined),
-      fork: vi.fn(async () => ({
-        conversation: reconnectState,
-        editorText: "",
-      })),
-      prompt: vi.fn(async () => {
-        reconnectState = {
-          ...reconnectState,
-          status: "streaming",
-          revision: 1,
-        };
-        void runGate.then(() => {
-          reconnectState = {
-            ...reconnectState,
-            status: "idle",
-            revision: 3,
-            messages: [
-              {
-                entryId: "user-1",
-                role: "user",
-                blocks: [{ type: "text", text: "Keep going" }],
-              },
-              {
-                entryId: "assistant-1",
-                role: "assistant",
-                blocks: [{ type: "text", text: "Finished in the background" }],
-                stopReason: "stop",
-              },
-            ],
-          };
-          markRunComplete?.();
-        });
-      }),
-      abort,
-      hasLiveWorkspace: () => false,
-      subscribe: () => () => undefined,
-    };
-    const history: ProtocolHistory = {
-      list: vi.fn(async () => [
-        {
-          ...summary,
-          title: reconnectState.title,
-          modifiedAt: reconnectState.lastActiveAt,
-          messageCount: reconnectState.messages.length,
-          status:
-            reconnectState.status === "aborting"
-              ? "streaming"
-              : reconnectState.status,
-        },
-      ]),
-      resolve: vi.fn(async () => ({ summary })),
-      delete: vi.fn(async () => []),
-    };
-    const config = loadConfig({ CHATWCA_DATA_DIR: "/tmp" }, "/tmp");
-    const server = createChatWcaServer(config, "reconnect-test", {
-      registry,
-      history,
-      workspaces: fixedWorkspaces(),
-    });
-    servers.push(server);
-    await new Promise<void>((resolve) =>
-      server.httpServer.listen(0, "127.0.0.1", resolve),
-    );
-    const { port } = server.httpServer.address() as AddressInfo;
-
-    const first = new WebSocket(`ws://127.0.0.1:${String(port)}/ws`);
-    await expect(nextMessage(first)).resolves.toMatchObject({ type: "ready" });
-    const accepted = nextMessage(first);
-    first.send(
-      JSON.stringify({
-        type: "prompt.submit",
-        requestId: "prompt-before-disconnect",
-        conversationId: reconnectState.id,
-        text: "Keep going",
-        images: [],
-      }),
-    );
-    await expect(accepted).resolves.toEqual({
-      type: "ack",
-      requestId: "prompt-before-disconnect",
-      command: "prompt.submit",
-    });
-    expect(reconnectState.status).toBe("streaming");
-
-    const firstClosed = new Promise<void>((resolve) =>
-      first.once("close", resolve),
-    );
-    first.close();
-    await firstClosed;
-    await vi.waitFor(() => expect(server.webSocketServer.clients.size).toBe(0));
-
-    releaseRun?.();
-    await runComplete;
+describe("authenticated WebSocket command server", () => {
+  it("keeps a real Pi run alive without clients and recovers persisted history/state after reconnect", async () => {
+    const f = await authenticatedTransport(cleanups); const workspace = f.createWorkspace(); const first = await f.connect();
+    const conversation = await f.createConversation(first, workspace.id);
+    const entered = barrier(); const release = barrier(); cleanups.push(() => release.resolve());
+    f.faux.setResponses([async () => { entered.resolve(); await release.promise; return fauxAssistantMessage("Finished in the background"); }]);
+    const abort = vi.spyOn(f.registry, "abort");
+    expect(await f.command(first, { type: "prompt.submit", conversationId: conversation.id, text: "Keep going", images: [] })).toMatchObject({ type: "ack", command: "prompt.submit" });
+    await entered.promise;
+    expect(f.registry.get(conversation.id)?.status).toBe("streaming");
+    first.socket.close(); await waitUntil(() => f.server.webSocketServer.clients.size === 0);
+    release.resolve();
+    await waitUntil(() => f.registry.get(conversation.id)?.status === "idle");
     expect(abort).not.toHaveBeenCalled();
-    expect(reconnectState.status).toBe("idle");
-
-    const second = new WebSocket(`ws://127.0.0.1:${String(port)}/ws`);
-    await expect(nextMessage(second)).resolves.toEqual({
-      type: "ready",
-      serverVersion: "reconnect-test",
-    });
-
-    const recoveredHistory = nextMessage(second);
-    second.send(
-      JSON.stringify({
-        type: "history.list",
-        requestId: "reconnect-history",
-        workspaceId: WORKSPACE_ID,
-      }),
-    );
-    await expect(recoveredHistory).resolves.toMatchObject({
-      type: "history",
-      requestId: "reconnect-history",
-      workspaceId: WORKSPACE_ID,
-      conversations: [
-        { id: reconnectState.id, status: "idle", messageCount: 2 },
-      ],
-    });
-
-    const recoveredState = nextMessage(second);
-    second.send(
-      JSON.stringify({
-        type: "conversation.state",
-        requestId: "reconnect-state",
-        conversationId: reconnectState.id,
-      }),
-    );
-    await expect(recoveredState).resolves.toEqual({
-      type: "state",
-      requestId: "reconnect-state",
-      conversation: reconnectState,
-    });
-    second.close();
+    const second = await f.connect();
+    // Pi's native listing counts the attribution custom-message entry too;
+    // the normalized state below must still contain exactly two dialogue messages.
+    expect(await f.command(second, { type: "history.list", workspaceId: workspace.id })).toMatchObject({ type: "history", workspaceId: workspace.id,
+      conversations: [expect.objectContaining({ id: conversation.id, status: "idle", messageCount: 3 })] });
+    const recovered = await f.command(second, { type: "conversation.state", conversationId: conversation.id });
+    expect(recovered).toMatchObject({ type: "state", conversation: { id: conversation.id, durable: true, status: "idle", messages: [
+      { role: "user", author: { kind: "user", userId: "operator", username: "admin" }, blocks: [{ type: "text", text: "Keep going" }] },
+      { role: "assistant", blocks: [{ type: "text", text: "Finished in the background" }], stopReason: "stop" },
+    ] } });
+    // Re-open from native JSONL too, not merely the in-memory registry projection.
+    expect(await f.command(second, { type: "conversation.close", conversationId: conversation.id })).toMatchObject({ type: "ack" });
+    expect(await f.command(second, { type: "conversation.open", workspaceId: workspace.id, conversationId: conversation.id })).toMatchObject({ type: "state",
+      conversation: { id: conversation.id, messages: [expect.objectContaining({ role: "user", author: { kind: "user", userId: "operator", username: "admin" } }), expect.objectContaining({ role: "assistant" })] } });
   });
 
-  it("correlates errors/results and broadcasts registry events and history", async () => {
-    let registryListener: ConversationRegistryListener | undefined;
-    const registry: ProtocolRegistry = {
-      create: vi.fn(async () => ({ id: state.id })),
-      open: vi.fn(async () => ({ id: state.id })),
-      getState: vi.fn(async () => state),
-      close: vi.fn(async () => undefined),
-      fork: vi.fn(async () => ({ conversation: state, editorText: "" })),
-      prompt: vi.fn(async () => undefined),
-      abort: vi.fn(async () => undefined),
-      hasLiveWorkspace: () => false,
-      subscribe: (listener) => {
-        registryListener = listener;
-        return () => {
-          registryListener = undefined;
-        };
-      },
-    };
-    let listCount = 0;
-    let releaseBroadcastHistory: (() => void) | undefined;
-    const broadcastHistoryGate = new Promise<void>((resolve) => {
-      releaseBroadcastHistory = resolve;
-    });
-    const history: ProtocolHistory = {
-      list: vi.fn(async (workspace) => {
-        listCount += 1;
-        if (listCount > 2) await broadcastHistoryGate;
-        return workspace.id === WORKSPACE_ID ? [summary] : [];
-      }),
-      resolve: vi.fn(async () => ({ summary })),
-      delete: vi.fn(async () => [summary]),
-    };
-    const config = loadConfig({ CHATWCA_DATA_DIR: "/tmp" }, "/tmp");
-    const server = createChatWcaServer(config, "protocol-test", {
-      registry,
-      history,
-      workspaces: fixedWorkspaces(),
-    });
-    servers.push(server);
-    await new Promise<void>((resolve) =>
-      server.httpServer.listen(0, "127.0.0.1", resolve),
-    );
-    const { port } = server.httpServer.address() as AddressInfo;
-    const first = new WebSocket(`ws://127.0.0.1:${String(port)}/ws`);
-    const second = new WebSocket(`ws://127.0.0.1:${String(port)}/ws`);
-    await Promise.all([nextMessage(first), nextMessage(second)]);
-
-    const initialMetadata = Promise.all([nextMessage(first), nextMessage(second)]);
-    registryListener?.({
-      type: "conversation.state-changed",
-      record: {
-        id: state.id,
-        workspaceId: WORKSPACE_ID,
-        revision: 1,
-        title: state.title,
-        durable: state.durable,
-        status: state.status,
-      } as never,
-    });
-    await expect(initialMetadata).resolves.toEqual([
-      {
-        type: "conversation.metadata",
-        workspaceId: WORKSPACE_ID,
-        conversationId: state.id,
-        revision: 1,
-        payload: { title: state.title, durable: true, status: "idle" },
-      },
-      {
-        type: "conversation.metadata",
-        workspaceId: WORKSPACE_ID,
-        conversationId: state.id,
-        revision: 1,
-        payload: { title: state.title, durable: true, status: "idle" },
-      },
-    ]);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(history.list).not.toHaveBeenCalled();
-
-    const invalidResponse = nextMessage(first);
-    first.send(
-      JSON.stringify({ type: "history.list", requestId: "bad", extra: true }),
-    );
-    await expect(invalidResponse).resolves.toEqual({
-      type: "error",
-      requestId: "bad",
-      code: "invalid_command",
-      message: "The command is invalid.",
-    });
-
-    const historyResponse = nextMessage(first);
-    first.send(JSON.stringify({
-      type: "history.list",
-      requestId: "history",
-      workspaceId: WORKSPACE_ID,
-    }));
-    await expect(historyResponse).resolves.toEqual({
-      type: "history",
-      requestId: "history",
-      workspaceId: WORKSPACE_ID,
-      conversations: [summary],
-    });
-
-    const secondSubscription = nextMessage(second);
-    second.send(JSON.stringify({
-      type: "history.list",
-      requestId: "history-other",
-      workspaceId: "workspace-2",
-    }));
-    await expect(secondSubscription).resolves.toEqual({
-      type: "history",
-      requestId: "history-other",
-      workspaceId: "workspace-2",
-      conversations: [],
-    });
-
-    const firstEvent = nextMessage(first);
-    const secondEvent = nextMessage(second);
-    registryListener?.({
-      type: "conversation.event",
-      record: { id: state.id, workspaceId: WORKSPACE_ID } as never,
-      event: {
-        type: "conversation.status",
-        workspaceId: WORKSPACE_ID,
-        conversationId: state.id,
-        revision: 1,
-        payload: { status: "streaming" },
-      },
-    });
-    await expect(Promise.all([firstEvent, secondEvent])).resolves.toEqual([
-      {
-        type: "conversation.status",
-        workspaceId: WORKSPACE_ID,
-        conversationId: state.id,
-        revision: 1,
-        payload: { status: "streaming" },
-      },
-      {
-        type: "conversation.status",
-        workspaceId: WORKSPACE_ID,
-        conversationId: state.id,
-        revision: 1,
-        payload: { status: "streaming" },
-      },
-    ]);
-
-    const changedMetadata = Promise.all([nextMessage(first), nextMessage(second)]);
-    registryListener?.({
-      type: "conversation.state-changed",
-      record: {
-        id: "other",
-        workspaceId: "workspace-2",
-        revision: 2,
-        title: "Other conversation",
-        durable: false,
-        status: "streaming",
-      } as never,
-    });
-    await expect(changedMetadata).resolves.toEqual([
-      {
-        type: "conversation.metadata",
-        workspaceId: "workspace-2",
-        conversationId: "other",
-        revision: 2,
-        payload: {
-          title: "Other conversation",
-          durable: false,
-          status: "streaming",
-        },
-      },
-      {
-        type: "conversation.metadata",
-        workspaceId: "workspace-2",
-        conversationId: "other",
-        revision: 2,
-        payload: {
-          title: "Other conversation",
-          durable: false,
-          status: "streaming",
-        },
-      },
-    ]);
-    await vi.waitFor(() => {
-      expect(history.list).toHaveBeenCalledWith(defaultWorkspace);
-      expect(history.list).toHaveBeenCalledWith(
-        expect.objectContaining({ id: "workspace-2", path: "/other" }),
-      );
-    });
-    const firstHistory = nextMessage(first);
-    const secondHistory = nextMessage(second);
-    releaseBroadcastHistory?.();
-    await expect(Promise.all([firstHistory, secondHistory])).resolves.toEqual([
-      {
-        type: "history",
-        workspaceId: WORKSPACE_ID,
-        conversations: [summary],
-      },
-      {
-        type: "history",
-        workspaceId: "workspace-2",
-        conversations: [],
-      },
-    ]);
-
-    first.close();
-    second.close();
+  it("correlates valid errors/results independently of shared metadata, events and scoped history refreshes", async () => {
+    const f = await authenticatedTransport(cleanups); const a = f.createWorkspace("A"); const b = f.createWorkspace("B");
+    const first = await f.connect(); const second = await f.connect();
+    const conversation = await f.createConversation(first, a.id);
+    f.faux.setResponses([fauxAssistantMessage("Initial durable reply")]);
+    expect(await f.command(first, { type: "prompt.submit", conversationId: conversation.id, text: "Persist history", images: [] })).toMatchObject({ type: "ack" });
+    await waitUntil(() => f.registry.get(conversation.id)?.status === "idle" && f.registry.get(conversation.id)?.durable === true);
+    const list = vi.spyOn(f.history, "list");
+    expect(await f.command(first, { type: "conversation.state", conversationId: "missing" })).toMatchObject({ type: "error", code: "conversation_not_found" });
+    first.socket.send(JSON.stringify({ type: "history.list", requestId: "malformed", extra: true }));
+    await waitUntil(() => first.messages.some((message) => message.type === "error" && message.code === "invalid_command"));
+    expect(await f.command(first, { type: "history.list", workspaceId: a.id })).toMatchObject({ type: "history", workspaceId: a.id,
+      conversations: [expect.objectContaining({ id: conversation.id })] });
+    expect(await f.command(second, { type: "history.list", workspaceId: b.id })).toMatchObject({ type: "history", workspaceId: b.id, conversations: [] });
+    list.mockClear(); first.messages.length = 0; second.messages.length = 0;
+    expect(await f.command(first, { type: "conversation.rename", conversationId: conversation.id, title: "Shared rename" })).toMatchObject({ type: "state", conversation: { title: "Shared rename" } });
+    for (const client of [first, second]) await waitUntil(() => client.messages.some((message) => message.type === "conversation.metadata" && message.conversationId === conversation.id && message.payload.title === "Shared rename"));
+    await waitUntil(() => first.messages.some((message) => message.type === "history" && message.requestId === undefined && message.workspaceId === a.id));
+    expect(list.mock.calls.every(([workspace]) => workspace.id === a.id)).toBe(true);
+    expect(second.messages.some((message) => message.type === "history" && message.requestId === undefined)).toBe(false);
+    f.faux.setResponses([fauxAssistantMessage("Shared event response")]);
+    expect(await f.command(first, { type: "prompt.submit", conversationId: conversation.id, text: "Shared event prompt", images: [] })).toMatchObject({ type: "ack" });
+    for (const client of [first, second]) await waitUntil(() => client.messages.some((message) => message.type === "message.completed" && JSON.stringify(message).includes("Shared event response")));
+    expect(second.messages.some((message) => "requestId" in message && message.requestId !== undefined)).toBe(false);
   });
 
-  it("replaces a socket's workspace subscription without scanning the deselected workspace on events", async () => {
-    let registryListener: ConversationRegistryListener | undefined;
-    const registry: ProtocolRegistry = {
-      create: vi.fn(async () => ({ id: state.id })),
-      open: vi.fn(async () => ({ id: state.id })),
-      getState: vi.fn(async () => state),
-      close: vi.fn(async () => undefined),
-      fork: vi.fn(async () => ({ conversation: state, editorText: "" })),
-      prompt: vi.fn(async () => undefined),
-      abort: vi.fn(async () => undefined),
-      hasLiveWorkspace: () => false,
-      subscribe: (listener) => {
-        registryListener = listener;
-        return () => { registryListener = undefined; };
-      },
-    };
-    const history: ProtocolHistory = {
-      list: vi.fn(async () => []),
-      resolve: vi.fn(async () => ({ summary })),
-      delete: vi.fn(async () => []),
-    };
-    const workspaceA: WorkspaceSummary = {
-      ...defaultWorkspace,
-      id: "workspace-a",
-      name: "A",
-      path: "/canonical/a",
-    };
-    const workspaceB: WorkspaceSummary = {
-      ...defaultWorkspace,
-      id: "workspace-b",
-      name: "B",
-      path: "/canonical/b",
-      createdAt: 2,
-      updatedAt: 2,
-    };
-    const rows = [workspaceA, workspaceB];
-    const workspaces = {
-      list: () => rows,
-      requireAvailable: (workspaceId: string) => rows.find(({ id }) => id === workspaceId)!,
-      requireUsable: (workspaceId: string) => {
-        const workspace = rows.find(({ id }) => id === workspaceId)!;
-        return {
-          workspaceId: workspace.id,
-          cwd: workspace.path,
-          sessionDirectory: workspace.sessionDirectory,
-          securityProfile: "unrestricted" as const,
-        };
-      },
-      create: () => workspaceA,
-      update: () => workspaceA,
-      delete: () => undefined,
-    };
-    const config = loadConfig({ CHATWCA_DATA_DIR: "/tmp" }, "/tmp");
-    const server = createChatWcaServer(config, "subscription-test", {
-      registry,
-      history,
-      workspaces,
-    });
-    servers.push(server);
-    expect(history.list).not.toHaveBeenCalled();
-    await new Promise<void>((resolve) =>
-      server.httpServer.listen(0, "127.0.0.1", resolve),
-    );
-    const { port } = server.httpServer.address() as AddressInfo;
-    const socket = new WebSocket(`ws://127.0.0.1:${String(port)}/ws`);
-    await expect(nextMessage(socket)).resolves.toMatchObject({ type: "ready" });
-    expect(history.list).not.toHaveBeenCalled();
+  it("replaces history subscriptions without scanning the deselected workspace on lifecycle events", async () => {
+    const f = await authenticatedTransport(cleanups); const a = f.createWorkspace("A"); const b = f.createWorkspace("B");
+    const list = vi.spyOn(f.history, "list"); const client = await f.connect();
+    expect(list).not.toHaveBeenCalled();
+    const ca = await f.createConversation(client, a.id); const cb = await f.createConversation(client, b.id);
+    for (const workspace of [a, b]) expect(await f.command(client, { type: "history.list", workspaceId: workspace.id })).toMatchObject({ type: "history", workspaceId: workspace.id });
+    expect(list.mock.calls.map(([workspace]) => workspace.id)).toEqual([a.id, b.id]);
+    list.mockClear(); client.messages.length = 0;
+    await f.command(client, { type: "conversation.rename", conversationId: ca.id, title: "Deselected A" });
+    expect(client.messages).toContainEqual(expect.objectContaining({ type: "conversation.metadata", conversationId: ca.id }));
+    expect(list).not.toHaveBeenCalled();
+    await f.command(client, { type: "conversation.rename", conversationId: cb.id, title: "Selected B" });
+    await waitUntil(() => client.messages.some((message) => message.type === "history" && message.requestId === undefined && message.workspaceId === b.id));
+    expect(list.mock.calls.length).toBeGreaterThan(0);
+    expect(list.mock.calls.every(([workspace]) => workspace.id === b.id)).toBe(true);
+    expect(client.messages.some((message) => message.type === "history" && message.workspaceId === a.id)).toBe(false);
+  });
 
-    for (const workspace of rows) {
-      const response = nextMessage(socket);
-      socket.send(JSON.stringify({
-        type: "history.list",
-        requestId: `select-${workspace.id}`,
-        workspaceId: workspace.id,
-      }));
-      await expect(response).resolves.toMatchObject({
-        type: "history",
-        workspaceId: workspace.id,
-      });
+  it("correlates authoritative workspace create/update lists and independent role-safe mutation broadcasts", async () => {
+    const f = await authenticatedTransport(cleanups); const first = await f.connect(); const second = await f.connect();
+    const list = vi.spyOn(f.history, "list"); const resolve = vi.spyOn(f.history, "resolve"); const remove = vi.spyOn(f.history, "delete");
+    expect(await f.command(first, { type: "workspace.list" })).toMatchObject({ type: "workspaces", workspaces: [] });
+    const directory = path.join(f.work, "created-over-wire"); mkdirSync(directory);
+    const created = await f.command(first, { type: "workspace.create", name: "Created", path: directory, sessionStorage: "workspace", securityProfile: "unrestricted" });
+    expect(created).toMatchObject({ type: "workspaces", workspaces: [expect.objectContaining({ name: "Created", path: directory })] });
+    if (created.type !== "workspaces" || !created.workspaces[0]) throw new Error("No created workspace");
+    const workspaceId = created.workspaces[0].id;
+    await waitUntil(() => second.messages.some((message) => message.type === "workspaces" && message.requestId === undefined && message.workspaces.some((workspace) => workspace.id === workspaceId)));
+    expect(await f.command(first, { type: "workspace.update", workspaceId, name: "Renamed" })).toMatchObject({ type: "workspaces", workspaces: [expect.objectContaining({ id: workspaceId, name: "Renamed" })] });
+    await waitUntil(() => second.messages.some((message) => message.type === "workspaces" && message.requestId === undefined && message.workspaces.some((workspace) => workspace.name === "Renamed")));
+    first.messages.length = 0; second.messages.length = 0;
+    // Delete deliberately has a correlated settlement plus independent fresh list.
+    expect(await f.command(first, { type: "workspace.delete", workspaceId })).toMatchObject({ type: "ack", command: "workspace.delete" });
+    for (const client of [first, second]) {
+      await waitUntil(() => client.messages.some((message) => message.type === "workspaces" && message.requestId === undefined && message.workspaces.length === 0));
+      // Both sockets are admins: membership-independent authority must not be
+      // invalidated by their own CRUD. Current detached lists still refresh.
+      expect(client.messages).not.toContainEqual({ type: "access.changed" });
     }
-    expect(history.list).toHaveBeenNthCalledWith(1, workspaceA);
-    expect(history.list).toHaveBeenNthCalledWith(2, workspaceB);
-    vi.mocked(history.list).mockClear();
-
-    const unscopedMetadata = nextMessage(socket);
-    registryListener?.({
-      type: "conversation.state-changed",
-      record: {
-        id: "conversation-a",
-        workspaceId: workspaceA.id,
-        revision: 1,
-        title: "Conversation A",
-        durable: true,
-        status: "idle",
-      } as never,
-    });
-    await expect(unscopedMetadata).resolves.toMatchObject({
-      type: "conversation.metadata",
-      conversationId: "conversation-a",
-      revision: 1,
-    });
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(history.list).not.toHaveBeenCalled();
-
-    const scopedRefresh = nextMessages(socket, 2);
-    registryListener?.({
-      type: "conversation.state-changed",
-      record: {
-        id: "conversation-b",
-        workspaceId: workspaceB.id,
-        revision: 1,
-        title: "Conversation B",
-        durable: false,
-        status: "streaming",
-      } as never,
-    });
-    await vi.waitFor(() => expect(history.list).toHaveBeenCalledExactlyOnceWith(workspaceB));
-    await expect(scopedRefresh).resolves.toEqual([
-      {
-        type: "conversation.metadata",
-        workspaceId: workspaceB.id,
-        conversationId: "conversation-b",
-        revision: 1,
-        payload: { title: "Conversation B", durable: false, status: "streaming" },
-      },
-      {
-        type: "history",
-        workspaceId: workspaceB.id,
-        conversations: [],
-      },
-    ]);
-    socket.close();
+    expect(f.workspaces.list()).toEqual([]);
+    expect(list).not.toHaveBeenCalled(); expect(resolve).not.toHaveBeenCalled(); expect(remove).not.toHaveBeenCalled();
   });
 
-  it("correlates workspace mutations and sends exact authoritative broadcasts", async () => {
-    const registry: ProtocolRegistry = {
-      create: vi.fn(async () => ({ id: state.id })),
-      open: vi.fn(async () => ({ id: state.id })),
-      getState: vi.fn(async () => state),
-      close: vi.fn(async () => undefined),
-      fork: vi.fn(async () => ({ conversation: state, editorText: "" })),
-      prompt: vi.fn(async () => undefined),
-      abort: vi.fn(async () => undefined),
-      hasLiveWorkspace: () => false,
-      subscribe: () => () => undefined,
-    };
-    const history: ProtocolHistory = {
-      list: vi.fn(async () => []),
-      resolve: vi.fn(async () => ({ summary })),
-      delete: vi.fn(async () => []),
-    };
-    let rows: WorkspaceSummary[] = [];
-    const created: WorkspaceSummary = { ...defaultWorkspace };
-    const createWorkspace = vi.fn(
-      (input: { readonly sessionStorage: "pi-default" | "workspace" }) => {
-        rows = [created];
-        return created;
-      },
-    );
-    const workspaces = {
-      list: () => [...rows],
-      requireAvailable: () => created,
-      requireUsable: () => ({
-        workspaceId: created.id,
-        cwd: created.path,
-        sessionDirectory: null,
-        securityProfile: "unrestricted" as const,
-      }),
-      create: createWorkspace,
-      update: () => created,
-      delete: () => { rows = []; },
-    };
-    const config = loadConfig({ CHATWCA_DATA_DIR: "/tmp" }, "/tmp");
-    const server = createChatWcaServer(config, "workspace-protocol-test", {
-      registry,
-      history,
-      workspaces,
-    });
-    servers.push(server);
-    await new Promise<void>((resolve) =>
-      server.httpServer.listen(0, "127.0.0.1", resolve),
-    );
-    const { port } = server.httpServer.address() as AddressInfo;
-    const first = new WebSocket(`ws://127.0.0.1:${String(port)}/ws`);
-    const second = new WebSocket(`ws://127.0.0.1:${String(port)}/ws`);
-    await Promise.all([nextMessage(first), nextMessage(second)]);
-    expect(history.list).not.toHaveBeenCalled();
-
-    const listedWorkspaces = nextMessage(first);
-    first.send(JSON.stringify({
-      type: "workspace.list",
-      requestId: "list-workspaces",
-    }));
-    await expect(listedWorkspaces).resolves.toEqual({
-      type: "workspaces",
-      requestId: "list-workspaces",
-      workspaces: [],
-    });
-    expect(history.list).not.toHaveBeenCalled();
-
-    const correlatedCreate = nextMessage(first);
-    const createBroadcast = nextMessage(second);
-    first.send(JSON.stringify({
-      type: "workspace.create",
-      requestId: "create-workspace",
-      name: "Workspace",
-      path: "/workspace",
-      sessionStorage: "pi-default",
-      securityProfile: "unrestricted",
-    }));
-    await expect(Promise.all([correlatedCreate, createBroadcast])).resolves.toEqual([
-      { type: "workspaces", requestId: "create-workspace", workspaces: [created] },
-      { type: "workspaces", workspaces: [created] },
-    ]);
-    expect(createWorkspace).toHaveBeenCalledExactlyOnceWith({
-      name: "Workspace",
-      path: "/workspace",
-      sessionStorage: "pi-default",
-      securityProfile: "unrestricted",
-    });
-
-    const correlatedUpdate = nextMessage(first);
-    const updateBroadcast = nextMessage(second);
-    first.send(JSON.stringify({
-      type: "workspace.update",
-      requestId: "update-workspace",
-      workspaceId: WORKSPACE_ID,
-      name: "Renamed workspace",
-    }));
-    await expect(Promise.all([correlatedUpdate, updateBroadcast])).resolves.toEqual([
-      { type: "workspaces", requestId: "update-workspace", workspaces: [created] },
-      { type: "workspaces", workspaces: [created] },
-    ]);
-
-    const deleteMessages: ServerMessage[] = [];
-    const deleteComplete = new Promise<void>((resolve) => {
-      first.on("message", (data) => {
-        deleteMessages.push(JSON.parse(data.toString()) as ServerMessage);
-        if (deleteMessages.length === 2) resolve();
-      });
-    });
-    const deleteBroadcast = nextMessage(second);
-    first.send(JSON.stringify({
-      type: "workspace.delete",
-      requestId: "delete-workspace",
-      workspaceId: WORKSPACE_ID,
-    }));
-    await Promise.all([deleteComplete, deleteBroadcast]);
-    expect(deleteMessages).toEqual([
-      { type: "ack", requestId: "delete-workspace", command: "workspace.delete" },
-      { type: "workspaces", workspaces: [] },
-    ]);
-    await expect(deleteBroadcast).resolves.toEqual({ type: "workspaces", workspaces: [] });
-    expect(history.list).not.toHaveBeenCalled();
-    expect(history.resolve).not.toHaveBeenCalled();
-    expect(history.delete).not.toHaveBeenCalled();
-
-    first.close();
-    second.close();
+  it("rejects workspace path changes/deletion while a genuine live runtime owns it but permits rename", async () => {
+    const f = await authenticatedTransport(cleanups); const workspace = f.createWorkspace(); const client = await f.connect();
+    await f.createConversation(client, workspace.id);
+    const update = vi.spyOn(f.workspaces, "update"); const remove = vi.spyOn(f.workspaces, "delete");
+    expect(await f.command(client, { type: "workspace.update", workspaceId: workspace.id, name: "Renamed while live" })).toMatchObject({ type: "workspaces", workspaces: [expect.objectContaining({ name: "Renamed while live", path: workspace.path })] });
+    const replacement = path.join(f.work, "replacement"); mkdirSync(replacement);
+    expect(await f.command(client, { type: "workspace.update", workspaceId: workspace.id, path: replacement })).toMatchObject({ type: "error", code: "workspace_busy" });
+    expect(await f.command(client, { type: "workspace.delete", workspaceId: workspace.id })).toMatchObject({ type: "error", code: "workspace_busy" });
+    expect(update).toHaveBeenCalledOnce(); expect(remove).not.toHaveBeenCalled();
+    expect(f.workspaces.requireAvailable(workspace.id).path).toBe(workspace.path);
   });
 
-  it("rejects workspace path changes and deletion while a live runtime owns it", async () => {
-    const update = vi.fn();
-    const remove = vi.fn();
-    let row = defaultWorkspace;
-    const registry: ProtocolRegistry = {
-      create: vi.fn(async () => ({ id: state.id })),
-      open: vi.fn(async () => ({ id: state.id })),
-      getState: vi.fn(async () => state),
-      close: vi.fn(async () => undefined),
-      fork: vi.fn(async () => ({ conversation: state, editorText: "" })),
-      prompt: vi.fn(async () => undefined),
-      abort: vi.fn(async () => undefined),
-      hasLiveWorkspace: (workspaceId) => workspaceId === WORKSPACE_ID,
-      subscribe: () => () => undefined,
-    };
-    const history: ProtocolHistory = {
-      list: vi.fn(async () => []),
-      resolve: vi.fn(async () => ({ summary })),
-      delete: vi.fn(async () => []),
-    };
-    const workspaces: ProtocolWorkspaceRepository = {
-      list: () => [row],
-      requireAvailable: () => row,
-      requireUsable: () => ({
-        workspaceId: row.id,
-        cwd: row.path,
-        sessionDirectory: row.sessionDirectory,
-        securityProfile: "unrestricted",
-      }),
-      create: () => row,
-      update: (workspaceId, changes) => {
-        update(workspaceId, changes);
-        row = { ...row, ...changes };
-        return row;
-      },
-      delete: remove,
-    };
-    const server = createChatWcaServer(
-      loadConfig({ CHATWCA_DATA_DIR: "/tmp" }, "/tmp"),
-      "workspace-busy-integration",
-      { registry, history, workspaces },
-    );
-    servers.push(server);
-    await new Promise<void>((resolve) =>
-      server.httpServer.listen(0, "127.0.0.1", resolve),
-    );
-    const { port } = server.httpServer.address() as AddressInfo;
-    const socket = new WebSocket(`ws://127.0.0.1:${String(port)}/ws`);
-    await expect(nextMessage(socket)).resolves.toMatchObject({ type: "ready" });
-
-    const rename = nextMessage(socket);
-    socket.send(JSON.stringify({
-      type: "workspace.update",
-      requestId: "rename-live",
-      workspaceId: WORKSPACE_ID,
-      name: "Renamed while live",
-    }));
-    await expect(rename).resolves.toMatchObject({
-      type: "workspaces",
-      requestId: "rename-live",
-      workspaces: [{ name: "Renamed while live", path: defaultWorkspace.path }],
-    });
-
-    for (const command of [
-      {
-        type: "workspace.update",
-        requestId: "repath-live",
-        workspaceId: WORKSPACE_ID,
-        path: "/replacement",
-      },
-      {
-        type: "workspace.delete",
-        requestId: "delete-live",
-        workspaceId: WORKSPACE_ID,
-      },
-    ]) {
-      const response = nextMessage(socket);
-      socket.send(JSON.stringify(command));
-      await expect(response).resolves.toMatchObject({
-        type: "error",
-        requestId: command.requestId,
-        code: "workspace_busy",
-      });
-    }
-
-    expect(update).toHaveBeenCalledOnce();
-    expect(remove).not.toHaveBeenCalled();
-    expect(history.list).not.toHaveBeenCalled();
-    socket.close();
+  it("rejects oversized fragmented payloads inside ws before protected prompt dispatch", async () => {
+    const f = await authenticatedTransport(cleanups, { maxInboundMessageBytes: 128 });
+    const workspace = f.createWorkspace(); const client = await f.connect();
+    // Creation is a short legal command; the fragmented prompt exceeds the wire bound.
+    const conversation = await f.createConversation(client, workspace.id);
+    const prompt = vi.spyOn(f.registry, "prompt");
+    const closed = new Promise<number>((resolve) => client.socket.once("close", resolve));
+    const payload = JSON.stringify({ type: "prompt.submit", requestId: "oversized", conversationId: conversation.id, text: "x".repeat(256), images: [] });
+    const midpoint = Math.floor(payload.length / 2);
+    client.socket.send(payload.slice(0, midpoint), { fin: false }); client.socket.send(payload.slice(midpoint), { fin: true });
+    expect(await closed).toBe(1009); expect(prompt).not.toHaveBeenCalled(); expect(f.faux.state.callCount).toBe(0);
   });
 
-  it("rejects oversized fragmented payloads inside ws before command dispatch", async () => {
-    const prompt = vi.fn(async () => undefined);
-    const registry: ProtocolRegistry = {
-      create: vi.fn(async () => ({ id: state.id })),
-      open: vi.fn(async () => ({ id: state.id })),
-      getState: vi.fn(async () => state),
-      close: vi.fn(async () => undefined),
-      fork: vi.fn(async () => ({ conversation: state, editorText: "" })),
-      prompt,
-      abort: vi.fn(async () => undefined),
-      hasLiveWorkspace: () => false,
-      subscribe: () => () => undefined,
-    };
-    const history: ProtocolHistory = {
-      list: vi.fn(async () => [summary]),
-      resolve: vi.fn(async () => ({ summary })),
-      delete: vi.fn(async () => []),
-    };
-    const config = loadConfig({ CHATWCA_DATA_DIR: "/tmp" }, "/tmp");
-    const server = createChatWcaServer(config, "payload-limit-test", {
-      registry,
-      history,
-      workspaces: fixedWorkspaces(),
-      maxInboundMessageBytes: 128,
-      onInternalError: () => undefined,
-    });
-    servers.push(server);
-    await new Promise<void>((resolve) =>
-      server.httpServer.listen(0, "127.0.0.1", resolve),
-    );
-    const { port } = server.httpServer.address() as AddressInfo;
-    const socket = new WebSocket(`ws://127.0.0.1:${String(port)}/ws`);
-    await expect(nextMessage(socket)).resolves.toMatchObject({ type: "ready" });
+  it("applies decoded image-byte limits before handing any prompt to native Pi", async () => {
+    const f = await authenticatedTransport(cleanups, { env: { CHATWCA_MAX_IMAGE_BYTES: "32", CHATWCA_MAX_TOTAL_IMAGE_BYTES: "64" } });
+    const client = await f.connect(); const conversation = await f.createConversation(client, f.createWorkspace().id);
+    const native = f.registry.get(conversation.id)?.runtime;
+    if (!native) throw new Error("Missing real runtime");
+    const prompt = vi.spyOn(native, "prompt");
+    expect(await f.command(client, { type: "prompt.submit", conversationId: conversation.id, text: "Too large", images: [
+      { mimeType: "image/png", encoding: "base64", data: Buffer.alloc(33).toString("base64") },
+    ] })).toMatchObject({ type: "error", code: "image_too_large" });
+    expect(prompt).not.toHaveBeenCalled(); expect(f.faux.state.callCount).toBe(0);
+  });
 
-    const closed = new Promise<number>((resolve) => {
-      socket.once("close", (code) => resolve(code));
-    });
-    const oversized = JSON.stringify({
-      type: "prompt.submit",
-      requestId: "oversized",
-      conversationId: state.id,
-      text: "x".repeat(256),
-      images: [],
-    });
-    const midpoint = Math.floor(oversized.length / 2);
-    socket.send(oversized.slice(0, midpoint), { fin: false });
-    socket.send(oversized.slice(midpoint), { fin: true });
+  it("discards a correlated state buffered before real HTTP logout while a separate device session survives", async () => {
+    const f = await authenticatedTransport(cleanups, { outboundFlow: { highWaterBytes: 1, slowClientTimeoutMs: 2000, pollIntervalMs: 5 } });
+    const slow = await f.connect(); const peerHeaders = await loginStartupAdmin(f.server.httpServer); const peer = await f.connect(peerHeaders);
+    const conversation = await f.createConversation(peer, f.createWorkspace().id);
+    const serverSocket = [...f.server.webSocketServer.clients][0]; if (!serverSocket) throw new Error("Missing real socket");
+    const pressure = vi.spyOn(serverSocket, "bufferedAmount", "get").mockReturnValue(1024);
+    const send = vi.spyOn(serverSocket, "send"); const read = f.registry.getState.bind(f.registry); const completed = barrier();
+    vi.spyOn(f.registry, "getState").mockImplementationOnce(async (...args) => { const state = await read(...args); completed.resolve(); return state; });
+    slow.socket.send(JSON.stringify({ type: "conversation.state", requestId: "buffered-state", conversationId: conversation.id }));
+    await completed.promise; await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(send.mock.calls.some(([data]) => String(data).includes("buffered-state"))).toBe(false);
+    const closed = new Promise<number>((resolve) => slow.socket.once("close", resolve));
+    expect((await f.logout()).status).toBe(204); expect(await closed).toBe(4401); pressure.mockRestore();
+    expect(slow.messages.some((message) => "requestId" in message && message.requestId === "buffered-state")).toBe(false);
+    expect(await f.command(peer, { type: "conversation.state", conversationId: conversation.id })).toMatchObject({ type: "state", conversation: { id: conversation.id } });
+    expect(peer.socket.readyState).toBe(WebSocket.OPEN);
+  });
 
-    await expect(closed).resolves.toBe(1009);
-    expect(prompt).not.toHaveBeenCalled();
+  it("bounds a slow authenticated socket without disrupting an independently writable peer", async () => {
+    const f = await authenticatedTransport(cleanups, { outboundFlow: { highWaterBytes: 1, slowClientTimeoutMs: 100, pollIntervalMs: 5 } });
+    const slow = await f.connect(); const peer = await f.connect();
+    const serverSocket = [...f.server.webSocketServer.clients][0];
+    if (!serverSocket) throw new Error("Missing server socket");
+    // Deterministic network pressure on the REAL ws instance, not fake authority.
+    const pressure = vi.spyOn(serverSocket, "bufferedAmount", "get").mockReturnValue(1024);
+    const closed = new Promise<number>((resolve) => slow.socket.once("close", resolve));
+    slow.socket.send(JSON.stringify({ type: "workspace.list", requestId: "backpressured-list" }));
+    expect(await f.command(peer, { type: "workspace.list" })).toMatchObject({ type: "workspaces" });
+    expect(await closed).toBe(1013); pressure.mockRestore();
+    expect(slow.messages.some((message) => "requestId" in message && message.requestId === "backpressured-list")).toBe(false);
+    expect(peer.socket.readyState).toBe(WebSocket.OPEN);
   });
 });

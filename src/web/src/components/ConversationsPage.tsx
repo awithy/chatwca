@@ -10,6 +10,7 @@ import {
 import type { ChatSocketClient } from "../api/client.js";
 import type { ChatViewState } from "../api/view-state.js";
 import { DraftComposer } from "./DraftComposer.js";
+import { MembershipEditor } from "./MembershipEditor.js";
 import { ConversationHeader } from "./ConversationHeader.js";
 import { WorkspaceConversationPicker } from "./WorkspaceConversationPicker.js";
 import { WorkspaceSidebar } from "./WorkspaceSidebar.js";
@@ -35,7 +36,7 @@ export interface ConversationsPageProps {
 }
 
 export interface ServerStatus {
-  readonly health?: { readonly ready: boolean; readonly version: string };
+  readonly health?: { readonly ready: boolean; readonly version?: string };
   readonly config?: PublicConfig;
   readonly error?: string;
 }
@@ -432,7 +433,7 @@ export function ConversationsPage({ client, chat, server, onOpenJobs, onOpenSear
 
     const title = selectedConversation.title.trim() || "Untitled conversation";
     const confirmed = window.confirm(
-      `Rewind “${title}” to this message? The current conversation will be permanently deleted, and this message will be copied into the new conversation’s composer. This cannot be undone.`,
+      `Rewind “${title}” to this message for all members? The current conversation will be permanently deleted, and this message will be copied into the new conversation’s composer as an unattributed draft until submitted. This cannot be undone.`,
     );
     if (!confirmed) return;
 
@@ -466,6 +467,7 @@ export function ConversationsPage({ client, chat, server, onOpenJobs, onOpenSear
 
   async function closeConversation(): Promise<void> {
     if (selectedConversation === undefined || pendingActionRef.current !== null) return;
+    if (!window.confirm("Close the shared runtime for all members? This releases the runtime rather than hiding a personal tab. Saved history is retained.")) return;
     setConversationError(null);
     try {
       await runExclusive("conversation.close", () => client.send({
@@ -481,7 +483,7 @@ export function ConversationsPage({ client, chat, server, onOpenJobs, onOpenSear
   async function deleteConversation(): Promise<void> {
     if (selectedSummary === undefined || pendingActionRef.current !== null) return;
     const confirmed = window.confirm(
-      `Delete “${selectedSummary.title.trim() || "Untitled conversation"}”? This cannot be undone.`,
+      `Delete “${selectedSummary.title.trim() || "Untitled conversation"}” for all members? This cannot be undone. Workspace membership is unchanged.`,
     );
     if (!confirmed) return;
 
@@ -527,6 +529,10 @@ export function ConversationsPage({ client, chat, server, onOpenJobs, onOpenSear
       <WorkspaceSidebar
         workspaces={chat.workspaces}
         selectedWorkspaceId={chat.selectedWorkspaceId}
+        {...(connected ? { membershipEditor: (workspace: WorkspaceSummary) => {
+          const current = chat.workspaces.find((candidate) => candidate.id === workspace.id);
+          return current ? <MembershipEditor key={current.id} client={client} workspace={current} /> : null;
+        } } : {})}
         conversations={chat.historyWorkspaceId === chat.selectedWorkspaceId ? chat.history : []}
         liveStatuses={liveStatuses}
         liveWorkspaceIds={liveWorkspaceIds}

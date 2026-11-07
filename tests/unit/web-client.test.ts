@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ConversationState, ServerMessage } from "../../src/shared/protocol.js";
+import type { ConversationState, ServerMessage, WorkspaceSummary } from "../../src/shared/protocol.js";
 import {
   ChatCommandError,
   ChatSocketClient,
@@ -62,7 +62,7 @@ class FakeSocket {
   }
 }
 
-const workspace = {
+const workspace: WorkspaceSummary = {
   id: "workspace-1",
   name: "Workspace",
   path: "/workspace",
@@ -85,7 +85,7 @@ const workspace = {
   available: true,
   usable: true,
   policyIssue: null,
-} as const;
+};
 
 function conversation(revision = 0): ConversationState {
   return {
@@ -224,7 +224,7 @@ describe("ChatSocketClient", () => {
       code: "conversation_busy",
       message: "The conversation is busy.",
     });
-    await expect(close).rejects.toMatchObject<Partial<ChatCommandError>>({
+    await expect(close).rejects.toMatchObject({
       code: "conversation_busy",
       message: "The conversation is busy.",
     });
@@ -586,6 +586,7 @@ describe("ChatSocketClient", () => {
         sockets.push(socket);
         return socket as unknown as WebSocket;
       },
+      role: "admin",
       requestId: () => `unselected-${++request}`,
       initialReconnectDelayMs: 10,
       maxReconnectDelayMs: 10,

@@ -1,6 +1,7 @@
 import { expect, test, type Page, type WebSocket as PlaywrightWebSocket } from "@playwright/test";
 
 import { waitForConnected } from "./helpers.js";
+import { retireWorkspacePolicy } from "./legacy-storage.js";
 
 interface SentFrame {
   readonly type?: string;
@@ -77,6 +78,18 @@ test("workspace modal traps focus, closes with Escape, restores exact triggers, 
 });
 
 test("validation is associated and focused, pending submission cannot be cancelled, and narrow actions remain visible", async ({ page }) => {
+  let releaseCreate: (() => void) | undefined;
+  await page.routeWebSocket("**/ws", (socket) => {
+    const server = socket.connectToServer();
+    socket.onMessage((message) => {
+      const frame = JSON.parse(String(message)) as SentFrame;
+      if (frame.type === "workspace.create" && frame.name === "Slow modal project") {
+        releaseCreate = () => server.send(message);
+      } else {
+        server.send(message);
+      }
+    });
+  });
   await page.setViewportSize({ width: 320, height: 568 });
   await waitForConnected(page);
   await page.getByRole("button", { name: "Open workspaces and conversations" }).click();
@@ -102,8 +115,11 @@ test("validation is associated and focused, pending submission cannot be cancell
   await dialog.getByLabel("Directory path").fill("/tmp/chatwca-fixture-slow-submit");
   await dialog.getByRole("button", { name: "Add workspace" }).click();
   await expect(dialog.getByRole("button", { name: "Adding…" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeDisabled();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeVisible();
+  await expect.poll(() => releaseCreate !== undefined).toBe(true);
+  releaseCreate!();
   await expect(dialog).toHaveCount(0, { timeout: 3_000 });
 });
 
@@ -145,21 +161,21 @@ test("adds named read-only and read-write mounts under /mounts with writable con
   await dialog.getByLabel("Security profile", { exact: true }).selectOption("workspace-sandboxed");
   await dialog.getByRole("button", { name: "Add mount" }).click();
   await dialog.getByLabel("Mount point name").fill("shared-data");
-  await dialog.getByLabel("Server directory").fill("/srv/shared/data");
+  await dialog.getByLabel("Server directory").fill("/tmp/chatwca-browser-mount-source");
   await dialog.getByLabel("Access").selectOption("read-write");
   await expect(dialog).toContainText("/mounts/shared-data");
 
   page.once("dialog", (confirmation) => confirmation.dismiss());
   await dialog.getByRole("button", { name: "Add workspace" }).click();
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByLabel("Server directory")).toHaveValue("/srv/shared/data");
+  await expect(dialog.getByLabel("Server directory")).toHaveValue("/tmp/chatwca-browser-mount-source");
 
   page.once("dialog", (confirmation) => confirmation.accept());
   await dialog.getByRole("button", { name: "Add workspace" }).click();
   await expect(dialog).toHaveCount(0);
   const frame = sent.find(({ type, name }) => type === "workspace.create" && name === "Mounted workspace");
   expect(frame).toMatchObject({
-    mounts: [{ name: "shared-data", source: "/srv/shared/data", access: "read-write" }],
+    mounts: [{ name: "shared-data", source: "/tmp/chatwca-browser-mount-source", access: "read-write" }],
     acknowledgeWritableMounts: true,
   });
 });
@@ -169,6 +185,8 @@ test("unavailable sets fail visibly and can be explicitly replaced with acknowle
   await waitForConnected(page);
   const name = "Unavailable destination policy";
   await createManaged(page, name, "/tmp/chatwca-fixture-policy-set-unavailable", "web");
+  retireWorkspacePolicy(name);
+  await waitForConnected(page);
   const { dialog, trigger } = await openEdit(page, name);
 
   await expect(dialog.getByLabel("Destination policy", { exact: true })).toHaveValue("retired-policy");

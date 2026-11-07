@@ -85,6 +85,7 @@
   --success-border-halo: #a4f3bf66;
   --success-glow: #55c78348;
   --sidebar-width: 17rem;
+  --account-bar-height: 2.75rem;
 }
 
 * {
@@ -3694,4 +3695,32 @@ pre {
   .search-mobile-navigation [aria-current=page] { border-color: var(--accent); }
   .search-form { align-items: stretch; }
   .search-form label, .search-workspace-field { flex: 1 1 100%; }
+}
+
+/* Auth shell owns the private app lifetime; no private view exists before login. */
+.account-bar { display: flex; align-items: center; justify-content: flex-end; gap: 1rem; padding: .4rem 1rem; border-bottom: 1px solid var(--border); height: var(--account-bar-height); }
+.account-bar + .global-shell { height: calc(100dvh - var(--account-bar-height)); }
+.auth-shell { max-width: 28rem; margin: 12vh auto; padding: 1.5rem; }
+.auth-shell form, .auth-shell label, .membership-editor form { display: grid; gap: .75rem; }
+.auth-shell input { width: 100%; padding: .65rem; }
+.user-shell { display: grid; grid-template-columns: minmax(13rem, 20rem) minmax(0, 1fr); height: calc(100dvh - var(--account-bar-height)); }
+.user-sidebar { overflow: auto; padding: 1rem; border-right: 1px solid var(--border); }
+.user-sidebar ul { padding-left: 1rem; }
+.user-sidebar li { margin-bottom: .5rem; }
+.user-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 1rem; overflow: auto; }
+.user-main .message-timeline { flex: 1; min-height: 8rem; overflow: auto; }
+.user-main .composer { flex-shrink: 0; }
+.user-conversation-header { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.user-conversation-header h1 { flex: 1; }
+.user-search, .membership-editor { padding: .5rem 1rem; border-bottom: 1px solid var(--border); }
+.membership-editor fieldset { display: flex; flex-wrap: wrap; gap: 1rem; }
+.membership-editor label { display: flex; align-items: center; gap: .4rem; }
+@media (max-width: 720px) {
+  :root { --account-bar-height: 2rem; }
+  .account-bar { padding: .125rem .75rem; font-size: .75rem; }
+  .account-bar button { min-height: 1.5rem; }
+  .user-shell { display: flex; flex-direction: column; height: calc(100dvh - var(--account-bar-height)); min-height: 0; }
+  .user-sidebar { flex: 0 0 auto; border-right: 0; border-bottom: 1px solid var(--border); max-height: 32dvh; }
+  .user-main { flex: 1; min-height: 0; }
+  .user-main .message-timeline { min-height: 0; }
 }

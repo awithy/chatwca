@@ -107,9 +107,27 @@ function delta(workspaceId: string, revision = 1): ServerMessage {
 function history(workspaceId: string, requestId?: string): ServerMessage {
   return { type: "history", workspaceId, conversations: [], ...(requestId === undefined ? {} : { requestId }) };
 }
+function userHistory(workspaceId: string, requestId?: string): ServerMessage {
+  return { type: "user.history", workspaceId, conversations: [], ...(requestId === undefined ? {} : { requestId }) };
+}
 const recipient = (requestId: string, recheck: () => void): OutboundAudience => ({ kind: "recipient", requestId, recheck });
 
 describe("AuthorizedOutbound audiences", () => {
+  it("settles a suppressed buffered original response exactly once without sending stale bytes", async () => {
+    const s = setup();
+    const socket = new FakeSocket(); socket.bufferedAmount = 100;
+    const suppressed = vi.fn();
+    const delivery = new AuthorizedOutbound({ socket, sessionId: s.alice.session.id, authorization: s.authorization,
+      sessions: s.sessions, memberships: s.memberships, onSuppressedResponse: suppressed,
+      flow: { highWaterBytes: 100, pollIntervalMs: 10 } });
+    cleanups.push(() => delivery.dispose());
+    const access = s.authorization.requireWorkspaceAccess(s.alice.session.id, s.one.id);
+    expect(delivery.send({ type: "ack", command: "prompt.submit", requestId: "original" }, recipient("original", () => s.authorization.recheck(access)))).toBe(true);
+    s.memberships.replace(s.one.id, []); s.memberships.replace(s.one.id, [ALICE]);
+    socket.drain(); await vi.advanceTimersByTimeAsync(30);
+    expect(socket.sent).toEqual([]);
+    expect(suppressed).toHaveBeenCalledTimes(1);
+  });
   it("requires an active digest handle and never treats an absent/invalid handle as admin", () => {
     const s = setup();
     for (const sessionId of ["", "guessed", s.alice.token]) expect(() => s.client(sessionId)).toThrow();
@@ -192,7 +210,9 @@ describe("AuthorizedOutbound audiences", () => {
       effectiveNetworkPolicySetId: null, effectiveHttpTools: [], effectiveConversationTools: [],
     };
     expect(delivery.send({ type: "state", conversation: state }, wrong)).toBe(false);
-    expect(delivery.send({ type: "state", conversation: state }, { kind: "workspace", workspaceId: s.one.id })).toBe(true);
+    expect(delivery.send({ type: "state", conversation: state }, { kind: "workspace", workspaceId: s.one.id })).toBe(false);
+    const access = s.authorization.requireWorkspaceAccess(s.admin.session.id, s.one.id);
+    expect(delivery.send({ type: "state", conversation: state }, { kind: "workspace", workspaceId: s.one.id, recheck: () => s.authorization.recheck(access) })).toBe(true);
     expect(socket.sent).toHaveLength(1);
   });
 
@@ -200,8 +220,8 @@ describe("AuthorizedOutbound audiences", () => {
     const s = setup();
     const user = s.client(s.alice.session.id);
     const access = s.authorization.requireWorkspaceAccess(s.alice.session.id, s.one.id);
-    expect(user.delivery.send(history(s.one.id, "r1"), { kind: "workspace", workspaceId: s.one.id })).toBe(false);
-    expect(user.delivery.send(history(s.one.id, "r1"), { kind: "workspace", workspaceId: s.one.id,
+    expect(user.delivery.send(userHistory(s.one.id, "r1"), { kind: "workspace", workspaceId: s.one.id })).toBe(false);
+    expect(user.delivery.send(userHistory(s.one.id, "r1"), { kind: "workspace", workspaceId: s.one.id,
       recheck: () => s.authorization.recheck(access) })).toBe(true);
     const admin = s.client(s.admin.session.id);
     expect(admin.delivery.send({ type: "jobs", requestId: "r2", jobs: [] }, { kind: "admins" })).toBe(false);
@@ -224,8 +244,8 @@ describe("AuthorizedOutbound audiences", () => {
   it("rejects asynchronous checks instead of using a Promise as a grant", async () => {
     const s = setup();
     const { delivery, socket } = s.client(s.alice.session.id);
-    expect(delivery.send(history(s.one.id, "r1"), { kind: "workspace", workspaceId: s.one.id, recheck: async () => {} })).toBe(false);
-    expect(delivery.send(history(s.one.id, "r1"), { kind: "workspace", workspaceId: s.one.id,
+    expect(delivery.send(userHistory(s.one.id, "r1"), { kind: "workspace", workspaceId: s.one.id, recheck: async () => {} })).toBe(false);
+    expect(delivery.send(userHistory(s.one.id, "r1"), { kind: "workspace", workspaceId: s.one.id,
       recheck: async () => { throw new Error("async denial"); } })).toBe(false);
     await Promise.resolve();
     expect(socket.sent).toEqual([]);
@@ -377,7 +397,7 @@ describe("AuthorizedOutbound revocation and buffered delivery", () => {
     s.memberships.replace(s.one.id, [ALICE]);
     const { delivery, socket } = s.client(s.alice.session.id);
     const recheck = () => s.authorization.recheck(access);
-    expect(delivery.send(history(s.one.id, "r1"), { kind: "workspace", workspaceId: s.one.id, recheck })).toBe(false);
+    expect(delivery.send(userHistory(s.one.id, "r1"), { kind: "workspace", workspaceId: s.one.id, recheck })).toBe(false);
     expect(delivery.send({ type: "ack", command: "conversation.delete", requestId: "r1" }, recipient("r1", recheck))).toBe(false);
     expect(socket.sent).toEqual([]);
   });
@@ -445,7 +465,7 @@ describe("AuthorizedOutbound revocation and buffered delivery", () => {
 
   it("captures payload and audience/callback identity, including after coalescing", () => {
     const s = setup();
-    const { delivery, socket } = s.client(s.alice.session.id, true);
+    const { delivery, socket } = s.client(s.admin.session.id, true);
     const audience = { kind: "workspace" as const, workspaceId: s.one.id, recheck: vi.fn() };
     const latest = history(s.one.id);
     delivery.send(history(s.one.id), audience);

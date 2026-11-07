@@ -10,6 +10,7 @@ import { AuthorizationService } from "../../src/server/auth/authorization.js";
 import { CommandAuthorization } from "../../src/server/auth/commands.js";
 import { MembershipCommandExecutor } from "../../src/server/auth/membership-commands.js";
 import { AuthorizedOutbound, type OutboundAudience } from "../../src/server/auth/outbound.js";
+import { RoleProjections } from "../../src/server/auth/projections.js";
 import { SESSION_LIFETIME_MS, SessionService } from "../../src/server/auth/sessions.js";
 import { openDatabase } from "../../src/server/database.js";
 import { MembershipRepository } from "../../src/server/membership-repository.js";
@@ -82,6 +83,7 @@ function setup() {
   const sandboxReady = vi.fn(() => true);
   const authorization = new AuthorizationService({ accounts, sessions, memberships, workspaces, registry, history, sandboxReady });
   cleanups.push(() => authorization.dispose());
+  const projections = new RoleProjections({ authorization, workspaces, config: () => { throw new Error("unused config projection"); } });
   const commands = new CommandAuthorization({ authorization, registry });
   const executor = new MembershipCommandExecutor({ commands, authorization });
   const list = (workspaceId = one.id): ClientCommand => ({ type: "workspace.members.list", requestId: "list", workspaceId });
@@ -97,7 +99,7 @@ function setup() {
     return { socket, delivery };
   };
   return { database, accounts, sessions, admin, alice, bob, workspaces, one, two, open, memberships, registry, history,
-    sandboxReady, authorization, commands, executor, admission, list, replace, run, client,
+    sandboxReady, authorization, commands, executor, projections, admission, list, replace, run, client,
     expire: () => { now += SESSION_LIFETIME_MS; },
   };
 }
@@ -349,20 +351,41 @@ describe("membership response and revocation delivery", () => {
     const first = s.client(s.alice.session.id, true);
     const second = s.client(secondSession.session.id, true);
     const bob = s.client(s.bob.session.id);
-    const frame: ServerMessage = { type: "history", workspaceId: s.one.id, conversations: [] };
-    for (const client of [first, second]) {
-      expect(client.delivery.send(frame, { kind: "workspace", workspaceId: s.one.id })).toBe(true);
+    const projectHistory = async (sessionId: string) => {
+      // Capture each empty collection's original admission before projection or queueing.
+      const receipt = await s.commands.admit(sessionId, { type: "history.list", requestId: "history", workspaceId: s.one.id });
+      return s.projections.history(sessionId, {
+        response: { type: "history", requestId: "history", workspaceId: s.one.id, conversations: [] },
+        recheck: () => s.commands.recheck(receipt),
+      });
+    };
+    const recipients = [
+      { client: first, projected: await projectHistory(s.alice.session.id) },
+      { client: second, projected: await projectHistory(secondSession.session.id) },
+    ];
+    for (const { client, projected } of recipients) {
+      expect(projected.response.type).toBe("user.history");
+      expect(client.delivery.send(projected.response, { kind: "workspace", workspaceId: s.one.id, recheck: projected.recheck })).toBe(true);
+      expect(client.delivery.queuedBytes).toBeGreaterThan(0);
     }
     await s.run(s.replace([BOB]));
-    for (const client of [first, second]) {
+    for (const { client, projected } of recipients) {
       expect(client.delivery.queuedBytes).toBe(0);
+      expect(client.delivery.send(projected.response, { kind: "workspace", workspaceId: s.one.id, recheck: projected.recheck })).toBe(false);
       client.socket.bufferedAmount = 0;
     }
     await vi.advanceTimersByTimeAsync(20);
     expect(first.socket.sent).toEqual([]);
     expect(second.socket.sent).toEqual([]);
-    expect(bob.delivery.send(frame, { kind: "workspace", workspaceId: s.one.id })).toBe(true);
-    expect(bob.socket.sent).toEqual([frame]);
+    // Independent authorized observation does not inherit the revoked users' receipts.
+    const bobHistory = await projectHistory(s.bob.session.id);
+    expect(bob.delivery.send(bobHistory.response, { kind: "workspace", workspaceId: s.one.id, recheck: bobHistory.recheck })).toBe(true);
+    expect(bob.socket.sent).toEqual([bobHistory.response]);
+    await s.run(s.replace([ALICE, BOB]));
+    for (const { client, projected } of recipients) {
+      expect(client.delivery.send(projected.response, { kind: "workspace", workspaceId: s.one.id, recheck: projected.recheck })).toBe(false);
+      expect(client.socket.sent).toEqual([]);
+    }
     expect(s.registry.get).not.toHaveBeenCalled();
     expect(s.registry.getActiveOwner).not.toHaveBeenCalled();
   });

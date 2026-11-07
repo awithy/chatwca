@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SearchResponse, SearchStatus } from "../../../shared/search.js";
+import { browserAuth, StaleSessionError } from "./auth.js";
 
 const errors: Readonly<Record<string, string>> = {
   search_query_invalid: "Enter a query of at most 2,048 characters (8 KiB).",
@@ -13,7 +14,8 @@ const errors: Readonly<Record<string, string>> = {
 };
 
 async function request<T>(path: string, signal: AbortSignal, body?: object): Promise<T> {
-  const response = await fetch(`/api/search${path}`, {
+  const epoch = browserAuth.getState().epoch;
+  const response = await browserAuth.request(`/api/search${path}`, {
     signal, cache: "no-store",
     ...(body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   });
@@ -21,7 +23,9 @@ async function request<T>(path: string, signal: AbortSignal, body?: object): Pro
     const failure = await response.json().catch(() => null) as { error?: { code?: string } } | null;
     throw new Error(errors[failure?.error?.code ?? ""] ?? "Search is unavailable. Conversations and jobs are unaffected.");
   }
-  return await response.json() as T;
+  const result: unknown = await response.json();
+  if (epoch !== browserAuth.getState().epoch) throw new StaleSessionError();
+  return result as T;
 }
 function message(error: unknown): string {
   return error instanceof Error ? error.message : "Unable to reach search.";

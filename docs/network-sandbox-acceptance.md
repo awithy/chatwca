@@ -58,6 +58,6 @@ npm run test:native:architectures
 npm run test:sandbox-real
 ```
 
-CI additionally cross-compiles the aarch64 helper policy, builds the host release helper and manifest, and runs the real suite both directly and under the preserved systemd controls. The release workflow builds architecture-specific x64 and arm64 archives on native runners.
+CI additionally cross-compiles the aarch64 helper policy, builds the host release helper and manifest, and runs the real suite both directly and under the preserved systemd controls. The release workflow includes architecture-specific x64 and arm64 archive jobs, but the supported deployment/release scope is Linux x86-64 only. ARM64 jobs and policy checks do not make ARM64 support or execution a release requirement.
 
 Host-specific release evidence is the direct/systemd pass result, kernel/Bubblewrap/Node/Rust/helper versions and manifest hash, `/api/config` probe/set projection success, production-shaped v3/v4→v5 migration verification, per-set allow/cross-set-deny checks, keyboard-only desktop/narrow modal checks, and a redacted cgroup/socket cleanup check. Do not archive `.env`, host paths, raw journals, worker stderr, workspace content, credentials, URLs, headers, payloads, TLS bytes, resolved IPs, or command/model output.

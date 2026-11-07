@@ -110,18 +110,7 @@ export interface ProtocolJobs {
   subscribe(listener: JobServiceListener): () => void;
 }
 
-export interface WebSocketProtocolOptions {
-  readonly webSocketServer: WebSocketServer;
-  readonly serverVersion: string;
-  readonly registry: ProtocolRegistry;
-  readonly history: ProtocolHistory;
-  readonly workspaces: ProtocolWorkspaceRepository;
-  readonly jobs?: ProtocolJobs;
-  readonly maxInboundMessageBytes?: number;
-  readonly outboundFlow?: OutboundFlowOptions;
-  readonly onInternalError?: (error: unknown) => void;
-  readonly onSearchRefresh?: (request: SearchRefreshRequest) => void;
-}
+export type { AuthenticatedProtocolOptions as WebSocketProtocolOptions } from "./auth/ws-protocol.js";
 
 export interface DispatchResult {
   readonly response: ServerMessage;
@@ -133,7 +122,7 @@ export interface DispatchResult {
   readonly jobsBroadcastIncludesSender?: boolean;
 }
 
-class CommandDecodeError extends AppError {
+export class CommandDecodeError extends AppError {
   readonly requestId: string | undefined;
   constructor(
     code: typeof ERROR_CODES.INVALID_COMMAND | typeof ERROR_CODES.MESSAGE_TOO_LARGE,
@@ -196,6 +185,8 @@ export function decodeClientCommand(
   return value;
 }
 
+/** @deprecated Legacy trusted-service characterization only. Never mount this
+ * guardless helper in a browser transport; production uses GuardedDispatcher. */
 export async function dispatchClientCommand(
   command: ClientCommand,
   registry: ProtocolRegistry,
@@ -553,262 +544,5 @@ export async function dispatchClientCommand(
   }
 }
 
-interface WorkspaceRefreshState {
-  running: boolean;
-  requested: boolean;
-}
-
-export class WebSocketProtocol {
-  readonly #webSocketServer: WebSocketServer;
-  readonly #serverVersion: string;
-  readonly #registry: ProtocolRegistry;
-  readonly #history: ProtocolHistory;
-  readonly #workspaces: ProtocolWorkspaceRepository;
-  readonly #jobs: ProtocolJobs | undefined;
-  readonly #maxInboundMessageBytes: number;
-  readonly #outboundFlowOptions: OutboundFlowOptions;
-  readonly #onInternalError: (error: unknown) => void;
-  readonly #onSearchRefresh: ((request: SearchRefreshRequest) => void) | undefined;
-  readonly #flows = new Map<WebSocket, OutboundFlowController>();
-  readonly #historySubscriptions = new Map<WebSocket, string>();
-  readonly #historyRefreshes = new Map<string, WorkspaceRefreshState>();
-  readonly #unsubscribeRegistry: () => void;
-  readonly #unsubscribeJobs: (() => void) | undefined;
-  readonly #onConnection: (socket: WebSocket) => void;
-  #shuttingDown = false;
-  #shutdownGraceMs = 1;
-  #disposed = false;
-
-  constructor(options: WebSocketProtocolOptions) {
-    this.#webSocketServer = options.webSocketServer;
-    this.#serverVersion = options.serverVersion;
-    this.#registry = options.registry;
-    this.#history = options.history;
-    this.#workspaces = options.workspaces;
-    this.#jobs = options.jobs;
-    this.#maxInboundMessageBytes = options.maxInboundMessageBytes ?? DEFAULT_MAX_INBOUND_MESSAGE_BYTES;
-    if (!Number.isSafeInteger(this.#maxInboundMessageBytes) || this.#maxInboundMessageBytes <= 0) {
-      throw new RangeError("maxInboundMessageBytes must be a positive integer");
-    }
-    this.#outboundFlowOptions = options.outboundFlow ?? {};
-    this.#onInternalError = options.onInternalError ?? (() => undefined);
-    this.#onSearchRefresh = options.onSearchRefresh;
-    this.#onConnection = (socket) => this.#handleConnection(socket);
-    this.#webSocketServer.on("connection", this.#onConnection);
-    this.#unsubscribeRegistry = this.#registry.subscribe((event) => this.#handleRegistryEvent(event));
-    this.#unsubscribeJobs = this.#jobs?.subscribe((event) => {
-      if (event.type === "jobs") {
-        this.#broadcast({ type: "jobs", jobs: [...event.jobs] });
-      } else {
-        this.#broadcast({
-          type: "job.run.updated",
-          jobId: event.run.jobId,
-          runId: event.run.id,
-          revision: event.run.revision,
-          run: event.run,
-        });
-      }
-    });
-  }
-
-  beginShutdown(gracePeriodMs: number): void {
-    if (this.#shuttingDown) return;
-    this.#shuttingDown = true;
-    this.#shutdownGraceMs = gracePeriodMs;
-    for (const socket of this.#webSocketServer.clients) this.#closeForShutdown(socket, gracePeriodMs);
-  }
-
-  terminateClients(): void {
-    for (const socket of this.#webSocketServer.clients) {
-      try { socket.terminate(); } catch (error) { this.#onInternalError(error); }
-    }
-  }
-
-  dispose(): void {
-    if (this.#disposed) return;
-    this.#disposed = true;
-    this.#webSocketServer.off("connection", this.#onConnection);
-    this.#unsubscribeRegistry();
-    this.#unsubscribeJobs?.();
-    for (const flow of this.#flows.values()) flow.dispose();
-    this.#flows.clear();
-    this.#historySubscriptions.clear();
-    this.#historyRefreshes.clear();
-  }
-
-  #handleConnection(socket: WebSocket): void {
-    const flow = new OutboundFlowController(socket, {
-      ...this.#outboundFlowOptions,
-      onError: this.#onInternalError,
-    });
-    this.#flows.set(socket, flow);
-    socket.once("close", () => {
-      flow.dispose();
-      this.#flows.delete(socket);
-      this.#historySubscriptions.delete(socket);
-    });
-    socket.on("error", this.#onInternalError);
-    if (this.#shuttingDown) {
-      this.#closeForShutdown(socket, this.#shutdownGraceMs);
-      return;
-    }
-    this.#send(socket, { type: "ready", serverVersion: this.#serverVersion });
-
-    let tail = Promise.resolve();
-    socket.on("message", (data, isBinary) => {
-      tail = tail
-        .then(() => this.#handleMessage(socket, data, isBinary))
-        .catch((error: unknown) => this.#onInternalError(error));
-    });
-  }
-
-  async #handleMessage(socket: WebSocket, data: RawData, isBinary: boolean): Promise<void> {
-    // Shutdown owns aborting active runs. Once protocol admission closes, no
-    // queued socket command (including workspace CRUD) may reach SQLite.
-    if (this.#shuttingDown || this.#disposed) return;
-
-    let command: ClientCommand;
-    try {
-      command = decodeClientCommand(data, isBinary, this.#maxInboundMessageBytes);
-    } catch (error) {
-      const requestId = error instanceof CommandDecodeError ? error.requestId : undefined;
-      this.#send(socket, toErrorResponse(error, undefined, requestId));
-      return;
-    }
-
-    try {
-      const result = await dispatchClientCommand(
-        command,
-        this.#registry,
-        this.#history,
-        this.#workspaces,
-        this.#shuttingDown,
-        this.#jobs,
-        this.#onSearchRefresh,
-      );
-      this.#send(socket, result.response);
-      if (command.type === "history.list") {
-        // Only a successful correlated listing changes this socket's subscription.
-        this.#historySubscriptions.set(socket, command.workspaceId);
-      }
-      if (result.workspaces !== undefined) {
-        this.#broadcast(
-          { type: "workspaces", workspaces: [...result.workspaces] },
-          result.workspaceBroadcastIncludesSender === true ? undefined : socket,
-        );
-      }
-      if (result.jobs !== undefined) {
-        this.#broadcast(
-          { type: "jobs", jobs: [...result.jobs] },
-          result.jobsBroadcastIncludesSender === true ? undefined : socket,
-        );
-      }
-      if (result.affectedWorkspaceId !== undefined) {
-        if (result.history !== undefined) {
-          this.#broadcastHistory(result.affectedWorkspaceId, result.history);
-        } else {
-          this.#scheduleHistoryBroadcast(result.affectedWorkspaceId);
-        }
-      }
-    } catch (error) {
-      this.#send(socket, toErrorResponse(error, undefined, command.requestId));
-    }
-  }
-
-  #handleRegistryEvent(event: ConversationRegistryEvent): void {
-    if (event.type === "conversation.event") {
-      this.#broadcast(event.event);
-      if (event.event.type === "conversation.status") {
-        this.#scheduleHistoryBroadcast(event.record.workspaceId);
-      }
-      return;
-    }
-    if (event.type === "conversation.state-changed") {
-      // State-only metadata/status changes participate in the same revision
-      // stream as message/tool events. Broadcast the revision so clients do not
-      // mistake the next incremental event for a delivery gap.
-      this.#broadcast({
-        type: "conversation.metadata",
-        workspaceId: event.record.workspaceId,
-        conversationId: event.record.id,
-        revision: event.record.revision,
-        payload: {
-          title: event.record.title,
-          durable: event.record.durable,
-          status: event.record.status,
-        },
-      });
-    }
-    this.#scheduleHistoryBroadcast(event.record.workspaceId);
-  }
-
-  #hasHistorySubscriber(workspaceId: string): boolean {
-    for (const subscribed of this.#historySubscriptions.values()) {
-      if (subscribed === workspaceId) return true;
-    }
-    return false;
-  }
-
-  #scheduleHistoryBroadcast(workspaceId: string): void {
-    if (this.#disposed || !this.#hasHistorySubscriber(workspaceId)) return;
-    const current = this.#historyRefreshes.get(workspaceId) ?? { running: false, requested: false };
-    current.requested = true;
-    this.#historyRefreshes.set(workspaceId, current);
-    if (current.running) return;
-    current.running = true;
-
-    void (async () => {
-      try {
-        while (current.requested && !this.#disposed) {
-          current.requested = false;
-          const workspace = this.#workspaces.requireAvailable(workspaceId);
-          const conversations = await this.#history.list(workspace);
-          this.#broadcastHistory(workspace.id, conversations);
-        }
-      } catch (error) {
-        this.#onInternalError(error);
-      } finally {
-        current.running = false;
-        if (!current.requested || !this.#hasHistorySubscriber(workspaceId)) {
-          this.#historyRefreshes.delete(workspaceId);
-        } else {
-          this.#scheduleHistoryBroadcast(workspaceId);
-        }
-      }
-    })();
-  }
-
-  #broadcastHistory(workspaceId: string, conversations: readonly ConversationSummary[]): void {
-    const message: ServerMessage = {
-      type: "history",
-      workspaceId,
-      conversations: [...conversations],
-    };
-    for (const [socket, subscribed] of this.#historySubscriptions) {
-      if (subscribed === workspaceId) this.#send(socket, message);
-    }
-  }
-
-  #broadcast(message: ServerMessage, except?: WebSocket): void {
-    for (const socket of this.#webSocketServer.clients) {
-      if (socket !== except) this.#send(socket, message);
-    }
-  }
-
-  #closeForShutdown(socket: WebSocket, gracePeriodMs: number): void {
-    this.#flows.get(socket)?.dispose();
-    if (socket.readyState !== WebSocket.OPEN) return;
-    try {
-      socket.send(JSON.stringify({ type: "server.shutdown", gracePeriodMs } satisfies ServerMessage), (error) => {
-        if (error !== undefined && error !== null) this.#onInternalError(error);
-      });
-      socket.close(WEBSOCKET_RESTART_CLOSE_CODE, WEBSOCKET_RESTART_CLOSE_REASON);
-    } catch (error) {
-      this.#onInternalError(error);
-    }
-  }
-
-  #send(socket: WebSocket, message: ServerMessage): void {
-    this.#flows.get(socket)?.send(message);
-  }
-}
+/** Production has no legacy or anonymous transport path. */
+export { AuthenticatedWebSocketProtocol as WebSocketProtocol } from "./auth/ws-protocol.js";

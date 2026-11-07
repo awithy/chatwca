@@ -1,4 +1,5 @@
 import * as React from "react";
+import { authorLabel } from "./author-label.js";
 
 import type {
   QueueState,
@@ -62,6 +63,7 @@ function QueueNotice({
       <span className="run-notice-mark" aria-hidden="true">↳</span>
       <div>
         <strong>{mode === "steering" ? "Steering prompt queued" : "Follow-up prompt queued"}</strong>
+        <small>{authorLabel(prompt.author)}</small>
         <p>{queueText(prompt)}</p>
         {prompt.imageCount > 0 && prompt.text.trim().length > 0 && (
           <small>{prompt.imageCount === 1 ? "1 image attached" : `${prompt.imageCount} images attached`}</small>

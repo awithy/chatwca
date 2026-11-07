@@ -4,6 +4,20 @@ import { Value } from "@sinclair/typebox/value";
 import { AppError, ERROR_CODES } from "../../shared/errors.js";
 import {
   RoleConfigResponseSchema,
+  ConversationEventSchema,
+  HistoryMessageSchema,
+  StateMessageSchema,
+  UserHistoryMessageSchema,
+  UserStateMessageSchema,
+  UserConversationEventSchema,
+  MessageAuthorSchema,
+  type ConversationEvent,
+  type HistoryMessage,
+  type StateMessage,
+  type UserHistoryMessage,
+  type UserStateMessage,
+  type NormalizedMessage,
+  type QueueState,
   UserWorkspacesMessageSchema,
   WorkspacesMessageSchema,
   type PublicConfig,
@@ -47,8 +61,30 @@ function snapshot<T extends TSchema>(schema: T, value: unknown): Static<T> {
   }
 }
 
+function synchronousCheck(recheck: () => void): void {
+  const result: unknown = recheck();
+  if (result !== undefined) {
+    if (result instanceof Promise) void result.catch(() => undefined);
+    throw new AppError(ERROR_CODES.INTERNAL_ERROR);
+  }
+}
+
+function author(value: unknown) {
+  return Value.Check(MessageAuthorSchema, value) ? value : { kind: "unknown" as const };
+}
+
+// The surrounding closed schema rejects nested extensions. Do not recursively
+// strip transcript/tool arguments: those are shared historical conversation data.
+function message(value: NormalizedMessage): NormalizedMessage {
+  return value.role === "user" ? { ...value, author: author(value.author) } : value;
+}
+function queue(value: QueueState): QueueState {
+  const prompt = (item: QueueState["steering"][number]) => ({ ...item, author: author(item.author) });
+  return { steering: value.steering.map(prompt), followUp: value.followUp.map(prompt) };
+}
+
 /**
- * Role-safe browser views, not yet production-mounted. A session handle from
+ * Production role-safe browser views. A session handle from
  * AuthTransport is required; neither role nor workspace scope is client input.
  * User views are explicit allowlists, not full objects with fields deleted.
  * Every list, including an empty list, keeps its original collection receipt.
@@ -62,6 +98,107 @@ export class RoleProjections {
     this.#authorization = options.authorization;
     this.#workspaces = options.workspaces;
     this.#config = options.config;
+  }
+
+  /** Adapt an executor result, retaining its ORIGINAL post-transition check.
+   * This method does not authorize an earlier read or reacquire its receipt. */
+  state(sessionId: string, source: AuthorizedProjection<StateMessage>): AuthorizedProjection<StateMessage | UserStateMessage> {
+    const originalRecheck = source.recheck;
+    synchronousCheck(originalRecheck);
+    const state = source.response.conversation;
+    const access = this.#authorization.requireWorkspaceAccess(sessionId, state.workspaceId);
+    const recheck = () => { synchronousCheck(originalRecheck); this.#authorization.recheck(access); };
+    try {
+      const correlation = source.response.requestId === undefined ? {} : { requestId: source.response.requestId };
+      const editor = source.response.editorText === undefined ? {} : { editorText: source.response.editorText };
+      const messages = state.messages.map(message);
+      const pending = queue(state.queue);
+      let response: StateMessage | UserStateMessage;
+      if (access.principal.role === "admin") {
+        response = snapshot(StateMessageSchema, { ...source.response, conversation: { ...state, messages, queue: pending } });
+      } else {
+        response = snapshot(UserStateMessageSchema, { type: "user.state", ...correlation, ...editor, conversation: {
+          id: state.id, workspaceId: state.workspaceId, title: state.title, model: state.model,
+          status: state.status, createdAt: state.createdAt, lastActiveAt: state.lastActiveAt,
+          revision: state.revision, durable: state.durable, contextUsage: state.contextUsage,
+          messages, queue: pending, mutationLocked: state.owner !== undefined,
+          securityProfile: state.securityProfile, networkPolicy: state.networkPolicy,
+          capabilities: { httpTools: state.effectiveHttpTools.length > 0, conversationHistory: state.effectiveConversationTools.length > 0 },
+          disclosures: ["remote_provider_execution", "administrator_data_grants",
+            ...(state.networkPolicy === "managed-egress" ? ["managed_egress" as const] : [])],
+        } });
+      }
+      recheck();
+      return Object.freeze({ response, recheck });
+    } catch {
+      recheck();
+      throw new AppError(ERROR_CODES.INTERNAL_ERROR);
+    }
+  }
+
+  /** Empty histories retain the original workspace/collection receipt too. */
+  history(sessionId: string, source: AuthorizedProjection<HistoryMessage>): AuthorizedProjection<HistoryMessage | UserHistoryMessage> {
+    const originalRecheck = source.recheck;
+    synchronousCheck(originalRecheck);
+    const input = source.response;
+    const access = this.#authorization.requireWorkspaceAccess(sessionId, input.workspaceId);
+    const recheck = () => { synchronousCheck(originalRecheck); this.#authorization.recheck(access); };
+    try {
+      if (input.conversations.some((item) => item.workspaceId !== access.workspaceId)) throw new Error();
+      const response = access.principal.role === "admin" ? snapshot(HistoryMessageSchema, input) : snapshot(UserHistoryMessageSchema, {
+        type: "user.history", workspaceId: input.workspaceId,
+        ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
+        conversations: input.conversations.map((item) => ({
+          id: item.id, workspaceId: item.workspaceId, title: item.title,
+          ...(item.createdAt === undefined ? {} : { createdAt: item.createdAt }),
+          modifiedAt: item.modifiedAt, messageCount: item.messageCount, status: item.status,
+          runnable: item.runnable, mutationLocked: item.owner !== undefined,
+        })),
+      });
+      recheck();
+      return Object.freeze({ response, recheck });
+    } catch {
+      recheck();
+      throw new AppError(ERROR_CODES.INTERNAL_ERROR);
+    }
+  }
+
+  /** Independent shared events authorize each current recipient, not the submitter.
+   * Request-derived state/history must use the methods above with original checks. */
+  event(sessionId: string, input: ConversationEvent): AuthorizedProjection<ConversationEvent> {
+    const access = this.#authorization.requireWorkspaceAccess(sessionId, input.workspaceId);
+    const recheck = () => this.#authorization.recheck(access);
+    try {
+      let event: ConversationEvent;
+      switch (input.type) {
+        case "message.started":
+          event = { ...input, payload: { ...input.payload, message: message(input.payload.message) } };
+          break;
+        case "message.completed":
+          event = { ...input, payload: { ...input.payload, message: message(input.payload.message) } };
+          break;
+        case "conversation.queue":
+          event = { ...input, payload: queue(input.payload) };
+          break;
+        case "message.delta":
+        case "tool.started":
+        case "tool.updated":
+        case "tool.completed":
+        case "conversation.status":
+        case "conversation.metadata":
+        case "conversation.notice":
+        case "network.blocked":
+          event = input;
+          break;
+        default: throw new Error();
+      }
+      const response = snapshot(access.principal.role === "admin" ? ConversationEventSchema : UserConversationEventSchema, event);
+      recheck();
+      return Object.freeze({ response, recheck });
+    } catch {
+      recheck();
+      throw new AppError(ERROR_CODES.INTERNAL_ERROR);
+    }
   }
 
   config(sessionId: string): AuthorizedProjection<RoleConfigResponse> {

@@ -123,6 +123,7 @@ class FakeRuntime implements PiConversationRuntimePort {
   networkPolicySetId: string | null;
   networkPolicySet: CompiledNetworkPolicySet | null;
   effectiveConversationTools: readonly ConversationToolName[];
+  readonly effectiveHttpTools: readonly string[] = [];
   readonly supportsImages = false;
   disposed = false;
   teardownComplete = false;
@@ -132,10 +133,10 @@ class FakeRuntime implements PiConversationRuntimePort {
   readonly blockedEvents = new Set<PiRuntimeNetworkBlockedListener>();
   readonly promptSpy = vi.fn(
     async (_text: string, options?: PromptOptions) => {
-      options?.preflightResult?.(true);
+      options?.preflightResult?.("started");
     },
   );
-  readonly abortSpy = vi.fn(async () => undefined);
+  readonly abortSpy = vi.fn(async (): Promise<void> => undefined);
   readonly forkSpy = vi.fn(
     async (_entryId: string): Promise<PiForkResult> => ({
       cancelled: true,
@@ -247,6 +248,8 @@ function ownership(cwd: string, id = cwd) {
     cwd,
     sessionDirectory: null,
     securityProfile: "unrestricted",
+    networkPolicy: null, networkPolicySetId: "default", effectiveNetworkPolicySetId: null, networkPolicySet: null,
+    effectiveHttpTools: [], effectiveConversationTools: [],
   } as const;
 }
 
@@ -264,6 +267,7 @@ function managedOwnership(
     networkPolicySetId: selected.id,
     effectiveNetworkPolicySetId: selected.id,
     networkPolicySet: selected,
+    effectiveHttpTools: [], effectiveConversationTools: [],
   };
 }
 
@@ -550,7 +554,7 @@ describe("ConversationRegistry", () => {
     const runtime = new FakeRuntime(identity("prompt", sessionFile, cwd));
     let finishRun: (() => void) | undefined;
     runtime.promptSpy.mockImplementation((_text, options) => {
-      options?.preflightResult?.(true);
+      options?.preflightResult?.("started");
       return new Promise<void>((resolve) => {
         finishRun = resolve;
       });
@@ -850,7 +854,7 @@ describe("ConversationRegistry", () => {
     const record = await registry.create(ownership(cwd));
 
     runtime.promptSpy.mockImplementationOnce(async (_text, options) => {
-      options?.preflightResult?.(false);
+      // Failed preflight does not call the native disposition callback.
       throw new AppError(ERROR_CODES.MODEL_UNAVAILABLE);
     });
     await expect(registry.prompt(record.id, "rejected", [])).rejects.toMatchObject({
@@ -860,7 +864,7 @@ describe("ConversationRegistry", () => {
 
     let failRun: ((error: Error) => void) | undefined;
     runtime.promptSpy.mockImplementationOnce((_text, options) => {
-      options?.preflightResult?.(true);
+      options?.preflightResult?.("started");
       return new Promise<void>((_resolve, reject) => {
         failRun = reject;
       });
@@ -1034,6 +1038,7 @@ describe("ConversationRegistry", () => {
       networkPolicySetId: "default",
       effectiveNetworkPolicySetId: "default",
       networkPolicySet: null,
+      effectiveHttpTools: [], effectiveConversationTools: [],
     })).rejects.toMatchObject({ code: ERROR_CODES.WORKSPACE_UNAVAILABLE });
     expect(factory.createPersistent).not.toHaveBeenCalled();
 
@@ -2061,12 +2066,12 @@ describe("ConversationRegistry", () => {
       ownership(cwd, "workspace-1"), owner, await registry.reserveRuntimeCapacity(),
     );
 
-    await expect(registry.runJobPrompt(record.id, owner, "saved prompt")).resolves.toMatchObject({
+    await expect(registry.runJobPrompt(record.id, owner, "saved prompt", { jobId: owner.jobId, jobName: "Scheduled" })).resolves.toMatchObject({
       kind: "succeeded",
       assistant: { stopReason: "stop" },
     });
     (branch[0]!.message as { stopReason: string }).stopReason = "error";
-    await expect(registry.runJobPrompt(record.id, owner, "saved prompt")).resolves.toMatchObject({
+    await expect(registry.runJobPrompt(record.id, owner, "saved prompt", { jobId: owner.jobId, jobName: "Scheduled" })).resolves.toMatchObject({
       kind: "failed",
     });
 

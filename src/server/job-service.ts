@@ -5,6 +5,7 @@ import type {
 } from "../shared/jobs.js";
 import type {
   CreateJobInput,
+  JobActionGuard,
   JobRunPage,
   UpdateJobInput,
 } from "./job-repository.js";
@@ -18,22 +19,22 @@ export type JobServiceListener = (event: JobServiceEvent) => void;
 
 export interface JobServiceRepositoryPort {
   list(): JobSummary[];
-  create(input: CreateJobInput): JobSummary;
+  create(input: CreateJobInput, guard?: JobActionGuard): JobSummary;
   get(jobId: string): JobSummary;
-  update(jobId: string, input: UpdateJobInput): JobSummary;
-  delete(jobId: string): void;
+  update(jobId: string, input: UpdateJobInput, guard?: JobActionGuard): JobSummary;
+  delete(jobId: string, guard?: JobActionGuard): void;
   referencesWorkspace(workspaceId: string): boolean;
   listRuns(jobId: string, options?: { readonly cursor?: string }): JobRunPage;
   getRun(jobId: string, runId: string): JobRunState;
 }
 
 export interface JobServiceSchedulerPort {
-  runNowAccepted(jobId: string): JobRunState;
+  runNowAccepted(jobId: string, guard?: JobActionGuard): JobRunState;
   refreshSchedule(): void;
 }
 
 export interface JobServiceRunnerPort {
-  abort(jobId: string, runId: string): Promise<void>;
+  abort(jobId: string, runId: string, guard?: JobActionGuard): Promise<void>;
 }
 
 export interface JobServiceWorkspacePort {
@@ -76,48 +77,70 @@ export class JobService {
     this.#onListenerError = options.onListenerError ?? (() => undefined);
   }
 
-  list(): readonly JobSummary[] {
-    return this.#repository.list();
+  list(guard?: JobActionGuard): readonly JobSummary[] {
+    guard?.recheck();
+    const jobs = this.#repository.list();
+    guard?.recheck();
+    return jobs;
   }
 
-  create(input: CreateJobInput): readonly JobSummary[] {
+  create(input: CreateJobInput, guard?: JobActionGuard): readonly JobSummary[] {
+    guard?.recheck();
     this.#workspaces.requireAvailable(input.workspaceId);
-    this.#repository.create(input);
-    this.#scheduler.refreshSchedule();
-    return this.#repository.list();
+    guard?.recheck();
+    this.#repository.create(input, guard);
+    this.#definitionCommitted();
+    return this.list(guard);
   }
 
-  update(jobId: string, input: UpdateJobInput): readonly JobSummary[] {
+  update(jobId: string, input: UpdateJobInput, guard?: JobActionGuard): readonly JobSummary[] {
+    guard?.recheck();
     if (input.workspaceId !== undefined) this.#workspaces.requireAvailable(input.workspaceId);
-    this.#repository.update(jobId, input);
-    this.#scheduler.refreshSchedule();
-    return this.#repository.list();
+    guard?.recheck();
+    this.#repository.update(jobId, input, guard);
+    this.#definitionCommitted();
+    return this.list(guard);
   }
 
-  delete(jobId: string): readonly JobSummary[] {
-    this.#repository.delete(jobId);
-    this.#scheduler.refreshSchedule();
-    return this.#repository.list();
+  delete(jobId: string, guard?: JobActionGuard): readonly JobSummary[] {
+    guard?.recheck();
+    this.#repository.delete(jobId, guard);
+    this.#definitionCommitted();
+    return this.list(guard);
+  }
+
+  #definitionCommitted(): void {
+    // Do not let stale requester authority or optional observers undo a commit.
+    try { this.#scheduler.refreshSchedule(); } catch (error) { this.#reportListenerError(error); }
+    this.publishJobsChanged();
   }
 
   referencesWorkspace(workspaceId: string): boolean {
     return this.#repository.referencesWorkspace(workspaceId);
   }
 
-  run(jobId: string): JobRunState {
-    return this.#scheduler.runNowAccepted(jobId);
+  run(jobId: string, guard?: JobActionGuard): JobRunState {
+    guard?.recheck();
+    // SQLite claim + enqueue is admission. No browser guard follows the runner.
+    return this.#scheduler.runNowAccepted(jobId, guard);
   }
 
-  abort(jobId: string, runId: string): Promise<void> {
-    return this.#runner.abort(jobId, runId);
+  abort(jobId: string, runId: string, guard?: JobActionGuard): Promise<void> {
+    guard?.recheck();
+    return this.#runner.abort(jobId, runId, guard);
   }
 
-  runs(jobId: string, cursor?: string): JobRunPage {
-    return this.#repository.listRuns(jobId, cursor === undefined ? {} : { cursor });
+  runs(jobId: string, cursor?: string, guard?: JobActionGuard): JobRunPage {
+    guard?.recheck();
+    const page = this.#repository.listRuns(jobId, cursor === undefined ? {} : { cursor });
+    guard?.recheck();
+    return page;
   }
 
-  async runState(jobId: string, runId: string): Promise<JobRunState> {
+  async runState(jobId: string, runId: string, guard?: JobActionGuard): Promise<JobRunState> {
+    guard?.recheck();
     const state = this.#repository.getRun(jobId, runId);
+    guard?.recheck();
     if (state.conversationId === null || state.conversationAvailable || this.#history === undefined) {
       return state;
     }
@@ -125,10 +148,14 @@ export class JobService {
     // scheduler startup, summaries, or broadcasts.
     try {
       const job = this.#repository.get(jobId);
+      guard?.recheck();
       const workspace = this.#workspaces.requireAvailable(job.workspaceId);
+      guard?.recheck();
       await this.#history.resolve(workspace, state.conversationId);
+      guard?.recheck();
       return { ...state, conversationAvailable: true };
     } catch {
+      guard?.recheck(); // Revocation supersedes history failure/fallback too.
       return state;
     }
   }
@@ -149,13 +176,17 @@ export class JobService {
     try {
       this.#emit({ type: "jobs", jobs: this.#repository.list() });
     } catch (error) {
-      this.#onListenerError(error);
+      this.#reportListenerError(error);
     }
+  }
+
+  #reportListenerError(error: unknown): void {
+    try { this.#onListenerError(error); } catch { /* Optional reporting cannot fail shared commits/events. */ }
   }
 
   #emit(event: JobServiceEvent): void {
     for (const listener of this.#listeners) {
-      try { listener(event); } catch (error) { this.#onListenerError(error); }
+      try { listener(event); } catch (error) { this.#reportListenerError(error); }
     }
   }
 }

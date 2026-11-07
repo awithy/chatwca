@@ -36,6 +36,11 @@ interface PendingCommand {
 }
 
 export interface ChatSocketClientOptions {
+  readonly role?: "admin" | "user";
+  readonly autoSelectWorkspace?: boolean;
+  readonly onAuthenticationRequired?: () => void;
+  readonly onAccessChanged?: () => void;
+  readonly beforeReconnect?: () => Promise<boolean>;
   readonly url?: string;
   readonly webSocketFactory?: (url: string) => WebSocket;
   readonly commandTimeoutMs?: number;
@@ -75,6 +80,7 @@ function isExpectedResponse(
 ): message is CommandSuccessByType[ClientCommandType] {
   switch (command.type) {
     case "workspace.list":
+      return message.type === "workspaces" || message.type === "user.workspaces";
     case "workspace.create":
     case "workspace.update":
       return message.type === "workspaces";
@@ -95,25 +101,25 @@ function isExpectedResponse(
       return message.type === "job.run.state" &&
         message.run.jobId === command.jobId && message.run.id === command.runId;
     case "history.list":
-      return message.type === "history" &&
+      return (message.type === "history" || message.type === "user.history") &&
         message.workspaceId === command.workspaceId &&
         message.conversations.every(
           (conversation) => conversation.workspaceId === command.workspaceId,
         );
     case "conversation.create":
-      return message.type === "state" &&
+      return (message.type === "state" || message.type === "user.state") &&
         message.conversation.workspaceId === command.workspaceId;
     case "conversation.open":
-      return message.type === "state" &&
+      return (message.type === "state" || message.type === "user.state") &&
         message.conversation.workspaceId === command.workspaceId &&
         message.conversation.id === command.conversationId;
     case "conversation.state":
     case "conversation.rename":
-      return message.type === "state" &&
+      return (message.type === "state" || message.type === "user.state") &&
         message.conversation.id === command.conversationId;
     case "conversation.fork":
     case "conversation.rewind":
-      return message.type === "state" && message.editorText !== undefined;
+      return (message.type === "state" || message.type === "user.state") && message.editorText !== undefined;
     case "workspace.delete":
     case "conversation.close":
     case "conversation.delete":
@@ -133,6 +139,7 @@ function isExpectedResponse(
  * conversation, and reconnect asks the server for fresh history/state.
  */
 export class ChatSocketClient {
+  readonly #options: ChatSocketClientOptions;
   readonly #url: string;
   readonly #webSocketFactory: (url: string) => WebSocket;
   readonly #commandTimeoutMs: number;
@@ -153,6 +160,7 @@ export class ChatSocketClient {
   #workspaceSelectionRevision = 0;
 
   constructor(options: ChatSocketClientOptions = {}) {
+    this.#options = options;
     this.#url = options.url ?? defaultSocketUrl();
     this.#webSocketFactory =
       options.webSocketFactory ?? ((url) => new WebSocket(url));
@@ -198,6 +206,7 @@ export class ChatSocketClient {
     this.#socket = null;
     if (socket !== null) socket.close();
     this.#rejectPending(new ChatTransportError("The server connection closed."));
+    this.#dispatch({ type: "access.reset" });
     this.#dispatch({ type: "connection", status: "disconnected" });
   }
 
@@ -212,6 +221,10 @@ export class ChatSocketClient {
     requestId: string,
   ): Promise<CommandSuccessByType[T]> {
     const socket = this.#socket;
+    const commandType = (input as ClientCommand).type;
+    if (this.#options.role === "user" && (commandType.startsWith("job.") || (commandType.startsWith("workspace.") && commandType !== "workspace.list"))) {
+      return Promise.reject(new ChatTransportError("Administrator access is required."));
+    }
     if (
       socket === null ||
       socket.readyState !== 1 ||
@@ -226,7 +239,7 @@ export class ChatSocketClient {
     return new Promise<CommandSuccessByType[T]>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#pending.delete(requestId);
-        reject(new ChatTransportError("The server command timed out."));
+        reject(new ChatTransportError("The server command timed out. The action outcome may be unknown; refresh before trying again."));
       }, this.#commandTimeoutMs);
       this.#pending.set(requestId, {
         command,
@@ -282,8 +295,8 @@ export class ChatSocketClient {
   async openGeneratedConversation(workspaceId: string, conversationId: string): Promise<boolean> {
     try {
       await this.selectWorkspace(workspaceId);
-      const projection = this.#state.conversations[conversationId];
-      const summary = this.#state.history.find((item) => item.id === conversationId);
+      const projection = this.#state.conversations[conversationId]?.conversation ?? this.#state.userConversations[conversationId];
+      const summary = this.#state.history.find((item) => item.id === conversationId) ?? this.#state.userHistory.find((item) => item.id === conversationId);
       if (summary?.status !== "closed" && (summary !== undefined || projection !== undefined)) {
         await this.send({ type: "conversation.state", conversationId });
       } else if (summary?.runnable === true) {
@@ -304,9 +317,9 @@ export class ChatSocketClient {
 
   selectConversation(conversationId: string | null): void {
     if (conversationId !== null) {
-      const summary = this.#state.history.find((item) => item.id === conversationId);
+      const summary = this.#state.history.find((item) => item.id === conversationId) ?? this.#state.userHistory.find((item) => item.id === conversationId);
       const projection = this.#state.conversations[conversationId];
-      const workspaceId = projection?.conversation.workspaceId ?? summary?.workspaceId;
+      const workspaceId = projection?.conversation.workspaceId ?? this.#state.userConversations[conversationId]?.workspaceId ?? summary?.workspaceId;
       if (
         workspaceId === undefined ||
         workspaceId !== this.#state.selectedWorkspaceId
@@ -391,10 +404,19 @@ export class ChatSocketClient {
       if (generation !== this.#generation || socket !== this.#socket) return;
       this.#handleMessage(event.data);
     });
-    socket.addEventListener("close", () => {
+    socket.addEventListener("close", (event) => {
       if (generation !== this.#generation || socket !== this.#socket) return;
       this.#socket = null;
-      this.#rejectPending(new ChatTransportError("The server connection closed."));
+      if (event.code === 4401) {
+        this.disconnect();
+        this.#options.onAuthenticationRequired?.();
+        return;
+      }
+      if (event.code === 4409) {
+        this.#accessChanged();
+        if (this.#options.onAccessChanged) return;
+      }
+      this.#rejectPending(new ChatTransportError("The server connection closed. The action outcome may be unknown; refresh before trying again."));
       if (this.#stopped) {
         this.#dispatch({ type: "connection", status: "disconnected" });
       } else {
@@ -417,7 +439,13 @@ export class ChatSocketClient {
     this.#reconnectAttempt += 1;
     this.#reconnectTimer = setTimeout(() => {
       this.#reconnectTimer = undefined;
-      this.#open(true);
+      const generation = this.#generation;
+      void (async () => {
+        try {
+          if (this.#options.beforeReconnect && !await this.#options.beforeReconnect()) { this.disconnect(); return; }
+          if (!this.#stopped && generation === this.#generation) this.#open(true);
+        } catch (error) { this.#setTransportError(error); this.#scheduleReconnect(); }
+      })();
     }, delay);
   }
 
@@ -454,7 +482,19 @@ export class ChatSocketClient {
     this.#acceptMessage(message);
   }
 
+  #accessChanged(): void {
+    this.#workspaceSelectionRevision += 1;
+    this.#rejectPending(new ChatTransportError("Access changed. The action outcome may be unknown; refresh before trying again."));
+    this.#dispatch({ type: "access.reset" });
+    this.#options.onAccessChanged?.();
+  }
+
   #acceptMessage(message: ServerMessage): void {
+    if (message.type === "access.changed") {
+      this.#accessChanged();
+      if (!this.#options.onAccessChanged) void this.#recover(this.#generation);
+      return;
+    }
     if (message.type === "ready") {
       this.#reconnectAttempt = 0;
       this.#dispatch({ type: "ready", serverVersion: message.serverVersion });
@@ -478,6 +518,14 @@ export class ChatSocketClient {
       return;
     }
 
+    if (this.#options.role === "user" && ["workspaces", "history", "state", "jobs", "job.runs", "job.run.state", "job.run.updated", "workspace.members"].includes(message.type)) {
+      this.#setTransportError(new Error("The server returned a view for the wrong role."));
+      return;
+    }
+    if (this.#options.role === "admin" && ["user.workspaces", "user.history", "user.state"].includes(message.type)) {
+      this.#setTransportError(new Error("The server returned a view for the wrong role."));
+      return;
+    }
     const requestId = "requestId" in message ? message.requestId : undefined;
     if (requestId !== undefined) {
       const pending = this.#pending.get(requestId);
@@ -507,7 +555,17 @@ export class ChatSocketClient {
   }
 
   #projectMessage(message: ServerMessage, command?: ClientCommand): void {
-    if (message.type === "workspaces") {
+    if (message.type === "user.workspaces") {
+      this.#dispatch({ type: "user.workspaces", workspaces: message.workspaces });
+      if (this.#options.autoSelectWorkspace && this.#state.selectedWorkspaceId === null) {
+        const first = message.workspaces.find((workspace) => workspace.usable && workspace.available);
+        if (first) void this.selectWorkspace(first.id).catch((error: unknown) => this.#setTransportError(error));
+      }
+    } else if (message.type === "user.history") {
+      this.#dispatch({ type: "user.history", workspaceId: message.workspaceId, conversations: message.conversations });
+    } else if (message.type === "user.state") {
+      this.#dispatch({ type: "user.snapshot", conversation: message.conversation });
+    } else if (message.type === "workspaces") {
       this.#dispatch({ type: "workspaces", workspaces: message.workspaces });
     } else if (message.type === "history") {
       this.#dispatch({
@@ -603,7 +661,7 @@ export class ChatSocketClient {
       // the selected conversation and run-history scopes held in browser memory.
       await this.send({ type: "workspace.list" });
       if (generation !== this.#generation || this.#state.connection !== "connected") return;
-      await this.#sendWithRequestId(
+      if (this.#options.role === "admin") await this.#sendWithRequestId(
         { type: "job.list" },
         `recovery-jobs-${String(generation)}`,
       );
@@ -643,11 +701,8 @@ export class ChatSocketClient {
       }
 
       if (summary?.status === "closed") {
-        await this.send({
-          type: "conversation.open",
-          workspaceId: selectedWorkspaceId,
-          conversationId: selectedConversationId,
-        });
+        // Reconnect may refresh reads, never reopen a shared runtime implicitly.
+        this.#dispatch({ type: "select", conversationId: null });
       } else {
         await this.send({
           type: "conversation.state",

@@ -249,13 +249,24 @@ test("long conversation history scrolls without pushing the sidebar footer below
 
 test("serves HTTP and same-authority WebSockets through a non-loopback host", async ({ page }) => {
   const host = lanAddress();
+  const readyFrames: unknown[] = [];
+  page.on("websocket", (socket) => socket.on("framereceived", ({ payload }) => {
+    if (typeof payload !== "string") return;
+    const frame = JSON.parse(payload) as { type?: string };
+    if (frame.type === "ready") readyFrames.push(frame);
+  }));
   expect(host).not.toMatch(/^127\./);
   await page.goto(`http://${host}:${String(port)}/`);
+  await page.getByLabel("Username", { exact: true }).fill("admin");
+  await page.getByLabel("Password", { exact: true }).fill("test-password");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Select a workspace" })).toBeVisible();
   const health = await page.request.get(
     `http://${host}:${String(port)}/api/health`,
   );
   expect(health.ok()).toBe(true);
-  await expect(health.json()).resolves.toMatchObject({ ready: true, version: "browser-fixture" });
+  await expect(health.json()).resolves.toEqual({ ready: true });
+  // Health is deliberately minimal/public; authenticated WS carries version.
+  expect(readyFrames).toEqual([expect.objectContaining({ type: "ready", serverVersion: "browser-fixture" })]);
 });

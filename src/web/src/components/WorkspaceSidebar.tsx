@@ -42,6 +42,7 @@ interface WorkspaceUpdateValues {
 export interface WorkspaceSidebarProps {
   readonly workspaces: readonly WorkspaceSummary[];
   readonly selectedWorkspaceId: string | null;
+  readonly membershipEditor?: (workspace: WorkspaceSummary) => React.ReactNode;
   readonly conversations: readonly ConversationSummary[];
   readonly liveStatuses: Readonly<Record<string, LiveConversationStatus>>;
   readonly liveWorkspaceIds: ReadonlySet<string>;
@@ -199,6 +200,7 @@ export function sortWorkspacesByMostRecentlyUsed(
 export function WorkspaceSidebar({
   workspaces,
   selectedWorkspaceId,
+  membershipEditor,
   conversations,
   liveStatuses,
   liveWorkspaceIds,
@@ -493,6 +495,7 @@ export function WorkspaceSidebar({
             aria-label={`Workspace info for ${formMode.workspace.name}`}
           >
             <h3>Workspace info</h3>
+            {membershipEditor?.(formMode.workspace)}
             <dl>
               <div>
                 <dt>Name</dt>

@@ -16,7 +16,7 @@ for (const width of [1280, 390]) {
     expect((await sidebar.locator(".connection-summary").boundingBox())?.height).toBeLessThanOrEqual(30);
     const workspaceCount = await sidebar.locator(".workspace-item").count();
     expect((await sidebar.locator(".workspace-panel").boundingBox())?.height).toBeLessThanOrEqual(
-      Math.min(720 * 0.35, 44 + workspaceCount * 44),
+      Math.min(720 * 35 / 100, 44 + workspaceCount * 44),
     );
     expect((await sidebar.locator(".conversation-list-panel").boundingBox())?.height).toBeGreaterThan(320);
     expect((await sidebar.locator(".workspace-item").first().boundingBox())?.height).toBeLessThanOrEqual(42);

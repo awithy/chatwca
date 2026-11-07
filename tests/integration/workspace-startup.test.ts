@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import WebSocket from "ws";
+import WebSocket, { type RawData } from "ws";
 
 import { loadConfig } from "../../src/server/config.js";
 import { openDatabase, type ChatWcaDatabase } from "../../src/server/database.js";
@@ -14,6 +14,7 @@ import {
 } from "../../src/server/index.js";
 import type { PiRuntimeFactoryPort } from "../../src/server/pi-runtime.js";
 import type { ServerMessage } from "../../src/shared/protocol.js";
+import { createStartupAuth, loginStartupAdmin, startupHttpStatus } from "../fixtures/auth-startup.js";
 
 const roots: string[] = [];
 const servers: ChatWcaServer[] = [];
@@ -32,21 +33,35 @@ function fakeRuntimeFactory(): PiRuntimeFactoryPort {
   };
 }
 
-function nextMessage(socket: WebSocket): Promise<ServerMessage> {
+function nextMessage(
+  socket: WebSocket,
+  matches: (message: ServerMessage) => boolean = () => true,
+): Promise<ServerMessage> {
   return new Promise((resolve, reject) => {
-    socket.once("message", (data) => {
+    const cleanup = () => {
+      socket.off("message", onMessage);
+      socket.off("error", onError);
+      socket.off("close", onClose);
+    };
+    const onError = (error: Error) => { cleanup(); reject(error); };
+    const onClose = () => { cleanup(); reject(new Error("Socket closed before expected response")); };
+    const onMessage = (data: RawData) => {
       try {
-        resolve(JSON.parse(data.toString()) as ServerMessage);
-      } catch (error) {
-        reject(error);
-      }
-    });
-    socket.once("error", reject);
+        const message = JSON.parse(data.toString()) as ServerMessage;
+        if (!matches(message)) return;
+        cleanup();
+        resolve(message);
+      } catch (error) { cleanup(); reject(error); }
+    };
+    socket.on("message", onMessage);
+    socket.once("error", onError);
+    socket.once("close", onClose);
   });
 }
 
-async function command(socket: WebSocket, payload: object): Promise<ServerMessage> {
-  const response = nextMessage(socket);
+async function command(socket: WebSocket, payload: Readonly<Record<string, unknown>> & { readonly requestId: string }): Promise<ServerMessage> {
+  // Shared access/list invalidations are independent events, never command completions.
+  const response = nextMessage(socket, (message) => "requestId" in message && message.requestId === payload.requestId);
   socket.send(JSON.stringify(payload));
   return response;
 }
@@ -72,7 +87,9 @@ async function start(
     CHATWCA_DATA_DIR: path.join(root, "data"),
     CHATWCA_SHUTDOWN_GRACE_MS: "100",
   }, root);
+  const authConfig = createStartupAuth(root);
   const server = await startChatWcaServer({
+    loadAuthConfiguration: () => authConfig,
     loadConfiguration: () => config,
     openDatabase: (dataDir) => {
       const database = openDatabase(dataDir);
@@ -96,7 +113,8 @@ async function start(
 
 async function connect(server: ChatWcaServer): Promise<WebSocket> {
   const { port } = server.httpServer.address() as AddressInfo;
-  const socket = new WebSocket(`ws://127.0.0.1:${String(port)}/ws`);
+  const headers = await loginStartupAdmin(server.httpServer);
+  const socket = new WebSocket(`ws://127.0.0.1:${String(port)}/ws`, { headers });
   await expect(nextMessage(socket)).resolves.toMatchObject({ type: "ready" });
   return socket;
 }
@@ -107,6 +125,23 @@ afterEach(async () => {
 });
 
 describe("workspace startup, persistence, and availability integration", () => {
+  it("requires a fresh real login after startup restart without scanning protected history", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "chatwca-workspace-auth-restart-"));
+    roots.push(root);
+    const listSessions = vi.fn(async () => [] as const);
+    const databases: ChatWcaDatabase[] = [];
+    const first = await start(root, listSessions, databases);
+    const priorHeaders = await loginStartupAdmin(first.httpServer);
+    expect(await startupHttpStatus(first.httpServer, "/api/config", priorHeaders)).toBe(200);
+    await first.shutdown();
+    servers.splice(servers.indexOf(first), 1);
+    const second = await start(root, listSessions, databases);
+    expect(await startupHttpStatus(second.httpServer, "/api/config", priorHeaders)).toBe(401);
+    const currentHeaders = await loginStartupAdmin(second.httpServer);
+    expect(await startupHttpStatus(second.httpServer, "/api/config", currentHeaders)).toBe(200);
+    expect(listSessions).not.toHaveBeenCalled();
+  });
+
   it("persists workspace-local storage and scopes listing without creating it at registration", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "chatwca-workspace-local-"));
     roots.push(root);

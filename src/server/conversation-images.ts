@@ -10,10 +10,12 @@ export interface ConversationImageOwner {
     conversationId: string,
     entryId: string,
     imageIndex: number,
+    guard?: { readonly recheck: () => void },
   ): ConversationImage | undefined;
   getWorkspaceImage(
     conversationId: string,
     filePath: string,
+    guard?: { readonly recheck: () => void },
   ): Promise<ConversationImage | undefined>;
 }
 

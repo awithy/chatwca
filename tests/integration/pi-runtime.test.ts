@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { Type } from "@sinclair/typebox";
 import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import {
   fauxAssistantMessage,
@@ -31,12 +32,7 @@ const HTTP_TOOL = Object.freeze({
   description: "Search local infrastructure documentation.",
   method: "POST" as const,
   url: "http://127.0.0.1:53147/v1/search",
-  parameters: Object.freeze({
-    type: "object",
-    additionalProperties: false,
-    required: ["query"],
-    properties: { query: { type: "string" } },
-  }),
+  parameters: Type.Object({ query: Type.String() }, { additionalProperties: false }),
   timeoutMs: 1_000,
   maxResponseBytes: 64 * 1024,
 });
@@ -47,11 +43,12 @@ function policy(
   effectiveHttpTools: readonly typeof HTTP_TOOL[] = [],
 ) {
   return {
-    workspaceId: cwd,
+    workspaceId: "workspace-runtime",
     cwd,
     sessionDirectory,
     securityProfile: "unrestricted" as const,
-    effectiveHttpTools,
+    networkPolicy: null, networkPolicySetId: "default", effectiveNetworkPolicySetId: null, networkPolicySet: null,
+    effectiveHttpTools, effectiveConversationTools: [],
   };
 }
 
@@ -177,6 +174,7 @@ describe("PiRuntimeFactory", () => {
       networkPolicySetId: "default",
       effectiveNetworkPolicySetId: "default",
       networkPolicySet: null,
+      effectiveHttpTools: [], effectiveConversationTools: [],
     })).rejects.toMatchObject({ code: "network_policy_invalid" });
     expect(serviceCwds).toEqual([]);
   });
@@ -234,6 +232,7 @@ describe("PiRuntimeFactory", () => {
       networkPolicySetId: "default",
       effectiveNetworkPolicySetId: "default",
       networkPolicySet: selected,
+      effectiveHttpTools: [], effectiveConversationTools: [],
     })).rejects.toMatchObject({ code: "network_policy_invalid" });
     expect(startRuntime).toHaveBeenCalledWith(expect.objectContaining({
       policySetId: "default",

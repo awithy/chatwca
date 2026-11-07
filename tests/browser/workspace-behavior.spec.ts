@@ -1,6 +1,7 @@
 import { expect, test, type Page, type WebSocket as PlaywrightWebSocket } from "@playwright/test";
 
 import { openConversationActions, submitAndWait, waitForConnected } from "./helpers.js";
+import { removeSyntheticWorkspaceDirectory } from "./legacy-storage.js";
 
 interface WireMessage {
   readonly type?: string;
@@ -176,6 +177,7 @@ test("enables and disables parent-owned HTTP tools per workspace", async ({ page
   await expect(tool).toBeDisabled();
   await page.getByRole("button", { name: "Cancel" }).click();
   await openConversationActions(page);
+  page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Close", exact: true }).click();
 
   await page.getByRole("button", { name: `Workspace actions for ${name}` }).click();
@@ -196,8 +198,11 @@ test("marks an unavailable workspace and disables path-dependent actions", async
   await addWorkspace(
     page,
     "Unavailable project",
-    "/tmp/chatwca-fixture-unavailable-project",
+    "/tmp/chatwca-browser-unavailable-project",
   );
+  removeSyntheticWorkspaceDirectory("/tmp/chatwca-browser-unavailable-project");
+  await waitForConnected(page);
+  await page.locator("button.workspace-select-button").filter({ hasText: "Unavailable project" }).click();
 
   const workspace = page.getByRole("button", { name: /Unavailable project.*Unavailable/ });
   await expect(workspace).toBeVisible();
@@ -239,6 +244,24 @@ test("isolates workspace histories while a run continues in the background", asy
 
 test("rejects out-of-order history after rapid workspace switching", async ({ page }) => {
   const frames = captureFrames(page);
+  let delayedWorkspaceId: string | undefined;
+  let releaseHistory: (() => void) | undefined;
+  const deliveredHistoryIds: (string | undefined)[] = [];
+  await page.routeWebSocket("**/ws", (socket) => {
+    const server = socket.connectToServer();
+    server.onMessage((message) => {
+      const frame = JSON.parse(String(message)) as WireMessage;
+      const deliver = () => {
+        if (frame.type === "history") deliveredHistoryIds.push(frame.workspaceId);
+        socket.send(message);
+      };
+      if (frame.type === "history" && frame.workspaceId === delayedWorkspaceId) {
+        releaseHistory = deliver;
+      } else {
+        deliver();
+      }
+    });
+  });
   const sourcePrompt = "Out-of-order source conversation";
 
   await waitForConnected(page);
@@ -257,19 +280,15 @@ test("rejects out-of-order history after rapid workspace switching", async ({ pa
   expect(targetId).toBeDefined();
 
   frames.received.splice(0);
+  deliveredHistoryIds.splice(0);
+  delayedWorkspaceId = sourceId;
   await page.getByRole("button", { name: /History source.*out-of-order-source/ }).click();
+  await expect.poll(() => releaseHistory !== undefined).toBe(true);
   await page.getByRole("button", { name: /History target.*out-of-order-target/ }).click();
+  await expect.poll(() => deliveredHistoryIds).toContain(targetId);
+  releaseHistory!();
 
-  await expect.poll(() => frames.received
-    .filter(({ type }) => type === "history")
-    .map(({ workspaceId }) => workspaceId)).toEqual(expect.arrayContaining([targetId, sourceId]));
-  await expect.poll(() => {
-    const historyIds = frames.received
-      .filter(({ type }) => type === "history")
-      .map(({ workspaceId }) => workspaceId);
-    const targetIndex = historyIds.lastIndexOf(targetId);
-    return targetIndex >= 0 && historyIds.slice(targetIndex + 1).includes(sourceId);
-  }).toBe(true);
+  await expect.poll(() => deliveredHistoryIds).toEqual([targetId, sourceId]);
 
   await expect(page.getByRole("heading", { name: "Start in History target" })).toBeVisible();
   await expect(page.getByRole("button", { name: new RegExp(sourcePrompt) })).toHaveCount(0);
@@ -299,6 +318,7 @@ test("busy workspace mutation is rejected and removal retains closed sessions", 
   await expect(page.getByRole("alert")).toContainText("Close the workspace's live conversations");
 
   await openConversationActions(page);
+  page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Close", exact: true }).click();
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: `Workspace actions for ${workspaceName}` }).click();

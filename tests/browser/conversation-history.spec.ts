@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openConversationActions, waitForConnected } from "./helpers.js";
+import { openConversationActions, submitAndWait, waitForConnected } from "./helpers.js";
 
 const optional = process.env.CHATWCA_BROWSER_HISTORY_MODE === "optional";
 
@@ -56,6 +56,10 @@ for (const profile of ["unrestricted", "workspace-sandboxed"] as const) {
     await expect(details).toContainText("cached history unavailable");
     await details.getByRole("button", { name: "Close", exact: true }).click();
     await page.getByRole("button", { name: `New conversation in ${name}` }).click();
+    // A native empty Pi session is intentionally not durable. Persist a real
+    // faux-model turn before testing close/reopen policy recapture.
+    const durablePrompt = `History policy persistence ${profile}`;
+    await submitAndWait(page, durablePrompt);
     const badge = page.locator(".conversation-tools-badge");
     await expect(badge).toBeVisible();
     await expect(badge).toHaveAttribute("aria-label", /Captured conversation history tools: conversation_search, conversation_read/);
@@ -80,6 +84,7 @@ for (const profile of ["unrestricted", "workspace-sandboxed"] as const) {
     await expect(mobile).not.toBeVisible();
     await page.setViewportSize({ width: 1280, height: 720 });
     await openConversationActions(page);
+    page.once("dialog", (dialog) => dialog.accept());
     await page.locator(".conversation-header-actions").getByRole("button", { name: "Close", exact: true }).click();
 
     const idle = await edit(page, `${name} updated`);
@@ -87,7 +92,7 @@ for (const profile of ["unrestricted", "workspace-sandboxed"] as const) {
     await idle.getByRole("button", { name: "Save changes" }).click();
     await expect(idle).not.toBeVisible();
     expect(sent.filter((frame) => frame.type === "workspace.update").at(-1)).toMatchObject({ conversationToolsEnabled: false });
-    await page.locator(".conversation-row").filter({ hasText: "Untitled conversation" }).first().click();
+    await page.locator(".conversation-row").filter({ hasText: durablePrompt }).first().click();
     await expect(page.getByRole("textbox", { name: "Message" })).toBeEnabled();
     await expect(badge).toHaveCount(0);
   });

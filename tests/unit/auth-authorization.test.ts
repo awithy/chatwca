@@ -242,11 +242,18 @@ describe("AuthorizationService", () => {
 
   it("admits sandbox runtime policy through fresh filesystem admission", async () => {
     const s = setup();
+    const usable = vi.spyOn(s.workspaces, "requireUsable");
     const result = await s.authorization.requireRuntimeAccess(s.alice.session.id, s.one.id);
+    const guard = usable.mock.calls[0]?.[1];
+    expect(guard?.recheck).toBeTypeOf("function");
+    guard?.recheck();
+    s.memberships.replace(s.one.id, []);
+    expect(() => guard?.recheck()).toThrow();
+    s.memberships.replace(s.one.id, [ALICE]);
     expect(result.policy.securityProfile).toBe("workspace-sandboxed");
     expect(result.policy.workspaceId).toBe(s.one.id);
     expect(s.admission.admit).toHaveBeenCalledOnce();
-    s.authorization.recheck(result.access);
+    expect(() => s.authorization.recheck(result.access)).toThrow();
   });
 
   it.each(["revoke", "regrant", "logout", "expire", "outage", "policy"])("rechecks %s during asynchronous runtime admission", async (change) => {

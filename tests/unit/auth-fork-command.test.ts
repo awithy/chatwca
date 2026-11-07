@@ -13,6 +13,7 @@ import { AuthorizationService } from "../../src/server/auth/authorization.js";
 import { ForkCommandExecutor } from "../../src/server/auth/fork-command.js";
 import { CommandAuthorization } from "../../src/server/auth/commands.js";
 import { AuthorizedOutbound } from "../../src/server/auth/outbound.js";
+import { RoleProjections } from "../../src/server/auth/projections.js";
 import { SESSION_LIFETIME_MS, SessionService } from "../../src/server/auth/sessions.js";
 import { ConversationRegistry, type ConversationForkGuard, type ConversationOperationGuard } from "../../src/server/conversation-registry.js";
 import { openDatabase } from "../../src/server/database.js";
@@ -106,6 +107,7 @@ async function setup(maxLiveConversations = 10) {
   const sandboxReady = vi.fn(() => true);
   const authorization = new AuthorizationService({ accounts, sessions, memberships, workspaces, registry, history, sandboxReady });
   cleanups.push(() => authorization.dispose());
+  const projections = new RoleProjections({ authorization, workspaces, config: () => { throw new Error("unused config projection"); } });
   const commands = new CommandAuthorization({ authorization, registry });
   const executor = new ForkCommandExecutor({ commands, registry });
   const manager = SessionManager.create(one.path, workspaces.requireAvailable(one.id).sessionDirectory!);
@@ -126,7 +128,7 @@ async function setup(maxLiveConversations = 10) {
     return { socket, delivery };
   };
   return { root, sessions, alice, bob, admin, workspaces, one, two, memberships, sandboxReady, authorization,
-    commands, executor, registry, factory, refreshHistory, listenerErrors, history, manager, sessionFile, conversationId, source, entryId, fork, run, client,
+    commands, executor, registry, factory, refreshHistory, listenerErrors, history, projections, manager, sessionFile, conversationId, source, entryId, fork, run, client,
     revokeRegrant: () => { memberships.replace(one.id, []); memberships.replace(one.id, [ALICE]); },
     expire: () => { now += SESSION_LIFETIME_MS; },
   };
@@ -513,16 +515,25 @@ describe("ForkCommandExecutor", () => {
     expect(result.recheck).toThrow(error(ERROR_CODES.ACCESS_CHANGED));
   });
 
-  it("discards blocked fork results after revoke/regrant, without cancelling shared work", async () => {
+  it.each(["unchanged", "revoke-regrant", "source-replacement", "fork-replacement"])("guards projected blocked fork results after %s without cancelling shared work", async (change) => {
     vi.useFakeTimers();
     const s = await setup();
     const result = await s.run();
+    const projected = s.projections.state(s.alice.session.id, result);
     const { socket, delivery } = s.client();
-    expect(delivery.send(result.response, { kind: "workspace", workspaceId: s.one.id, recheck: result.recheck })).toBe(true);
-    s.revokeRegrant(); socket.bufferedAmount = 0;
+    const audience = { kind: "workspace" as const, workspaceId: s.one.id, recheck: projected.recheck };
+    expect(projected.response.type).toBe("user.state");
+    expect(delivery.send(result.response, { ...audience, recheck: result.recheck })).toBe(false);
+    expect(delivery.send(projected.response, audience)).toBe(true);
+    expect(delivery.queuedBytes).toBeGreaterThan(0);
+    if (change === "revoke-regrant") s.revokeRegrant();
+    if (change === "source-replacement") s.source.sessionFile += ".replacement";
+    if (change === "fork-replacement") s.registry.get(result.response.conversation.id)!.sessionFile += ".replacement";
+    socket.bufferedAmount = 0;
     await vi.advanceTimersByTimeAsync(25);
-    expect(socket.sent).toEqual([]);
-    expect(delivery.send(result.response, { kind: "workspace", workspaceId: s.one.id, recheck: result.recheck })).toBe(false);
+    expect(delivery.queuedBytes).toBe(0);
+    expect(socket.sent).toEqual(change === "unchanged" ? [projected.response] : []);
+    expect(delivery.send(projected.response, audience)).toBe(change === "unchanged");
     expect(s.registry.records.every((record) => !record.runtime.disposed)).toBe(true);
   });
 

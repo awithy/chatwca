@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ConversationRegistry } from "../../src/server/conversation-registry.js";
 import { PiRuntimeFactory, type PiConversationRuntimePort } from "../../src/server/pi-runtime.js";
+import type { RuntimeWorkspacePolicy } from "../../src/server/workspace-repository.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -48,8 +50,11 @@ async function fixture() {
     serviceOptions: () => ({ settingsManager: SettingsManager.create(cwd, agentDir) }),
     sessionOptions: () => ({ noTools: "all" }),
   });
-  const policy = { workspaceId: cwd, cwd, sessionDirectory: sessionDir, securityProfile: "unrestricted" as const,
-    networkPolicy: null, networkPolicySetId: "default", effectiveNetworkPolicySetId: null, networkPolicySet: null, effectiveHttpTools: [] };
+  const policy: RuntimeWorkspacePolicy = {
+    workspaceId: randomUUID(), cwd, sessionDirectory: sessionDir, securityProfile: "unrestricted",
+    networkPolicy: null, networkPolicySetId: "default", effectiveNetworkPolicySetId: null,
+    networkPolicySet: null, effectiveHttpTools: [], effectiveConversationTools: [],
+  };
   return { cwd, faux, modelRuntime, setDefault, makeFactory, policy };
 }
 

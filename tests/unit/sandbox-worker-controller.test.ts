@@ -1,4 +1,5 @@
-import type { AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
+import { Agent } from "@earendil-works/pi-agent-core";
+import { SessionManager, type AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
 
 import { AppError, ERROR_CODES } from "../../src/shared/errors.js";
@@ -17,6 +18,9 @@ function worker(overrides: Partial<SandboxControllerWorkerPort> = {}): SandboxCo
     grep: failed, find: failed, exec: failed, health: async () => ({ healthy: true }),
     close: vi.fn(async () => undefined), invalidate: vi.fn(async () => undefined), ...overrides,
   } as SandboxControllerWorkerPort;
+}
+function adapterSession(prompt = vi.fn(async (): Promise<void> => undefined)) {
+  return { prompt, agent: new Agent({ streamFn: () => { throw new Error("No model IO in controller fixture"); } }), sessionManager: SessionManager.inMemory("/synthetic-workspace") };
 }
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void; const promise = new Promise<void>((done) => { resolve = done; }); return { promise, resolve };
@@ -202,7 +206,7 @@ describe("SandboxController fail-closed lifecycle", () => {
     });
     const prompt = vi.fn(async () => undefined);
     const sdkRuntime = {
-      session: { prompt },
+      session: adapterSession(prompt),
       setBeforeSessionInvalidate: vi.fn(),
       setRebindSession: vi.fn(),
       dispose: vi.fn(async () => undefined),
@@ -269,7 +273,7 @@ describe("SandboxController fail-closed lifecycle", () => {
     });
     const piFailure = new Error("Pi disposal failed");
     const sdkRuntime = {
-      session: {},
+      session: adapterSession(),
       setBeforeSessionInvalidate: vi.fn(),
       setRebindSession: vi.fn(),
       dispose: vi.fn(async () => { throw piFailure; }),
@@ -313,7 +317,7 @@ describe("SandboxController fail-closed lifecycle", () => {
       forceClose: vi.fn(),
     };
     const sdkRuntime = {
-      session: { prompt: vi.fn(async () => undefined) },
+      session: adapterSession(),
       setBeforeSessionInvalidate: vi.fn(),
       setRebindSession: vi.fn(),
       dispose: vi.fn(async () => undefined),
@@ -339,6 +343,7 @@ describe("SandboxController fail-closed lifecycle", () => {
       code: ERROR_CODES.SANDBOX_WORKER_FAILED,
     });
     await vi.waitFor(() => expect(fatal).toHaveBeenCalledWith(failure));
+    await expect(runtime.prompt("terminal followup after fatal publication")).rejects.toMatchObject({ code: ERROR_CODES.SANDBOX_WORKER_FAILED });
     expect(active.invalidate).toHaveBeenCalledOnce();
     expect(abortPi).toHaveBeenCalledOnce();
     expect(waitForIdle).toHaveBeenCalledOnce();
@@ -361,7 +366,7 @@ describe("SandboxController fail-closed lifecycle", () => {
       onFatal: vi.fn(),
     });
     const sdkRuntime = {
-      session: {},
+      session: adapterSession(),
       setBeforeSessionInvalidate: vi.fn(),
       setRebindSession: vi.fn(),
       dispose: vi.fn(() => piGate.promise),

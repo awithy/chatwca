@@ -13,6 +13,7 @@ import type {
 import type { PositionedStatusNotice } from "../api/state.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 import { RunActivity } from "./RunActivity.js";
+import { authorLabel } from "./author-label.js";
 import { ThinkingBlock } from "./ThinkingBlock.js";
 import { ToolCallCard } from "./ToolCallCard.js";
 
@@ -314,7 +315,7 @@ export function MessageTimeline({
               tabIndex={-1}
             >
               <header className="message-heading">
-                <strong>{message.role === "user" ? "You" : "Assistant"}</strong>
+                <strong>{message.role === "user" ? authorLabel(message.author) : "Assistant"}</strong>
                 {time !== null && timestamp !== undefined && (
                   <time dateTime={new Date(timestamp).toISOString()}>{time}</time>
                 )}

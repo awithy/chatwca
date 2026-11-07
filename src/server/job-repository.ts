@@ -31,6 +31,9 @@ import {
   normalizeJobSchedule,
 } from "./job-schedule.js";
 
+/** Internal action seam. Browser callers must supply their genuine original receipt. */
+export interface JobActionGuard { readonly recheck: () => void }
+
 export const JOB_RUN_PAGE_DEFAULT_LIMIT = 50;
 export const JOB_RUN_PAGE_MAX_LIMIT = 100;
 
@@ -417,13 +420,17 @@ export class JobRepository {
     return this.get(jobId);
   }
 
-  create(input: CreateJobInput): JobSummary {
+  create(input: CreateJobInput, guard?: JobActionGuard): JobSummary {
+    guard?.recheck();
     const now = this.#now();
+    guard?.recheck();
     const name = this.#name(input.name);
     const workspaceId = this.#workspaceId(input.workspaceId);
     const prompt = this.#prompt(input.prompt);
-    const preRunScript = this.#hook(input.preRunScript ?? null, workspaceId);
-    const postRunScript = this.#hook(input.postRunScript ?? null, workspaceId);
+    const preRunScript = this.#hook(input.preRunScript ?? null, workspaceId, guard);
+    guard?.recheck();
+    const postRunScript = this.#hook(input.postRunScript ?? null, workspaceId, guard);
+    guard?.recheck();
     if (typeof input.enabled !== "boolean") throw jobInvalid();
     this.#validateHookAcknowledgement(
       preRunScript !== null || postRunScript !== null,
@@ -434,6 +441,7 @@ export class JobRepository {
     const id = this.#newId();
 
     this.#database(() => {
+      guard?.recheck();
       if (this.#statements.workspaceExists.get(workspaceId) === undefined) throw jobInvalid();
       this.#statements.insertJob.run(
         id, name, workspaceId, prompt, schedule.kind,
@@ -447,13 +455,15 @@ export class JobRepository {
     return this.get(id);
   }
 
-  update(jobId: string, changes: UpdateJobInput): JobSummary {
+  update(jobId: string, changes: UpdateJobInput, guard?: JobActionGuard): JobSummary {
+    guard?.recheck();
     const keys: readonly (keyof UpdateJobInput)[] = [
       "name", "workspaceId", "prompt", "schedule", "preRunScript", "postRunScript", "enabled",
     ];
     if (!keys.some((key) => own(changes, key))) throw jobInvalid();
     const now = this.#now();
     return this.#database(() => this.#connection.transaction(() => {
+      guard?.recheck();
       const current = this.#requireJobRow(jobId);
       const active = this.#statements.activeRun.get(jobId) !== undefined;
       const changedKeys = keys.filter((key) => own(changes, key));
@@ -482,11 +492,13 @@ export class JobRepository {
         : this.#workspaceId(changes.workspaceId);
       const prompt = changes.prompt === undefined ? this.#prompt(current.prompt) : this.#prompt(changes.prompt);
       const preRunScript = changes.preRunScript === undefined
-        ? this.#hook(current.pre_run_script, workspaceId)
-        : this.#hook(changes.preRunScript, workspaceId);
+        ? this.#hook(current.pre_run_script, workspaceId, guard)
+        : this.#hook(changes.preRunScript, workspaceId, guard);
+      guard?.recheck();
       const postRunScript = changes.postRunScript === undefined
-        ? this.#hook(current.post_run_script, workspaceId)
-        : this.#hook(changes.postRunScript, workspaceId);
+        ? this.#hook(current.post_run_script, workspaceId, guard)
+        : this.#hook(changes.postRunScript, workspaceId, guard);
+      guard?.recheck();
       const enabled = changes.enabled === undefined ? current.enabled === 1 : changes.enabled;
       if (typeof enabled !== "boolean") throw jobInvalid();
 
@@ -512,6 +524,7 @@ export class JobRepository {
       }
       if (enabled && nextRunAt === null) throw jobInvalid();
 
+      guard?.recheck();
       const result = this.#statements.updateJob.run(
         name, workspaceId, prompt, schedule.kind,
         schedule.kind === "interval" ? schedule.intervalMinutes : null,
@@ -533,8 +546,10 @@ export class JobRepository {
     return this.update(jobId, { enabled: false });
   }
 
-  delete(jobId: string): void {
+  delete(jobId: string, guard?: JobActionGuard): void {
+    guard?.recheck();
     this.#database(() => this.#connection.transaction(() => {
+      guard?.recheck();
       this.#requireJobRow(jobId);
       if (this.#statements.activeRun.get(jobId) !== undefined) {
         throw new AppError(ERROR_CODES.JOB_BUSY);
@@ -565,15 +580,18 @@ export class JobRepository {
     return this.#database(() => this.#statements.nextDue.get()?.next_run_at ?? null);
   }
 
-  claimManual(jobId: string, now: number = this.#now()): ClaimedJobRun {
+  claimManual(jobId: string, now: number = this.#now(), guard?: JobActionGuard): ClaimedJobRun {
+    guard?.recheck();
     requireTimestamp(now);
     return this.#database(() => this.#connection.transaction(() => {
+      guard?.recheck();
       const row = this.#requireRunnableJob(jobId);
       if (row.enabled !== 1) throw new AppError(ERROR_CODES.JOB_DISABLED);
       if (this.#statements.activeRun.get(jobId) !== undefined) {
         throw new AppError(ERROR_CODES.JOB_ALREADY_RUNNING);
       }
-      return this.#insertClaim(row, "manual", now, "queued", null, null, now);
+      guard?.recheck();
+      return this.#insertClaim(row, "manual", now, "queued", null, null, now, guard);
     })());
   }
 
@@ -788,8 +806,10 @@ export class JobRepository {
     errorCode: ErrorCode | null,
     errorMessage: string | null,
     now: number,
+    guard?: JobActionGuard,
   ): ClaimedJobRun {
     const runId = this.#newId();
+    guard?.recheck();
     const finishedAt = status === "skipped" ? now : null;
     // finished_at is assigned separately because the compact prepared insert is
     // shared by queued and overlap claims.
@@ -993,16 +1013,18 @@ export class JobRepository {
     return value;
   }
 
-  #hook(value: unknown, workspaceId: string): string | null {
+  #hook(value: unknown, workspaceId: string, guard?: JobActionGuard): string | null {
+    guard?.recheck();
     if (!validHook(value)) throw jobInvalid();
     if (value === null) return null;
     if (this.#hookPathAdmission === undefined || this.#hookWorkspacePolicy === undefined) {
       throw new AppError(ERROR_CODES.JOB_SCRIPT_ROOTS_UNAVAILABLE);
     }
-    return this.#hookPathAdmission.validateForConfiguration(
-      value,
-      this.#hookWorkspacePolicy(workspaceId),
-    );
+    const policy = this.#hookWorkspacePolicy(workspaceId);
+    guard?.recheck();
+    const script = this.#hookPathAdmission.validateForConfiguration(value, policy);
+    guard?.recheck();
+    return script;
   }
 
   #phase(value: unknown): asserts value is JobRunPhase | null {

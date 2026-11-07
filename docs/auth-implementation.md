@@ -1,5 +1,90 @@
 # Authentication implementation progress
 
+## Current consolidation — implementation mounted; release BLOCKED
+
+**Dependency follow-up (2026-11-07):** the resolved npm graph now audits **0**, after
+narrow parser/HTTP/glob/build/test updates with Pi1.2.0 retained. Fresh installation,
+build, unit2490/integration283, both built profiles, smoke26 and strict checks pass.
+See [dependency update](dependency-updates.md) for current verification and the
+remaining prebundled CLI/RPC artifact-risk decision. The earlier installation/gate
+provenance below describes the pre-update auth baseline, not identical dependency
+bytes. This follow-up does not grant release approval.
+
+Supported deployment scope is **Linux x86_64 only**. ARM64 is not supported and is
+not a release gate; historical ARM64-gate statements below are superseded. Existing
+cross-architecture policy tests do not create a support commitment.
+
+The increments below are **historical snapshots**, not current deployment approval.
+Their statements that production is unmounted/unauthenticated, or that SDK admission
+patch approval blocks implementation, are superseded by this section and
+[checkpoint.md](../checkpoint.md). Preserve their characterization/evidence history;
+do not treat old test counts or unmounted prerequisites as current acceptance.
+
+The current batch mounts mandatory account/origin startup, a shared authorization
+graph, authenticated HTTP/WS, exhaustive guarded dispatch, role projections, explicit
+outbound audiences, guarded image/search routes, revocation/resync, user/job native
+attribution, and browser auth/RBAC/author slices. Genuine request authority is checked
+at the final synchronous Pi handoff; no originating-session checks enter admitted SDK
+preparation/native queues. Stale requester delivery remains checked independently;
+accepted native work is not authorization to deliver bytes after revocation.
+
+A fresh offline Node22.22.1 installation, native Argon2/login tests, clean production
+build and actual production-built disposable process have been exercised successfully.
+The independent complete real nginx-mTLS/sandbox/account/membership/backup/restore/v9
+migration walkthrough passes. This establishes useful integrated local boundaries,
+not the full release matrix. The first complete isolated release-suite attempt had
+actual unit/integration/browser/typecheck failures, retained as evidence. Transport,
+real-pgvector search and native lifecycle migrations now pass genuine authenticated
+boundaries with strict touched-test checks. The credential-replacement terminal-error
+and exact native queue-publication regressions were found, repaired by their runtime
+owners and independently reverified without weakening the failing assertions.
+
+New source-startup ordinary-user cases run actual tools, abort/replacement/reopen,
+workspace and native tool-produced images, credential-path denial and completed-worker-
+read→HTTP revoke/regrant/logout barriers in BOTH isolated/managed-egress profiles. The
+expanded explicit real sandbox+resource-stress gate independently passes **44 tests /
+8 files / zero skips on Node22**. Final test-only follow-up independently passes full
+unit **2490/127 files**, integration **283/33 files**, configured typecheck and explicit
+strict **all78 touched TS tests/configs**, with zero skips/diagnostics. Integration enables
+real disposable pgvector, sandbox/resource gates AND the new built-matrix opt-in.
+Prior unchanged production-byte gates remain valid: fresh offline Node22 install/clean
+build, combined browser **89/91** (both conditional history cases run in alternate mode),
+dedicated auth **18**, SDK **22**, native **12**, architecture-policy **1**, hidden helper
+**4**, both strict SDK JS tests and entire actual built Node22 operator walkthrough.
+Only3 new TS test/fixture files were copied to the safe settled snapshot; every prior
+non-Markdown source/test/config byte independently matches both trees. Original failed
+gates/legacy fixture repairs are retained; no source change invalidates prior gates.
+
+The missing finite Task18 **built** matrix is now locally verified, not merely smoke:
+**27/27 isolated +27/27 managed-egress**, independently rerun on Node22 with genuine
+compiled production startup, Argon2 HTTP/WS, native SQLite/Pi, workers and pgvector.
+Each of5 principals executes all27 commands (135 unique pairs/profile); all HTTP
+families, emitted audiences, provider/worker canaries, native same-text queues and
+before/after-handoff/SQL/worker-image revocation cases pass. The new native preparation
+follow-up independently passes **13/13**, including actual automatic compaction BOTH
+profiles, native admin extension/image/queue awaits across logout/expiry/socket loss,
+handled/thrown/structured failure semantics and native historical author reopen after
+reconstructing renamed/removed account directories. These cases are also in full unit.
+
+**Release remains BLOCKED:** the resolved graph now audits clean, but Pi1.2.0
+prebundled CLI/RPC copies are not rewritten by npm overrides and have no recorded
+artifact-risk acceptance or bundle remediation. ARM64 is out of scope, not a release
+blocker. Local finite matrix acceptance is closed, not blanket Task18/20 approval.
+Built compaction/unrestricted extensions/native-fault injection, admin/job agent-history
+tool invocation, full global/relocated aliases and effective profile-switch/replacement
+races remain source/native evidence rather than new built proof. Not every preparation×
+session/device×platform combination, internal image-decoder barrier or full-process
+historical-author account-change browser scenario was exercised. Actual graph/native
+reconstruction is stronger than a serializer-only historical-label assertion, but is not
+that browser/process scenario. **Do not deploy or expose this revision to multiple users.**
+
+Current task status, exact counts, preparation failures/reruns, integrated-versus-
+standalone limits and open acceptance are in [checkpoint.md](../checkpoint.md) and
+[auth-release-evidence.md](auth-release-evidence.md). Operator instructions and their
+explicit rollout/recovery limits are in [auth-operations.md](auth-operations.md).
+No production config/data/session access, paid inference, deployment/service restart,
+SDK upgrade/installed patch or git reset/staging/commit was performed by verification.
+
 ## Increment 1: account, password, configuration, and session primitives
 
 **This is not yet an authenticated application.** Login/session/authorization services
@@ -1053,3 +1138,86 @@ production accounts/database/provider access, restart or deployment. No multi-us
 or workspace RBAC. Full workspace isolation, production outbound revocation and
 attribution are not implemented yet. Credential-path attacks now have local real-sandbox coverage;
 repeat these gates after production-auth integration and on each deployment target.
+
+## Increment 21: pinned-SDK compatibility investigation (explicit blocking decision)
+
+Task 1 of `plan.md` is complete on its permitted **explicit-blocking-decision** path, not by implementing a production adapter. [pi-admission-compatibility.md](pi-admission-compatibility.md) records the real pinned `@earendil-works/pi-coding-agent@1.2.0` ordering, native entry IDs, provider requests, actual file faults, fork/reload and offline CLI export evidence. Test-only submission tokens plus exact message-object identity correlate identical overtaking inputs to their canonical persisted IDs without text/timestamp/global-author guessing. Native custom rows remain outside model content; a fork at a retained user can omit later metadata and needs deliberate re-materialization.
+
+The blocking result is that no complete supported before-action admission hook was proven. Automatic compaction/provider dispatch and extension append can precede `preflightResult("started")`; session/core queue mutation precedes `"queued"`. Callback values are string dispositions, rejection may invoke no callback, and `"handled"` is not a user submission. User completion events can precede native append; metadata append failure can become an assistant error while prompt resolves. Application admission, durable attribution and browser publication therefore require their own exact guarded lifecycle. The existing registry truthiness callback handling is a known Tasks 2–3 follow-up, not a newly safe authorization boundary.
+
+**Decision required before Tasks 2–3:** explicitly authorize a narrowly maintained compatibility patch or app-owned private-method adapter and distribution strategy, retaining 1.2.0/native JSONL. It must guard synchronously after awaited pure input/image preparation but before compaction/provider/extension actions or session/core enqueue, retain exact identity, and surface persistence failures before attributed publication. A hook beside the current started callback alone is insufficient. No patch meeting this complete contract was implemented, installed or acceptance-tested, and no broad SDK upgrade is proposed as implicit permission.
+
+Fresh final-tree `npm run test:sdk-smoke`: **22 passed, 0 failed/cancelled/skipped/todo**, including 20 characterization and 2 preexisting SDK tests. Both touched `.mjs` files pass separate strict checkJs/NodeNext checking (exact commands below). These tests use real disposable JSONL and faux model IO, not paid inference or authenticated production acceptance.
+
+## Increment 22: guarded admin workspace CRUD (standalone, not production-mounted)
+
+Task 6 is implemented as a standalone boundary in `src/server/auth/workspace-commands.ts` and guarded `src/server/workspace-repository.ts` operations. `WorkspaceCommandExecutor` accepts genuine detached/frozen `CommandAuthorization` admissions; copied/foreign receipts and ordinary-user CRUD are rejected. Original admin/session checks protect reads, transaction entry and actual mutation; the optional asynchronous `requireUsable` guard rechecks successful and failed validation waits. Existing live-runtime, SQLite job-reference, path/credential, member/profile and mount constraints remain authoritative. Name-only live renames remain allowed; nested CRUD transactions are rejected rather than publishing early notifications.
+
+Committed changes survive requester logout. Search invalidation and list-change notification run independently after commit, without rebroadcasting an admin list. Each eventual recipient must regenerate its role projection. Create/update return correlated admin workspace snapshots; delete returns an ack; original checks survive final outbound queue delivery. Genuine receipt/identity checks are not replaced by fresh post-regrant grants. The guarded executor is **not mounted in the production dispatcher**; Tasks 10/14 still own that integration. The broader authorization caller has not yet adopted the optional async `requireUsable` guard; this batch does not claim broader runtime-read integration.
+
+`tests/unit/auth-workspace-commands.test.ts` contains **33 tests**, using disposable real SQLite/filesystem repositories, real authorization/session receipts, a real registry/Pi runtime without paid model inference, actual transaction faults/independent SQLite writer exclusion, guarded validation barriers and actual outbound buffering. They are included in the fresh all-unit gate below. There is no standalone Task 6 blocker; production integration remains intentionally unimplemented.
+
+## Increment 23: role-safe conversation/history/events (partial, dependency-blocked)
+
+Task 8 now has a safe existing-API wire/projection slice, documented in [auth-conversation-projections.md](auth-conversation-projections.md). The closed `MessageAuthor` contract supports bounded user/job snapshots and `unknown`. New `user.state` and `user.history` schemas allowlist user identity, shared transcript, activity, capabilities and disclosures while omitting host/session paths, policy/catalog/job-control/settings and parent authorization internals. Existing admin diagnostics remain available only to admin recipients. Transcript/tool text is shared historical content, not recursively rewritten/redacted.
+
+`RoleProjections.state/history` preserve the **original executor recheck**, including intentional identity transitions and empty histories, through detached/schema-checked/frozen snapshots, successful/failed serialization and final delivery. Independent shared events authorize each current recipient separately. `AuthorizedOutbound` rejects raw full state/history for users, requires original result/list checks and author-safe user events, and withholds stale buffered bytes after logout/revoke/regrant/identity replacement. The create/open/fork/rewind/membership fixtures were repaired to use genuine projections retaining original receipts, with positive actual-delivery controls; outbound policy was not weakened to preserve legacy fixtures.
+
+The existing browser parser and request correlation accept role variants with exact workspace/conversation matching; this does **not** implement role-safe browser stores/rendering or browser session lifecycle. Actual native/CLI reload and live legacy producer output safely project to `unknown`. Author-bearing contract inputs are not evidence of persistence or queue attribution. Trusted producer schemas temporarily permit missing authors; projected user schemas require authors. No live/reopened/forked/rewound non-unknown persisted-author agreement is claimed: Tasks 2–4 remain blocked by the SDK decision, and job authors require Task 5. Task 8 is **PARTIAL**, not complete. All production HTTP/WS mounting remains Tasks 9–14; browser state/rendering remains Tasks 15–17. Relative tokenless image references do not prove authenticated image access (Task 11).
+
+### Fresh verification of increments 21–23 on the final executable tree
+
+These counts replace historical counts as evidence for this bounded batch only; they are not a full release gate. The previously referenced `checkpoint.md` was absent at batch start; [the new checkpoint](../checkpoint.md) records explicit per-task status.
+
+- `npm run typecheck`: **PASS**, server/web/configured tests, zero diagnostics.
+- `npm run build`: **PASS**, Linux x64 helper, worker bundle, server and web. Vite reports a non-failing >500 kB JS chunk warning (579.44 kB minified); helper compilation is not native-test acceptance.
+- `npm run test:unit`: **111 files, 2,314 tests passed; 0 failed, 0 skipped**. This includes all repaired fixtures and new workspace/projection suites; historical intermediate regression failures are resolved in this fresh tree.
+- `npm run test:sdk-smoke`: **22 passed; 0 failed, cancelled, skipped or todo**.
+- Strict NodeNext TS check below: **PASS**, all nine touched/new TS tests plus eight touched/new source files; no diagnostics or broad casts.
+- Separate strict NodeNext/checkJs command below: **PASS**, both touched/new SDK `.mjs` tests.
+- `git diff --check`: **PASS**, with a final handoff repeat.
+
+```sh
+npx tsc --noEmit --strict --module NodeNext --moduleResolution NodeNext --target ES2023 --lib ES2023,DOM,DOM.Iterable --types node --skipLibCheck --esModuleInterop --resolveJsonModule --exactOptionalPropertyTypes --noUncheckedIndexedAccess --noImplicitOverride --noFallthroughCasesInSwitch --noUncheckedSideEffectImports --isolatedModules --verbatimModuleSyntax src/server/auth/outbound.ts src/server/auth/projections.ts src/server/auth/workspace-commands.ts src/server/workspace-repository.ts src/shared/message-author.ts src/shared/protocol.ts src/shared/index.ts src/web/src/api/client.ts tests/unit/auth-create-command.test.ts tests/unit/auth-fork-command.test.ts tests/unit/auth-membership-commands.test.ts tests/unit/auth-open-command.test.ts tests/unit/auth-outbound.test.ts tests/unit/auth-projections.test.ts tests/unit/auth-rewind-command.test.ts tests/unit/auth-conversation-projections.test.ts tests/unit/auth-workspace-commands.test.ts
+npx tsc --noEmit --allowJs --checkJs --strict --module NodeNext --moduleResolution NodeNext --target ES2023 --skipLibCheck tests/smoke/pi-sdk.test.mjs tests/smoke/pi-admission.test.mjs
+```
+
+A fresh `npx tsc --listFilesOnly -p tsconfig.tests.json` audit confirms **all nine** changed/new unit TypeScript tests are omitted by the normal test config; every one is included above. No preexisting diagnostic arose in that touched-file scope. Earlier exploratory errors in untouched web-client fixtures were not presented as fresh failing evidence or concealed with casts. Command outputs and audit records are captured under `/tmp/chatwca-agents/gates.*`; `/tmp/chatwca-agents/gates.commands.md` lists them.
+
+### Current status supersedes only the completed portions of the old next-increments list
+
+The increment-20 “Next increments” list is historical: the compatibility **investigation** and standalone workspace CRUD are now done, and role-safe projection contracts are partially implemented. It is not current evidence that all those portions are still absent, nor permission to treat the remaining integration list as complete. Current `plan.md` Tasks 2–5, 7 and 9–20 were not implemented by this batch. Tasks 2–3 need the explicit SDK decision; Task 8 needs Tasks 2–4 (and 5 for job authors). There is no Task 2+ rollout or coherent production cutover.
+
+Production remains unauthenticated, unprotected and single-user. Standalone executors/projections do not protect existing full-authority production HTTP/WS routes, dispatcher/broadcast paths or legacy browser state. Mandatory account/origin startup, production auth mounting, guarded prompt/job execution, durable author/queue identity, HTTP image/search enforcement, subscription/revocation/resync and role-aware browser work remain unfinished. Do not expose this intermediate tree to multiple users.
+
+**Not run:** full release aggregator, integration/browser suites, native/helper/architecture tests, real sandbox suite, disposable pgvector acceptance, target-platform/resource-stress checks, process-entrypoint tests and authenticated production-stack acceptance. Missing or skipped scenarios are not release success. No production `.env`, accounts, credentials, databases or sessions were accessed; no deployment/restart, paid inference, production auth mounting, SDK upgrade/installed patch, git staging/commit/reset or release approval occurred.
+
+## Policy supersession — prompt admission at server handoff (docs only)
+
+The SDK blocker/approval statements in increments 21–23 and the earlier next-increments
+list are historical, superseded by [design.md §9.4](../design.md#94-prompt-admission-at-server-handoff)
+and the revised [plan.md](../plan.md). After server-side waiting/validation, the final
+genuine original session/workspace/live-runtime/busy/job/fork-reservation check and
+synchronous invocation of Pi (no async gap) admit `prompt.submit`, `prompt.steer`, and
+`prompt.followUp`. Receipt/decoding/dispatch admission or waiting in server/socket
+queues is not accepted shared prompt work. Freeze server submission ID/author at
+handoff. SDK input/image preparation, compaction, extensions, queue insertion/consumption,
+and model/tool work may then proceed after membership/session revocation, logout/expiry
+or socket loss, without originating-session reauthorization or a new grant/author at
+consumption. First provider calls or native queue insertion after revocation are an
+explicit accepted tradeoff. Deny subsequent unhanded work; preserve native failures
+and explicit allowed abort/clear/close/shutdown, ownership, busy-state and lifecycle rules.
+
+A patch/private admission hook is not required merely for revocation, and Task 2 is
+NOT IMPLEMENTED but no longer blocked on that approval. Characterization still proves
+why `preflightResult` is not an authorization hook or durable-success result; it does
+not prove complete adapter integration. Exact-object/native-entry-ID correlation,
+durable metadata-before-attributed-publication, fault-safe cleanup/dirty-runtime
+recovery, crash-gap `unknown`, fork re-materialization and native JSONL remain required.
+Task 8 remains partial, dependent on actual attribution in Tasks 2–4 (jobs: Task 5).
+Original requester delivery checks must suppress stale ack/result/frame/image/search
+bytes; shared events independently authorize current recipients. Non-prompt read/action/
+delivery boundaries are unchanged. TDD must cover denial before handoff and revocation
+during actual post-handoff SDK preparation and queue insertion/consumption, including
+peer delivery and stale requester suppression. This update implements no runtime work
+and reruns no test suite; all earlier commands/counts retain their historical scope.

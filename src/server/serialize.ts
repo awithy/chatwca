@@ -6,6 +6,9 @@ import type {
 
 import { AppError, ERROR_CODES } from "../shared/errors.js";
 import { isPiEntryId } from "./fork-target.js";
+import { failedAttributionWriter } from "./pi-attribution.js";
+import { resolveMessageAuthors } from "./message-attribution.js";
+import type { MessageAuthor } from "../shared/message-author.js";
 import type {
   AssistantContentBlock,
   AssistantMessage,
@@ -25,6 +28,9 @@ export const DEFAULT_MAX_TOOL_OUTPUT_BYTES = 64 * 1024;
 
 export interface SerializeOptions {
   readonly maxToolOutputBytes?: number;
+  readonly author?: MessageAuthor;
+  /** Fail closed for native writers whose in-memory entries advanced after failed IO. */
+  readonly ignoreAuthorMetadata?: boolean;
   /** Replace tool-result image data with a bounded same-origin HTTP reference. */
   readonly toolImageUrl?: (entryId: string, imageIndex: number) => string;
 }
@@ -351,6 +357,7 @@ function serializeEntry(
   outcomes: ReadonlyMap<string, ToolOutcome>,
   maximumBytes: number,
   toolImageUrl?: (entryId: string, imageIndex: number) => string,
+  author: MessageAuthor = { kind: "unknown" },
 ): NormalizedMessage | undefined {
   const entry = record(value);
   const entryId = nonEmptyString(entry?.id);
@@ -364,6 +371,7 @@ function serializeEntry(
     const normalized: UserMessage = {
       entryId,
       role: "user",
+      author,
       blocks: serializeUserBlocks(message.content),
       ...(timestamp === undefined ? {} : { timestamp }),
       // Synthetic stream IDs and malformed imported IDs must never enable a
@@ -441,6 +449,7 @@ export function serializeLiveMessage(
     new Map(),
     maximumToolBytes(options),
     options.toolImageUrl,
+    options.author,
   );
 }
 
@@ -486,7 +495,7 @@ export function serializeActiveBranch(
   sessionManager: BranchSource,
   options: SerializeOptions = {},
 ): NormalizedMessage[] {
-  return serializeSessionEntries(sessionManager.getBranch(), options);
+  return serializeSessionEntries(sessionManager.getBranch(), failedAttributionWriter(sessionManager) ? { ...options, ignoreAuthorMetadata: true } : options);
 }
 
 /** Exported separately for event normalization and fixture-driven tests. */
@@ -496,12 +505,14 @@ export function serializeSessionEntries(
 ): NormalizedMessage[] {
   const maximumBytes = maximumToolBytes(options);
   const outcomes = collectToolOutcomes(entries);
+  const authors = options.ignoreAuthorMetadata ? new Map() : resolveMessageAuthors(entries);
   return entries.flatMap((entry) => {
     const message = serializeEntry(
       entry,
       outcomes,
       maximumBytes,
       options.toolImageUrl,
+      authors.get(String(record(entry)?.id))?.author,
     );
     return message === undefined ? [] : [message];
   });

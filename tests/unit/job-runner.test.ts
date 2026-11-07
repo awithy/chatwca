@@ -113,7 +113,7 @@ class FakeRepository implements JobRunnerRepositoryPort {
     _runId: string,
     input: Parameters<JobRunnerRepositoryPort["finishRun"]>[2],
   ): JobRunState {
-    this.terminalCalls.push({ status: input.status, expectedRevision: input.expectedRevision });
+    this.terminalCalls.push({ status: input.status, ...(input.expectedRevision === undefined ? {} : { expectedRevision: input.expectedRevision }) });
     return this.update({
       status: input.status,
       phase: input.phase ?? this.state.phase,
@@ -155,7 +155,7 @@ class FakeRegistry implements JobRunnerRegistryPort {
     return { id: "conversation-1" };
   });
   readonly setJobConversationTitle = vi.fn(async () => { this.events.push("title"); });
-  readonly runJobPrompt = vi.fn(async () => {
+  readonly runJobPrompt = vi.fn(async (..._args: Parameters<JobRunnerRegistryPort["runJobPrompt"]>) => {
     this.events.push("prompt");
     return this.completion;
   });
@@ -231,6 +231,26 @@ describe("JobRunner", () => {
     ]);
     expect(f.jobsChanged).toHaveBeenCalledTimes(4);
     expect(f.runner.activeCount).toBe(0);
+  });
+
+  it.each(["scheduled", "manual"] as const)("freezes %s job author and definition before dispatch waits", async (trigger) => {
+    let resume!: (value: RuntimeWorkspacePolicy) => void;
+    const waiting = new Promise<RuntimeWorkspacePolicy>((resolve) => { resume = resolve; });
+    const definition = job();
+    const f = fixture({ definition, requireUsable: () => waiting });
+    f.claim.run.trigger = trigger;
+    const completion = f.runner.run(f.claim);
+    definition.name = "Renamed after dispatch";
+    definition.prompt = "Replaced content";
+    definition.id = "changed-id";
+    resume(policy);
+    await expect(completion).resolves.toMatchObject({ status: "succeeded" });
+    const context = f.registry.runJobPrompt.mock.calls[0]?.[3];
+    expect(context).toEqual({ kind: "job", jobId: "job-1", jobName: "Daily report" });
+    expect(Object.isFrozen(context)).toBe(true);
+    expect(f.registry.runJobPrompt.mock.calls[0]?.[2]).toBe("Write the report");
+    expect(f.runner.activeCount).toBe(0);
+    expect(f.runner.isActive("job-1")).toBe(false);
   });
 
   it("captures current history selections per occurrence before hooks can mutate caller-owned arrays", async () => {

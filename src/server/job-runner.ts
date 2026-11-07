@@ -1,4 +1,5 @@
 import { AppError, ERROR_CODES, type ErrorCode } from "../shared/errors.js";
+import type { MessageAuthor } from "../shared/message-author.js";
 import type {
   ConversationOwner,
 } from "../shared/protocol.js";
@@ -14,7 +15,7 @@ import type {
 } from "./conversation-registry.js";
 import type { JobHookWorkspacePolicy } from "./job-hook-path.js";
 import type { JobHookResult, JobHookRunInput } from "./job-hook-runner.js";
-import type { ClaimedJobRun, FinishJobRunInput, HookResultInput } from "./job-repository.js";
+import type { ClaimedJobRun, FinishJobRunInput, HookResultInput, JobActionGuard } from "./job-repository.js";
 import { formatJobConversationTitle } from "./job-schedule.js";
 import type { RuntimeWorkspacePolicy } from "./workspace-repository.js";
 
@@ -80,6 +81,7 @@ export interface JobRunnerRegistryPort {
     conversationId: string,
     owner: ConversationOwner,
     prompt: string,
+    context: { readonly jobId: string; readonly jobName: string },
   ): Promise<JobPromptCompletion>;
   releaseJobConversation(conversationId: string, owner: ConversationOwner): Promise<void>;
   abort(conversationId: string): Promise<void>;
@@ -103,6 +105,7 @@ type StopReason = "abort" | "shutdown";
 
 interface ActiveRun {
   readonly job: JobSummary;
+  readonly author: Extract<MessageAuthor, { kind: "job" }>;
   state: JobRunState;
   readonly owner: ConversationOwner;
   readonly controller: AbortController;
@@ -188,17 +191,22 @@ export class JobRunner {
       jobId: claim.job.id,
       runId: claim.run.id,
     });
+    // Snapshot before the first await. Definition edits/removal and caller-owned
+    // objects cannot relabel a dispatched prompt or change its hooks/content.
+    const job = structuredClone(claim.job);
+    const author = Object.freeze({ kind: "job" as const, jobId: job.id, jobName: job.name });
     const active: ActiveRun = {
-      job: claim.job,
+      job,
+      author,
       state: claim.run,
       owner,
       controller: new AbortController(),
     };
-    this.#activeByJob.set(claim.job.id, active);
-    this.#activeByKey.set(activeKey(claim.job.id, claim.run.id), active);
+    this.#activeByJob.set(owner.jobId, active);
+    this.#activeByKey.set(activeKey(owner.jobId, owner.runId), active);
     const completion = this.#execute(active).finally(() => {
-      if (this.#activeByJob.get(claim.job.id) === active) this.#activeByJob.delete(claim.job.id);
-      this.#activeByKey.delete(activeKey(claim.job.id, claim.run.id));
+      if (this.#activeByJob.get(owner.jobId) === active) this.#activeByJob.delete(owner.jobId);
+      this.#activeByKey.delete(activeKey(owner.jobId, owner.runId));
     });
     active.completion = completion;
     return completion;
@@ -210,9 +218,12 @@ export class JobRunner {
   }
 
   /** Abort either a hook or Pi prompt without waiting for terminal persistence. */
-  async abort(jobId: string, runId: string): Promise<void> {
+  async abort(jobId: string, runId: string, guard?: JobActionGuard): Promise<void> {
+    guard?.recheck();
     const active = this.#activeByKey.get(activeKey(jobId, runId));
     if (active === undefined) throw new AppError(ERROR_CODES.JOB_NOT_FOUND);
+    // Cancellation is shared work from this synchronous transition onward.
+    guard?.recheck();
     this.#requestStop(active, "abort");
     if (active.conversationId !== undefined) {
       await this.#registry.abort(active.conversationId).catch((error) => {
@@ -371,6 +382,7 @@ export class JobRunner {
         conversation.id,
         active.owner,
         active.job.prompt,
+        active.author,
       );
       if (this.#persistenceSealed) return active.state;
       if (active.stopReason !== undefined || promptResult.kind === "aborted") {

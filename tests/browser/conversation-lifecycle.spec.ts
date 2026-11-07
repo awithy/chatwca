@@ -67,6 +67,7 @@ test("create, switch, close, reopen, and delete selected-workspace conversations
 
   await betaRow.click();
   await openConversationActions(page);
+  page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Close", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Start in Browser workspace" })).toBeVisible();
   await expect(betaRow).toContainText("Closed");

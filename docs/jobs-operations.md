@@ -5,8 +5,8 @@ This runbook covers production operation of ChatWCA's process-global scheduler a
 ## Trust and deployment invariants
 
 - Run **exactly one ChatWCA process** for one `CHATWCA_DATA_DIR`/Pi-state universe. SQLite transactions prevent same-job overlap inside that process; they are not leader election. Do not run a second service instance or Pi CLI against a live generated session.
-- ChatWCA has no application authentication or roles. Every client admitted by the reverse proxy/firewall can create, alter, run, disable, abort, and delete jobs and can read explicit hook diagnostics. Prefer loopback behind authenticated mTLS.
-- Scheduled prompts run without a browser. They may send any model-readable workspace or mount content to the configured provider, incur cost, and use destinations allowed by the workspace's current managed-egress set.
+- Application login is mandatory. Only authenticated **admins** may list/configure/run/abort/delete jobs or inspect diagnostics; ordinary users can read job-produced conversations only in assigned usable sandboxed workspaces. Require HTTPS/mTLS plus an isolated backend; certificates do not select application identity. See [auth setup/migration/recovery](auth-operations.md).
+- Scheduled prompts run without a browser. They may send any model-readable workspace or mount content to the configured provider, incur cost, and use destinations allowed by the workspace's current managed-egress set. An admitted Run now continues as trusted background work after the clicking admin logs out; stale requester delivery remains suppressed. Job prompts use a dispatch-time job-name author snapshot (including Run now), not the creator/clicking admin. Native unsigned metadata is not an audit proof.
 - Hooks are administrator-trusted host programs, not Pi tools. They bypass Bubblewrap and managed-egress controls and have the service user's normal host filesystem and network authority. Keeping scripts outside workspaces prevents agent rewriting; it does not make an untrusted script safe.
 - A job stores only a workspace ID. Each run freshly resolves the canonical path, session location, security profile, mounts, network mode, and named destination set. A run then retains that immutable resolved policy until completion.
 
@@ -22,6 +22,7 @@ All settings are startup-only and require a restart.
 | `CHATWCA_MAX_LIVE_CONVERSATIONS` | `8` | Shared by interactive and scheduled conversations. Idle runtimes may be evicted; active runtimes never are. |
 | `CHATWCA_SHUTDOWN_GRACE_MS` | `10000` | Whole-service shutdown bound, capped at `300000` ms. |
 | `PI_CODING_AGENT_DIR` | Pi default | Pi configuration, credentials, and default history universe. Back it up separately from SQLite. |
+| `CHATWCA_USERS_FILE` / `CHATWCA_PUBLIC_ORIGIN` | required | Validated startup account JSON / canonical public origin. No default credentials or anonymous fallback. |
 
 Startup fails before listening if a configured hook root is relative, missing, noncanonical, inaccessible, duplicated/overlapping, or if hooks are enabled and `/usr/bin/bash` is not an executable regular file. `/api/config` exposes only safe availability/disclosure data and accepted root display paths.
 
@@ -132,30 +133,31 @@ For a release check, use a harmless trusted hook that starts a child, records pa
 
 ## Backup and restore
 
-SQLite schema v7 is canonical for definitions, next-run state, and bounded run diagnostics. Pi JSONL is canonical for generated conversation content. A complete backup needs all of:
+SQLite contains definitions, next-run state and bounded run diagnostics (jobs introduced in v7; current membership schema v10). Pi JSONL is canonical for generated conversation content, including server-attributed job-name snapshots. A complete backup needs all of:
 
 1. the whole `CHATWCA_DATA_DIR` (including SQLite WAL/SHM sidecars when applicable);
-2. `PI_CODING_AGENT_DIR`, or at minimum the corresponding Pi default session store and required Pi configuration/credentials; and
-3. every workspace using workspace-local storage, including `<workspace>/.chatwca/sessions`.
+2. `PI_CODING_AGENT_DIR`, or at minimum the corresponding Pi default session store and required Pi configuration/credentials;
+3. every workspace using workspace-local storage, including `<workspace>/.chatwca/sessions`; and
+4. account JSON, environment/unit/proxy/mTLS configuration, HTTP catalog and trusted hook scripts, with separately protected recovery keys as needed. Login sessions are memory-only and are not backed up.
 
 The safest file-copy procedure is:
 
 ```sh
 sudo systemctl stop chatwca.service
-# Verify the process and cgroup are gone, then copy all three storage classes.
+# Verify process/cgroup exit, then copy the complete matched backup set above.
 # Preserve owners, modes, timestamps, and symlinks intentionally.
 sudo systemctl start chatwca.service
 ```
 
-A SQLite-aware online backup may run while the service is active. A plain copy of only `chatwca.sqlite` in WAL mode is not a valid online procedure. Do not infer conversation durability from a run row alone; SQLite contains IDs, not message bodies.
+A SQLite-aware online backup can cover SQLite alone while active, but does not make concurrent Pi/config copies a consistent recovery set; prefer stopped-state backup for the complete set. A plain copy of only `chatwca.sqlite` in WAL mode is not a valid online procedure. Do not infer conversation durability from a run row alone; SQLite contains IDs, not message bodies. See the [tested complete recovery procedure](auth-operations.md#migration-backup-restore-and-rollback).
 
 Restore only while ChatWCA is stopped:
 
 1. preserve the failed/current state for forensic recovery;
-2. restore the SQLite data directory and matching Pi/default and workspace-local stores;
-3. restore owners and service-user permissions;
-4. verify `.env` paths and script roots refer to the intended host locations;
-5. start one process and inspect health, jobs, workspace availability, and run links.
+2. restore SQLite, matching Pi/default and workspace-local stores, account JSON and deployment config/scripts as one compatible set;
+3. restore owners and restrictive service-user permissions;
+4. verify configured auth/origin/storage paths, script roots and proxy isolation refer to the intended host locations;
+5. start one process; require fresh login (old cookies are invalid), then inspect health, admin-only jobs/diagnostics, user memberships, workspace availability and run links.
 
 On first startup, restored nonterminal rows become `interrupted`; overdue enabled definitions follow the one-catch-up rule. A restored run whose Pi file is absent remains valid metadata and shows **Conversation unavailable**. Restoring Pi files without matching SQLite preserves them as normal workspace history but not as job-run links.
 
@@ -167,7 +169,7 @@ On first startup, restored nonterminal rows become `interrupted`; overdue enable
 4. Create administrator-owned roots, verify disjoint paths and permissions as the service user, configure the roots, and restart. Test harmless pre/post scripts, output bounds, and process-tree shutdown.
 5. Enable production schedules gradually. Confirm next-run timezone rendering, generated history in both configured storage modes, provider usage/cost controls, and blocked behavior for representative unrestricted/sandboxed/managed workspaces.
 
-Schema v7 migration creates empty job tables when upgrading v6 and is not automatically reversible. Older binaries reject a newer schema version. Code rollback therefore requires stopping the service and restoring the complete pre-upgrade SQLite backup; reconcile separately created Pi sessions as ordinary retained history. Never decrement `PRAGMA user_version` or drop/edit job tables by hand.
+The historical v6-to-v7 migration created empty job tables; the current v9-to-v10 membership migration grants no users workspace access. Migrations are not automatically reversible. Code rollback requires stopping the service and using a compatible artifact with its complete matched pre-upgrade backup (SQLite, Pi sessions, accounts and deployment policy), not an older unauthenticated binary on upgraded state. Keep old single-user binaries operator-only/offline; they are not multi-user rollback. Reconcile separately created Pi sessions only under reviewed disclosure policy. Never decrement `PRAGMA user_version` or drop/edit job tables by hand.
 
 Disabling a job prevents future occurrences and is allowed during an active run, but does not abort that run. Removing hook roots on rollback makes existing hook-bearing jobs unable to run; it does not erase their paths. Prefer disabling affected jobs before restart. An individual invalid persisted job remains visible for repair and does not prevent scheduler startup.
 

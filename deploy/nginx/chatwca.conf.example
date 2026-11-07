@@ -1,0 +1,56 @@
+# EXAMPLE ONLY: install within nginx's http {} context, replace .invalid names
+# and certificate paths, then nginx -t. This is NOT a certificate provisioning guide.
+# Isolate 127.0.0.1:8787 from untrusted clients; set CHATWCA_HOST=127.0.0.1.
+# Application: CHATWCA_PUBLIC_ORIGIN=https://chat.example.invalid
+#              CHATWCA_COOKIE_SECURE=true (or leave derived from HTTPS)
+# mTLS certificates grant transport access only: application login is still required.
+map $http_upgrade $chatwca_connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 443 ssl;
+    server_name chat.example.invalid;
+    ssl_certificate     /etc/chatwca/tls/server-fullchain.pem;
+    ssl_certificate_key /etc/chatwca/tls/server-key.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_client_certificate /etc/chatwca/tls/client-ca.pem;
+    ssl_verify_client on;
+    ssl_verify_depth 2;
+
+    # Do not log query strings/cookies/headers; no session tokens belong in URLs.
+    access_log off;
+    # Matches application maximum WS command size; HTTP routes retain tighter limits.
+    client_max_body_size 40m;
+
+    # This ONE location covers assets, all /api routes AND /ws: no mTLS-free WS path.
+    location / {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_http_version 1.1;
+        # $http_host preserves the external port as well as host. Never rewrite
+        # Origin or synthesize an origin on behalf of a missing/untrusted browser.
+        proxy_set_header Host $http_host;
+        proxy_set_header Origin $http_origin;
+        proxy_set_header Cookie $http_cookie;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $chatwca_connection_upgrade;
+        # Backend ignores forwarded identity/address metadata. If extra identity
+        # headers exist upstream, strip them too; do not enable Express trust proxy.
+        proxy_set_header X-Forwarded-User "";
+        proxy_set_header X-Remote-User "";
+        proxy_set_header X-Client-Cert "";
+        proxy_set_header X-Forwarded-For "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header X-Forwarded-Proto "";
+        # Preserve upstream Set-Cookie: no domain/path rewrite, no insecure flag
+        # overrides. Plain HTTP upstream must still issue Secure public cookies.
+        proxy_cache off;
+        proxy_store off;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+}
+# No public HTTP backend alias, permissive CORS, or HTTP-to-auth bypass is provided.
+# If you provide an HTTP redirect listener, expose no application/API/WS data there.

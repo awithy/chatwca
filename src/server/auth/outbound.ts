@@ -1,6 +1,6 @@
 import { Value } from "@sinclair/typebox/value";
 
-import { ServerMessageSchema, type ServerMessage } from "../../shared/protocol.js";
+import { ServerMessageSchema, UserConversationEventSchema, type ServerMessage } from "../../shared/protocol.js";
 import type { MembershipRepository } from "../membership-repository.js";
 import {
   OutboundFlowController,
@@ -33,10 +33,12 @@ export interface AuthorizedOutboundOptions {
   readonly sessions: Pick<SessionService, "subscribe">;
   readonly memberships: Pick<MembershipRepository, "subscribe">;
   readonly flow?: OutboundFlowOptions;
+  /** Bounded settlement for a correlated frame discarded at final-byte admission. */
+  readonly onSuppressedResponse?: () => void;
 }
 
 /**
- * Per-authenticated-socket, deny-by-default delivery adapter. Not production-mounted.
+ * Production per-authenticated-socket, deny-by-default delivery adapter.
  *
  * Every frame requires an explicit audience. No generic authenticated broadcast of
  * arbitrary messages exists. Full workspace/config projections remain admin-only;
@@ -58,11 +60,13 @@ export class AuthorizedOutbound {
   readonly #flow: OutboundFlowController;
   readonly #unsubscribeSession: () => void;
   readonly #unsubscribeMemberships: () => void;
+  readonly #onSuppressedResponse: () => void;
   #disposed = false;
 
   constructor(options: AuthorizedOutboundOptions) {
     this.#authorization = options.authorization;
     this.#sessionId = options.sessionId;
+    this.#onSuppressedResponse = options.onSuppressedResponse ?? (() => undefined);
     this.#authorization.requirePrincipal(this.#sessionId);
     this.#flow = new OutboundFlowController(options.socket, options.flow);
     // Recheck active() on every send too; notifications alone are not authority.
@@ -113,12 +117,14 @@ export class AuthorizedOutbound {
     let checkScope: () => void;
     switch (kind) {
       case "authenticated":
-        if (message.type !== "ready" && message.type !== "server.shutdown") return undefined;
+        if (message.type !== "ready" && message.type !== "server.shutdown" && message.type !== "access.changed") return undefined;
         checkScope = () => { this.#authorization.requirePrincipal(this.#sessionId); };
         break;
       case "admins":
         switch (message.type) {
           case "workspaces":
+            if (typeof recheck !== "function") return undefined;
+            break;
           case "workspace.members":
           case "jobs":
           case "job.runs":
@@ -146,10 +152,12 @@ export class AuthorizedOutbound {
         const workspaceId = audience.workspaceId;
         switch (message.type) {
           case "history":
+          case "user.history":
             if (message.workspaceId !== workspaceId ||
               message.conversations.some((conversation) => conversation.workspaceId !== workspaceId)) return undefined;
             break;
           case "state":
+          case "user.state":
             if (message.conversation.workspaceId !== workspaceId) return undefined;
             break;
           case "message.started":
@@ -168,6 +176,17 @@ export class AuthorizedOutbound {
           default: return undefined;
         }
         const access = this.#authorization.requireWorkspaceAccess(this.#sessionId, workspaceId);
+        // Full trusted state/history contain host paths and are admin-only even
+        // under a valid workspace grant. User events require explicit authors.
+        if (access.principal.role !== "admin") {
+          if (message.type === "state" || message.type === "history") return undefined;
+          if (message.type !== "user.state" && message.type !== "user.history" &&
+            !Value.Check(UserConversationEventSchema, message)) return undefined;
+        }
+        // Histories are collections even when empty; state is a protected read.
+        // Uncorrelated refreshes must keep their producer's original check too.
+        if ((message.type === "state" || message.type === "history" ||
+          message.type === "user.state" || message.type === "user.history") && typeof recheck !== "function") return undefined;
         checkScope = () => this.#authorization.recheck(access);
         break;
       }
@@ -182,6 +201,14 @@ export class AuthorizedOutbound {
     // Merely acquiring a new grant after an awaited read loses revoke/regrant
     // history. Require the originating request's receipt for correlated results.
     if ("requestId" in message && message.requestId !== undefined && typeof recheck !== "function") return undefined;
+    let suppressed = false;
+    const suppress = () => {
+      if (!suppressed && "requestId" in message && message.requestId !== undefined) {
+        suppressed = true;
+        try { this.#onSuppressedResponse(); } catch { /* Never turn denial into delivery. */ }
+      }
+      return false;
+    };
     return () => {
       if (this.#disposed) return false;
       try {
@@ -192,10 +219,10 @@ export class AuthorizedOutbound {
           // Reject accidental async guards without leaving rejected native
           // promises unhandled. They never postpone or authorize this delivery.
           if (result instanceof Promise) void result.catch(() => undefined);
-          return false;
+          return suppress();
         }
         return !this.#disposed;
-      } catch { return false; }
+      } catch { return suppress(); }
     };
   }
 }

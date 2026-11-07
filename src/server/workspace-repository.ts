@@ -171,6 +171,11 @@ export interface RuntimeWorkspacePolicy {
   readonly effectiveConversationTools: readonly ConversationToolName[];
 }
 
+/** Parent-only original admission check, never serialized or replaced after IO. */
+export interface WorkspaceOperationGuard {
+  readonly recheck: () => void;
+}
+
 export interface CreateWorkspaceInput {
   readonly name: string;
   readonly path: string;
@@ -399,7 +404,8 @@ export class WorkspaceRepository {
   }
 
   /** Freshly resolve all policy needed to construct a conversation runtime. */
-  async requireUsable(workspaceId: string): Promise<RuntimeWorkspacePolicy> {
+  async requireUsable(workspaceId: string, guard?: WorkspaceOperationGuard): Promise<RuntimeWorkspacePolicy> {
+    guard?.recheck();
     const workspace = this.requireAvailable(workspaceId);
     const evaluation = this.#evaluatePolicy(workspace);
     if (!evaluation.usable || evaluation.effectiveSecurityProfile === null) {
@@ -416,18 +422,28 @@ export class WorkspaceRepository {
     }
 
     if (evaluation.effectiveSecurityProfile === "workspace-sandboxed") {
-      await this.#sandboxAdmission.admit({
-        workspacePath: workspace.path,
-        workspaceRoots: this.#policy.workspaceRoots,
-        protectedPaths: this.#protectedPaths(),
-      });
-      for (const mount of workspace.mounts) {
-        await this.#sandboxAdmission.admitMount({
-          sourcePath: mount.source,
-          writable: mount.access === "read-write",
+      try {
+        guard?.recheck();
+        await this.#sandboxAdmission.admit({
+          workspacePath: workspace.path,
+          workspaceRoots: this.#policy.workspaceRoots,
+          protectedPaths: this.#protectedPaths(),
         });
+        guard?.recheck();
+        for (const mount of workspace.mounts) {
+          guard?.recheck();
+          await this.#sandboxAdmission.admitMount({
+            sourcePath: mount.source,
+            writable: mount.access === "read-write",
+          });
+          guard?.recheck();
+        }
+      } catch (error) {
+        guard?.recheck();
+        throw error;
       }
     }
+    guard?.recheck();
     // The bounded socket walks above yield. Revalidate credentials and all stored
     // policy after those waits before admitting runtime construction.
     if (!this.#evaluatePolicy(workspace).usable) {
@@ -456,7 +472,9 @@ export class WorkspaceRepository {
     });
   }
 
-  create(input: CreateWorkspaceInput): WorkspaceSummary {
+  create(input: CreateWorkspaceInput, guard?: WorkspaceOperationGuard): WorkspaceSummary {
+    guard?.recheck();
+    requireMembershipCommitBoundary(this.#connection);
     const name = this.#validName(input.name);
     const conversationToolsEnabled = this.#validConversationToolsEnabled(
       input.conversationToolsEnabled === undefined ? false : input.conversationToolsEnabled,
@@ -509,13 +527,16 @@ export class WorkspaceRepository {
     if (addsWritableMounts && input.acknowledgeWritableMounts !== true) {
       throw new AppError(ERROR_CODES.INVALID_COMMAND);
     }
+    guard?.recheck();
     this.#assertPathPolicy(canonicalPath, securityProfile, networkPolicy, mounts);
     const id = this.#uuid();
     const now = this.#clock();
 
     this.#database(() => {
       try {
+        guard?.recheck();
         this.#connection.transaction(() => {
+          guard?.recheck();
           this.#insertStatement.run(
             id,
             name,
@@ -566,7 +587,10 @@ export class WorkspaceRepository {
   update(
     workspaceId: string,
     changes: UpdateWorkspaceInput,
+    guard?: WorkspaceOperationGuard,
   ): WorkspaceSummary {
+    guard?.recheck();
+    requireMembershipCommitBoundary(this.#connection);
     const current = this.#getStored(workspaceId);
     if (
       changes.name === undefined &&
@@ -700,7 +724,9 @@ export class WorkspaceRepository {
 
     this.#database(() => {
       try {
+        guard?.recheck();
         this.#connection.transaction(() => {
+          guard?.recheck();
           // Check inside the write transaction. The database trigger is the
           // final guard across connections; this gives callers a stable error.
           if (securityProfile === "unrestricted" && this.#connection.prepare(
@@ -708,6 +734,7 @@ export class WorkspaceRepository {
           ).get(workspaceId) !== undefined) {
             throw new AppError(ERROR_CODES.INVALID_COMMAND);
           }
+          guard?.recheck();
           const result = this.#updateStatement.run(
             name,
             canonicalPath,
@@ -760,12 +787,15 @@ export class WorkspaceRepository {
     });
   }
 
-  delete(workspaceId: string): void {
+  delete(workspaceId: string, guard?: WorkspaceOperationGuard): void {
+    guard?.recheck();
     requireMembershipCommitBoundary(this.#connection);
     this.#database(() => this.#connection.transaction(() => {
+      guard?.recheck();
       if (this.#referencingJobStatement.get(workspaceId) !== undefined) {
         throw new AppError(ERROR_CODES.WORKSPACE_BUSY);
       }
+      guard?.recheck();
       const result = this.#deleteStatement.run(workspaceId);
       if (result.changes !== 1) {
         throw new AppError(ERROR_CODES.WORKSPACE_NOT_FOUND);

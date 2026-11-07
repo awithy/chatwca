@@ -1,6 +1,9 @@
 import { type Static, Type, type TSchema } from "@sinclair/typebox";
 
 import { ErrorCodeSchema } from "./errors.js";
+import { MessageAuthorSchema } from "./message-author.js";
+export { MessageAuthorSchema } from "./message-author.js";
+export type { MessageAuthor } from "./message-author.js";
 import {
   JobIdentifierSchema,
   JobNameSchema,
@@ -190,6 +193,8 @@ const MessageErrorSchema = strictObject({
 export const UserMessageSchema = strictObject({
   entryId: IdentifierSchema,
   role: Type.Literal("user"),
+  /** Transitional trusted producer field; role-safe projections always supply it. */
+  author: Type.Optional(MessageAuthorSchema),
   blocks: Type.Array(UserContentBlockSchema),
   timestamp: Type.Optional(Type.Number({ minimum: 0 })),
   /** True only when the server observed a canonical Pi entry on the active branch. */
@@ -553,6 +558,8 @@ export const ModelInfoSchema = strictObject({
 export type ModelInfo = Static<typeof ModelInfoSchema>;
 
 export const QueuedPromptSchema = strictObject({
+  /** Transitional until the attributed queue adapter is integrated. */
+  author: Type.Optional(MessageAuthorSchema),
   text: Type.String(),
   imageCount: Type.Integer({ minimum: 0 }),
 });
@@ -594,6 +601,49 @@ export const ConversationStateSchema = strictObject({
   owner: Type.Optional(ConversationOwnerSchema),
 });
 export type ConversationState = Static<typeof ConversationStateSchema>;
+
+/** Public attributed views require a tagged author, including the legacy fallback. */
+export const AttributedMessageSchema = Type.Union([
+  strictObject({ ...UserMessageSchema.properties, author: MessageAuthorSchema }),
+  AssistantMessageSchema,
+]);
+export const AttributedQueueStateSchema = strictObject({
+  steering: Type.Array(strictObject({ ...QueuedPromptSchema.properties, author: MessageAuthorSchema })),
+  followUp: Type.Array(strictObject({ ...QueuedPromptSchema.properties, author: MessageAuthorSchema })),
+});
+/** User activity, never job definitions/run IDs or host/session paths. */
+export const UserConversationSummarySchema = strictObject({
+  id: IdentifierSchema,
+  workspaceId: IdentifierSchema,
+  title: Type.String(),
+  createdAt: Type.Optional(Type.Number({ minimum: 0 })),
+  modifiedAt: Type.Number({ minimum: 0 }),
+  messageCount: Type.Integer({ minimum: 0 }),
+  status: ConversationSummarySchema.properties.status,
+  runnable: Type.Boolean(),
+  mutationLocked: Type.Boolean(),
+});
+export type UserConversationSummary = Static<typeof UserConversationSummarySchema>;
+export const UserConversationStateSchema = strictObject({
+  id: IdentifierSchema,
+  workspaceId: IdentifierSchema,
+  title: Type.String(),
+  model: Type.Union([ModelInfoSchema, Type.Null()]),
+  status: LiveConversationStatusSchema,
+  createdAt: Type.Number({ minimum: 0 }),
+  lastActiveAt: Type.Number({ minimum: 0 }),
+  revision: RevisionSchema,
+  durable: Type.Boolean(),
+  contextUsage: Type.Union([ContextUsageSchema, Type.Null()]),
+  messages: Type.Array(AttributedMessageSchema),
+  queue: AttributedQueueStateSchema,
+  mutationLocked: Type.Boolean(),
+  securityProfile: Type.Literal("workspace-sandboxed"),
+  networkPolicy: Type.Union([SandboxNetworkPolicySchema, Type.Null()]),
+  capabilities: UserWorkspaceSummarySchema.properties.capabilities,
+  disclosures: Type.Array(UserDisclosureSchema, { uniqueItems: true, maxItems: 3 }),
+});
+export type UserConversationState = Static<typeof UserConversationStateSchema>;
 
 export const WorkspaceListCommandSchema = strictObject({
   type: Type.Literal("workspace.list"),
@@ -865,6 +915,10 @@ export const ClientCommandSchema = Type.Union([
 export type ClientCommand = Static<typeof ClientCommandSchema>;
 export type ClientCommandType = ClientCommand["type"];
 
+/** Minimal invalidation: never names revoked objects or retries a mutation. */
+export const AccessChangedMessageSchema = strictObject({ type: Type.Literal("access.changed") });
+export type AccessChangedMessage = Static<typeof AccessChangedMessageSchema>;
+
 export const ReadyMessageSchema = strictObject({
   type: Type.Literal("ready"),
   serverVersion: NonEmptyStringSchema,
@@ -957,6 +1011,21 @@ export const StateMessageSchema = strictObject({
 });
 export type StateMessage = Static<typeof StateMessageSchema>;
 
+export const UserHistoryMessageSchema = strictObject({
+  type: Type.Literal("user.history"),
+  requestId: Type.Optional(RequestIdSchema),
+  workspaceId: IdentifierSchema,
+  conversations: Type.Array(UserConversationSummarySchema),
+});
+export type UserHistoryMessage = Static<typeof UserHistoryMessageSchema>;
+export const UserStateMessageSchema = strictObject({
+  type: Type.Literal("user.state"),
+  requestId: Type.Optional(RequestIdSchema),
+  conversation: UserConversationStateSchema,
+  editorText: Type.Optional(Type.String()),
+});
+export type UserStateMessage = Static<typeof UserStateMessageSchema>;
+
 /** Full definition snapshot. Correlated for commands and uncorrelated for broadcasts. */
 export const JobsMessageSchema = strictObject({
   type: Type.Literal("jobs"),
@@ -991,17 +1060,14 @@ export const JobRunUpdatedMessageSchema = strictObject({
 export type JobRunUpdatedMessage = Static<typeof JobRunUpdatedMessageSchema>;
 
 /** A correlated successful response, selected by the originating command. */
-type Correlated<T extends { requestId?: string }> = Omit<T, "requestId"> & {
+type Correlated<T extends { requestId?: string }> = T extends unknown ? Omit<T, "requestId"> & {
   requestId: string;
-};
+} : never;
 type AckFor<TCommand extends AcknowledgedCommandType> = Omit<
   AcknowledgementMessage,
   "command"
 > & { command: TCommand };
-type ForkStateMessage = Omit<StateMessage, "requestId" | "editorText"> & {
-  requestId: string;
-  editorText: string;
-};
+type ForkStateMessage = Correlated<StateMessage | UserStateMessage> & { editorText: string };
 
 /**
  * The one success response expected for each command. Failures use a
@@ -1009,17 +1075,17 @@ type ForkStateMessage = Omit<StateMessage, "requestId" | "editorText"> & {
  * valid server broadcasts and are not command responses.
  */
 export type CommandSuccessByType = {
-  "workspace.list": Correlated<WorkspacesMessage>;
+  "workspace.list": Correlated<WorkspacesMessage | UserWorkspacesMessage>;
   "workspace.members.list": WorkspaceMembersMessage;
   "workspace.members.replace": WorkspaceMembersMessage;
   "workspace.create": Correlated<WorkspacesMessage>;
   "workspace.update": Correlated<WorkspacesMessage>;
   "workspace.delete": AckFor<"workspace.delete">;
-  "history.list": Correlated<HistoryMessage>;
-  "conversation.create": Correlated<StateMessage>;
-  "conversation.open": Correlated<StateMessage>;
-  "conversation.state": Correlated<StateMessage>;
-  "conversation.rename": Correlated<StateMessage>;
+  "history.list": Correlated<HistoryMessage | UserHistoryMessage>;
+  "conversation.create": Correlated<StateMessage | UserStateMessage>;
+  "conversation.open": Correlated<StateMessage | UserStateMessage>;
+  "conversation.state": Correlated<StateMessage | UserStateMessage>;
+  "conversation.rename": Correlated<StateMessage | UserStateMessage>;
   "conversation.close": AckFor<"conversation.close">;
   "conversation.delete": AckFor<"conversation.delete">;
   "conversation.fork": ForkStateMessage;
@@ -1253,7 +1319,23 @@ export const ConversationEventSchema = Type.Union([
 ]);
 export type ConversationEvent = Static<typeof ConversationEventSchema>;
 
+/** Same event envelopes, but user-facing messages/queues must carry an author. */
+export const UserConversationEventSchema = Type.Union([
+  eventEnvelope("message.started", strictObject({ message: AttributedMessageSchema })),
+  eventEnvelope("message.completed", strictObject({ message: AttributedMessageSchema, contextUsage: Type.Union([ContextUsageSchema, Type.Null()]) })),
+  eventEnvelope("conversation.queue", AttributedQueueStateSchema),
+  MessageDeltaEventSchema,
+  ToolStartedEventSchema,
+  ToolUpdatedEventSchema,
+  ToolCompletedEventSchema,
+  StatusEventSchema,
+  ConversationMetadataEventSchema,
+  NoticeEventSchema,
+  NetworkBlockedEventSchema,
+]);
+
 export const ServerMessageSchema = Type.Union([
+  AccessChangedMessageSchema,
   ReadyMessageSchema,
   ServerShutdownMessageSchema,
   AcknowledgementMessageSchema,
@@ -1263,6 +1345,8 @@ export const ServerMessageSchema = Type.Union([
   WorkspaceMembersMessageSchema,
   HistoryMessageSchema,
   StateMessageSchema,
+  UserHistoryMessageSchema,
+  UserStateMessageSchema,
   JobsMessageSchema,
   JobRunsMessageSchema,
   JobRunStateMessageSchema,

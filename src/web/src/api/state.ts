@@ -11,6 +11,9 @@ import type {
   ToolCallBlock,
   ToolResultBlock,
   WorkspaceSummary,
+  UserWorkspaceSummary,
+  UserConversationSummary,
+  UserConversationState,
 } from "../../../shared/protocol.js";
 import {
   decideEventRevision,
@@ -54,7 +57,13 @@ export interface JobRunPageState {
   readonly loading: boolean;
 }
 
+export type BrowserUserConversation = Omit<UserConversationState, "messages" | "queue"> & Pick<ConversationState, "messages" | "queue">;
+
 export interface ChatClientState {
+  readonly accessEpoch: number;
+  readonly userWorkspaces: readonly UserWorkspaceSummary[];
+  readonly userHistory: readonly UserConversationSummary[];
+  readonly userConversations: Readonly<Record<string, BrowserUserConversation>>;
   readonly connection: ConnectionStatus;
   readonly serverVersion: string | null;
   /** The latest authoritative SQLite-backed workspace list. */
@@ -85,6 +94,10 @@ export interface ChatClientState {
 }
 
 export type ChatClientAction =
+  | { readonly type: "access.reset" }
+  | { readonly type: "user.workspaces"; readonly workspaces: readonly UserWorkspaceSummary[] }
+  | { readonly type: "user.history"; readonly workspaceId: string; readonly conversations: readonly UserConversationSummary[] }
+  | { readonly type: "user.snapshot"; readonly conversation: UserConversationState }
   | { readonly type: "connection"; readonly status: ConnectionStatus }
   | { readonly type: "ready"; readonly serverVersion: string }
   | { readonly type: "workspaces"; readonly workspaces: readonly WorkspaceSummary[] }
@@ -123,6 +136,10 @@ export type ChatClientAction =
 export function createInitialChatClientState(): ChatClientState {
   return {
     connection: "disconnected",
+    accessEpoch: 0,
+    userWorkspaces: [],
+    userHistory: [],
+    userConversations: {},
     serverVersion: null,
     workspaces: [],
     jobs: [],
@@ -269,10 +286,10 @@ function collectNetworkBlocked(
   return [...current, event].slice(-MAX_NETWORK_BLOCKED_NOTICES);
 }
 
-function applyConversationEvent(
-  conversation: ConversationState,
+function applyConversationEvent<T extends ConversationState | BrowserUserConversation>(
+  conversation: T,
   event: ConversationEvent,
-): ConversationState {
+): T {
   let messages = [...conversation.messages];
   let queue = conversation.queue;
   let status = conversation.status;
@@ -411,6 +428,30 @@ export function reduceChatClientState(
   action: ChatClientAction,
 ): ChatClientState {
   switch (action.type) {
+    case "access.reset":
+      return { ...createInitialChatClientState(), connection: state.connection, accessEpoch: state.accessEpoch + 1 };
+    case "user.workspaces": {
+      const allowed = new Set(action.workspaces.map((workspace) => workspace.id));
+      const userConversations = Object.fromEntries(Object.entries(state.userConversations).filter(([, conversation]) => allowed.has(conversation.workspaceId)));
+      const drafts = Object.fromEntries(Object.entries(state.drafts).filter(([id]) => userConversations[id] !== undefined));
+      const selectedAllowed = state.selectedWorkspaceId === null || allowed.has(state.selectedWorkspaceId);
+      return { ...state, userWorkspaces: [...action.workspaces], userConversations, drafts,
+        ...(!selectedAllowed ? { selectedWorkspaceId: null, selectedConversationId: null, userHistory: [], historyWorkspaceId: null, pendingHistoryWorkspaceId: null, historyError: null } : {}) };
+    }
+    case "user.history": {
+      if (action.workspaceId !== state.selectedWorkspaceId) return state;
+      const summaries = new Map(action.conversations.map((summary) => [summary.id, summary]));
+      const removed = new Set(Object.values(state.userConversations).filter((conversation) => conversation.workspaceId === action.workspaceId && (summaries.get(conversation.id)?.status === "closed" || (conversation.durable && !summaries.has(conversation.id)))).map((conversation) => conversation.id));
+      const userConversations = Object.fromEntries(Object.entries(state.userConversations).filter(([id]) => !removed.has(id)));
+      const drafts = Object.fromEntries(Object.entries(state.drafts).filter(([id]) => !removed.has(id)));
+      return { ...state, userHistory: [...action.conversations], userConversations, drafts, historyWorkspaceId: action.workspaceId, pendingHistoryWorkspaceId: null, historyError: null,
+        selectedConversationId: state.selectedConversationId !== null && removed.has(state.selectedConversationId) ? null : state.selectedConversationId };
+    }
+    case "user.snapshot": {
+      const current = state.userConversations[action.conversation.id];
+      if (current !== undefined && decideSnapshotRevision(current.revision, action.conversation.revision) === "ignore") return state;
+      return { ...state, userConversations: { ...state.userConversations, [action.conversation.id]: action.conversation }, resyncConversationIds: state.resyncConversationIds.filter((id) => id !== action.conversation.id) };
+    }
     case "connection":
       return { ...state, connection: action.status };
     case "ready":
@@ -534,12 +575,18 @@ export function reduceChatClientState(
       };
     }
     case "workspaces": {
+      const allowed = new Set(action.workspaces.map((workspace) => workspace.id));
+      const removed = new Set(Object.values(state.conversations).filter((projection) => !allowed.has(projection.conversation.workspaceId)).map((projection) => projection.conversation.id));
+      const conversations = Object.fromEntries(Object.entries(state.conversations).filter(([id]) => !removed.has(id)));
+      const drafts = Object.fromEntries(Object.entries(state.drafts).filter(([id]) => !removed.has(id)));
+      const resyncConversationIds = state.resyncConversationIds.filter((id) => !removed.has(id));
       const selectedStillExists = state.selectedWorkspaceId === null ||
         action.workspaces.some((workspace) => workspace.id === state.selectedWorkspaceId);
       if (!selectedStillExists) {
         return {
           ...state,
           workspaces: [...action.workspaces],
+          conversations, drafts, resyncConversationIds,
           selectedWorkspaceId: null,
           selectedConversationId: null,
           historyWorkspaceId: null,
@@ -549,7 +596,7 @@ export function reduceChatClientState(
           lastError: state.lastError === state.historyError ? null : state.lastError,
         };
       }
-      return { ...state, workspaces: [...action.workspaces] };
+      return { ...state, workspaces: [...action.workspaces], conversations, drafts, resyncConversationIds };
     }
     case "workspace.select":
       if (action.workspaceId === state.selectedWorkspaceId) return state;
@@ -559,6 +606,7 @@ export function reduceChatClientState(
         selectedConversationId: null,
         historyWorkspaceId: null,
         history: [],
+        userHistory: [],
         pendingHistoryWorkspaceId: null,
         historyError: null,
         lastError: null,
@@ -649,6 +697,13 @@ export function reduceChatClientState(
       });
     }
     case "event": {
+      const user = state.userConversations[action.event.conversationId];
+      if (user !== undefined && user.workspaceId === action.event.workspaceId) {
+        const decision = decideEventRevision(user.revision, action.event.revision);
+        if (decision === "ignore") return state;
+        if (decision === "resync") return requestResync(state, user.id);
+        return { ...state, userConversations: { ...state.userConversations, [user.id]: applyConversationEvent(user, action.event) } };
+      }
       const current = state.conversations[action.event.conversationId];
       if (
         current === undefined ||
@@ -686,7 +741,8 @@ export function reduceChatClientState(
       return replaceConversation(state, { ...current, networkBlocked: [] });
     }
     case "conversation.closed": {
-      if (state.conversations[action.conversationId] === undefined) return state;
+      const { [action.conversationId]: _userClosed, ...userConversations } = state.userConversations;
+      if (state.conversations[action.conversationId] === undefined) return { ...state, userConversations };
       const { [action.conversationId]: _closed, ...conversations } = state.conversations;
       return {
         ...state,
@@ -697,6 +753,7 @@ export function reduceChatClientState(
       };
     }
     case "conversation.deleted": {
+      const { [action.conversationId]: _userDeleted, ...userConversations } = state.userConversations;
       const { [action.conversationId]: _deleted, ...conversations } = state.conversations;
       const { [action.conversationId]: _draft, ...drafts } = state.drafts;
       return {
@@ -704,6 +761,8 @@ export function reduceChatClientState(
         conversations,
         drafts,
         history: state.history.filter((item) => item.id !== action.conversationId),
+        userHistory: state.userHistory.filter((item) => item.id !== action.conversationId),
+        userConversations,
         selectedConversationId: state.selectedConversationId === action.conversationId
           ? null
           : state.selectedConversationId,

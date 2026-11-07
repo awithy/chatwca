@@ -13,6 +13,7 @@ import { AuthorizationService } from "../../src/server/auth/authorization.js";
 import { RewindCommandExecutor } from "../../src/server/auth/rewind-command.js";
 import { CommandAuthorization } from "../../src/server/auth/commands.js";
 import { AuthorizedOutbound } from "../../src/server/auth/outbound.js";
+import { RoleProjections } from "../../src/server/auth/projections.js";
 import { SESSION_LIFETIME_MS, SessionService } from "../../src/server/auth/sessions.js";
 import { ConversationRegistry, type ConversationOperationGuard } from "../../src/server/conversation-registry.js";
 import { openDatabase } from "../../src/server/database.js";
@@ -107,6 +108,7 @@ async function setup(maxLiveConversations = 10) {
   const sandboxReady = vi.fn(() => true);
   const authorization = new AuthorizationService({ accounts, sessions, memberships, workspaces, registry, history, sandboxReady });
   cleanups.push(() => authorization.dispose());
+  const projections = new RoleProjections({ authorization, workspaces, config: () => { throw new Error("unused config projection"); } });
   const commands = new CommandAuthorization({ authorization, registry });
   const executor = new RewindCommandExecutor({ commands, registry, history, workspaces });
   const manager = SessionManager.create(one.path, workspaces.requireAvailable(one.id).sessionDirectory!);
@@ -127,7 +129,7 @@ async function setup(maxLiveConversations = 10) {
     return { socket, delivery };
   };
   return { root, sessions, alice, bob, admin, workspaces, one, two, memberships, sandboxReady, authorization,
-    commands, executor, registry, factory, refreshHistory, listenerErrors, history, manager, sessionFile, conversationId, source, entryId, fork, run, client,
+    commands, executor, registry, factory, refreshHistory, listenerErrors, history, projections, manager, sessionFile, conversationId, source, entryId, fork, run, client,
     revokeRegrant: () => { memberships.replace(one.id, []); memberships.replace(one.id, [ALICE]); },
     expire: () => { now += SESSION_LIFETIME_MS; },
   };
@@ -466,18 +468,32 @@ describe("RewindCommandExecutor", () => {
     expect(s.registry.records[0]!.runtime.disposed).toBe(false);
   });
 
-  it("prunes blocked state/history results without cancelling shared work", async () => {
+  it.each(["unchanged", "revoke-regrant", "source-replacement", "fork-replacement"])("guards projected blocked state/history results after %s without cancelling shared work", async (change) => {
     vi.useFakeTimers();
     const s = await setup();
     const result = await s.run();
+    const state = s.projections.state(s.alice.session.id, result);
+    const historySource = { response: { type: "history" as const, workspaceId: s.one.id, conversations: [...result.history] }, recheck: result.recheck };
+    const history = s.projections.history(s.alice.session.id, historySource);
     const { socket, delivery } = s.client();
-    const audience = { kind: "workspace" as const, workspaceId: s.one.id, recheck: result.recheck };
-    expect(delivery.send(result.response, audience)).toBe(true);
-    expect(delivery.send({ type: "history", workspaceId: s.one.id, conversations: [...result.history] }, audience)).toBe(true);
-    s.revokeRegrant(); socket.bufferedAmount = 0;
+    const stateAudience = { kind: "workspace" as const, workspaceId: s.one.id, recheck: state.recheck };
+    const historyAudience = { kind: "workspace" as const, workspaceId: s.one.id, recheck: history.recheck };
+    expect(state.response.type).toBe("user.state");
+    expect(history.response.type).toBe("user.history");
+    expect(delivery.send(result.response, { ...stateAudience, recheck: result.recheck })).toBe(false);
+    expect(delivery.send(historySource.response, { ...historyAudience, recheck: result.recheck })).toBe(false);
+    expect(delivery.send(state.response, stateAudience)).toBe(true);
+    expect(delivery.send(history.response, historyAudience)).toBe(true);
+    expect(delivery.queuedBytes).toBeGreaterThan(0);
+    if (change === "revoke-regrant") s.revokeRegrant();
+    if (change === "source-replacement") s.source.sessionFile += ".replacement";
+    if (change === "fork-replacement") s.registry.get(result.response.conversation.id)!.sessionFile += ".replacement";
+    socket.bufferedAmount = 0;
     await vi.advanceTimersByTimeAsync(25);
-    expect(socket.sent).toEqual([]);
-    expect(delivery.send(result.response, audience)).toBe(false);
+    expect(delivery.queuedBytes).toBe(0);
+    expect(socket.sent).toEqual(change === "unchanged" ? [state.response, history.response] : []);
+    expect(delivery.send(state.response, stateAudience)).toBe(change === "unchanged");
+    expect(delivery.send(history.response, historyAudience)).toBe(change === "unchanged");
     expect(s.registry.records[0]!.runtime.disposed).toBe(false);
   });
 

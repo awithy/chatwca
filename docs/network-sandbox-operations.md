@@ -2,11 +2,11 @@
 
 Managed egress is an optional extension of the Bubblewrap workspace sandbox. It is **disabled by default**. Enabling it is a disclosure decision: a tool can transmit any workspace content it can read to an allowed destination. The parent/model-provider path is separate and remains outside the worker namespace.
 
-See [`bubblewrap-operations.md`](bubblewrap-operations.md) for the base sandbox host and workspace requirements. This runbook covers the native helper and conversation-owned policy proxies.
+See [`bubblewrap-operations.md`](bubblewrap-operations.md) for the base sandbox requirements and [auth operations](auth-operations.md) for mandatory accounts/origin, HTTP/WS/mTLS, memberships and recovery. Only authenticated admins configure network grants; ordinary users require assigned usable sandboxed workspaces. This runbook covers native helpers/policy proxies, not multi-user release approval.
 
 ## Requirements and build
 
-Supported production targets are Linux x86-64 (`x64`) and arm64 (`arm64`) with:
+The supported production target is Linux x86-64 (`x64`), with:
 
 - the Bubblewrap requirements in the base runbook;
 - a kernel with user/network namespaces, capabilities, `NoNewPrivs`, seccomp filter support, and `SCM_RIGHTS`;
@@ -22,7 +22,7 @@ npm run test:native:architectures
 npm run build
 ```
 
-`npm run build:network-helper` compiles with `--release --locked`, writes `dist/native/<arch>/chatwca-network-helper` mode `0500`, and creates `network-helper-manifest.json` with protocol/build versions, architecture, and SHA-256. `npm run build` includes this step. Release CI builds and tests each artifact on its native architecture.
+`npm run build:network-helper` compiles with `--release --locked`, writes `dist/native/<arch>/chatwca-network-helper` mode `0500`, and creates `network-helper-manifest.json` with protocol/build versions, architecture, and SHA-256. `npm run build` includes this step. Release acceptance must build/install/test on Linux x86-64. ARM64 is outside the supported deployment scope; existing cross-architecture policy checks are optional compatibility evidence, not a release gate.
 
 ## Helper installation and integrity
 
@@ -69,12 +69,12 @@ Leave `CHATWCA_NETWORK_POLICY_SETS` completely unset to synthesize `default` fro
 
 Rollout procedure:
 
-1. Back up data and record the current disabled configuration.
+1. Take the [complete stopped-state backup](auth-operations.md#migration-backup-restore-and-rollback), including accounts/configuration/Pi stores, and record the current disabled policy.
 2. Build/install and independently hash-check the helper.
 3. Run all release gates, including `npm run test:sandbox-real`, directly as the service user.
 4. Validate the unit with `systemd-analyze verify systemd/chatwca.service` and run the real suite under the exact service properties (command below).
 5. Set mode to `optional` and restart. Startup must complete the isolated and managed functional probes before the HTTP listener binds.
-6. Confirm `/api/config` reports managed mode `optional`, the ordered named-set IDs/labels/normalized patterns/ports, global ceiling, and `functionalProbeSucceeded: true`; it must not expose helper/socket paths, resolved IPs, compiled internals, or diagnostics.
+6. Log in as admin; confirm `/api/config` returns role `admin` and `config.managedEgress` reports mode `optional`, intended ordered set IDs/labels/patterns/ports, global ceiling and `functionalProbeSucceeded: true`. No role receives helper/socket paths, resolved IPs or compiled internals; users do not receive the admin policy/catalog payload.
 7. Opt in one non-sensitive workspace, select the intended named set, and confirm its immutable **Sandboxed · Managed egress** badge, effective set, and policy disclosure before expanding gradually.
 
 Restore a production-shaped database to staging before rollout. Schema v5 migration is transactional and creates no helper/proxy resources: v1–v3 workspaces first retain the established `isolated` network migration, and every v1–v4 workspace receives `network_policy_set_id=default`. Verify row counts, stored network policies, `default` on every row, and unchanged IDs/paths/timestamps before enabling managed egress.
@@ -86,7 +86,7 @@ Configuration is parsed only at process startup; there is no hot reload. Each ac
 Use this staged procedure instead of editing or removing a set in place:
 
 1. Add the replacement set and every required exact ceiling member, keeping the old set, then restart and require startup/probe success.
-2. Inspect `/api/config`; verify only the intended grants and no private server fields.
+2. Inspect the authenticated admin `/api/config` envelope (`config.managedEgress`); verify only intended grants and no private server fields.
 3. Close all live conversations in each affected workspace. Select the replacement in the workspace modal, accept the network-exposure disclosure, and open a test conversation.
 4. Verify audit records use the new `policySetId`, expected grants work, cross-set destinations are denied, and Workspace Info shows the stored/effective set.
 5. Verify no workspace still stores the retiring ID. Back up the SQLite data directory using the documented procedure.
@@ -166,7 +166,7 @@ Preserve only redacted policy records and versions needed for the incident. Rota
 Rollback is fail-closed:
 
 1. Set `CHATWCA_MANAGED_EGRESS_MODE=disabled`.
-2. Restart the service and verify `/api/config` exposes only `isolated` as selectable.
+2. Restart the service, log in again (old sessions are discarded), and verify the admin `/api/config` envelope exposes only `isolated` as selectable.
 3. Existing workspaces stored as `managed-egress` become unusable with `managed_egress_disabled`; their network type and selected set ID are **not** silently changed.
 4. After closing live conversations, explicitly change affected workspaces to `isolated` if continued use is required.
 5. Confirm no helper/bridge process, proxy socket, active connection, or runtime directory remains.

@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { openConversationActions } from "./helpers.js";
+import { orphanGeneratedJobConversation } from "./legacy-storage.js";
 
 async function openJobs(page: import("@playwright/test").Page): Promise<void> {
   await page.goto("/");
@@ -16,6 +17,7 @@ async function createJob(
   await page.getByRole("button", { name: "New job" }).click();
   const form = page.getByRole("form", { name: "Create job" });
   await form.getByLabel("Name").fill(name);
+  await form.getByLabel("Workspace", { exact: true }).selectOption({ label: "Browser workspace" });
   await form.getByLabel("Saved prompt").fill(`Prompt for ${name}`);
   if (options.daily === true) {
     await form.getByRole("button", { name: "Daily", exact: true }).click();
@@ -119,6 +121,9 @@ test("missing generated sessions show a stable fallback and row actions enable, 
   await edit.getByRole("button", { name: "Save changes" }).click();
   row = page.locator("tr").filter({ hasText: `${name} updated` });
   await row.getByRole("button", { name: "Run now" }).click();
+  // Wait for actual native runtime attachment, then seed the persisted orphan
+  // fault. A transient queued run with no session is not missing-file evidence.
+  await expect.poll(() => orphanGeneratedJobConversation(`${name} updated`)).toBe(true);
   await row.getByRole("button", { name: "View runs" }).click();
   const dialog = page.getByRole("dialog", { name: "Run history" });
   await dialog.getByRole("button", { name: /Running/ }).first().click();

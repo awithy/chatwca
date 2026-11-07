@@ -67,7 +67,7 @@ A user can therefore delete another member's conversation in an assigned workspa
 2. An admin can access every workspace without explicit membership.
 3. A user can access a workspace only when assigned and its effective security profile is sandboxed. An unavailable sandbox never falls back to unrestricted tools.
 4. Clients never choose the principal, role, author, or authorization scope used by the server.
-5. Authorization is checked before protected reads or side effects, again after relevant asynchronous waits, and before results/events are delivered.
+5. Authorization is checked before protected reads or side effects, again after relevant asynchronous waits, and before results/events are delivered. For `prompt.submit`, `prompt.steer`, and `prompt.followUp`, the final original-receipt check and synchronous handoff to Pi admit the submission as shared work (§9.4); SDK-internal waits and queue consumption do not reauthorize the originating session. Non-prompt action/read/delivery boundaries are unchanged.
 6. Every outbound message has an explicit audience: authenticated clients, admins, an authorized workspace, or an authorized request recipient. Unknown message types are not broadcast by default.
 7. Search authorization limits retrieval before excerpts reach rerankers or response serialization.
 8. Agent history tools are bound to the conversation's own workspace, including in conversations operated by admins.
@@ -271,7 +271,7 @@ Install authentication before protected routes in `src/server/index.ts`. Authori
 
 Authenticate the cookie during the HTTP upgrade, before `handleUpgrade`. Retain the current same-origin protection using the deployment's configured origin. Bind each socket to a server session; never put session tokens in URLs or accept a client-supplied principal in commands.
 
-Pass an authenticated authorization context into command dispatch. Check every command, including history listing, state retrieval, close, deletion, queued prompt commands, and job reads. Revalidate session/access after asynchronous boundaries before protected mutation or delivery. Existing per-socket command ordering is not sufficient for cross-socket membership races.
+Pass an authenticated authorization context into command dispatch. Check every command, including history listing, state retrieval, close, deletion, queued prompt commands, and job reads. Revalidate session/access after asynchronous boundaries before protected mutation or delivery, except that prompt execution becomes shared work at the synchronous Pi handoff defined in §9.4, not at completion of SDK preparation or queue insertion. Existing per-socket command ordering is not sufficient for cross-socket membership races.
 
 Replace unqualified broadcasting with explicit audience selection:
 
@@ -293,9 +293,19 @@ After a membership transaction commits:
 4. Suppress any in-flight results whose access is no longer valid.
 5. Clear affected browser state and return the user to an accessible workspace or an empty-state screen.
 
-No new protected side effect is admitted after revocation wins the authorization race. Work admitted before revocation, including queued prompts, may finish and persist; other authorized members can still observe it. Do not globally abort shared work. For responses spanning several workspaces, conservatively discard/retry if the caller's authorization generation changed during the request.
+No new unadmitted protected action is authorized after revocation wins the authorization race. Prompt work handed to Pi before revocation may continue preparing, first enter a native queue, begin a provider call, and persist after revocation; this is the explicit product tradeoff in §9.4, not a security failure. Other authorized members can still observe it. Do not globally abort shared work. For responses spanning several workspaces, conservatively discard/retry if the caller's authorization generation changed during the request.
 
 The browser clearing state is a usability measure, not a security guarantee. A former member may retain screenshots, downloads, browser memory, or transcripts already received.
+
+### 9.4 Prompt admission at server handoff
+
+For `prompt.submit`, `prompt.steer`, and `prompt.followUp`, admission is the server's final authorization check followed synchronously by invocation of Pi for that submission. After any server-side waiting or validation, check the genuine original session/workspace receipt and exact live-runtime, busy-state, job-ownership, and fork-reservation authority immediately before handoff. No asynchronous gap is allowed between that check and invocation. Merely receiving/decoding a request, admitting it to command dispatch, or waiting in a server/socket queue is not acceptance as shared prompt work. A later revoke/regrant cannot validate an old receipt.
+
+Freeze the server submission ID and author snapshot at handoff and retain them through SDK preparation and exact-object/native-entry-ID correlation. Admission is not an acknowledgement, successful preflight, successful persistence, or whole-run completion. `preflightResult` is a native disposition callback, not an authorization hook.
+
+Once handed off, Pi may perform input/image preparation, compaction, extension preparation, queue insertion/consumption, and model/tool execution even if membership or session is revoked, logout/expiry occurs, or the socket disappears during an SDK await. Do not reauthorize the originating session inside admitted Pi execution or at queue consumption, or require a new grant/author later. Subsequent new submissions not yet handed off must be denied under the original checks. This does not force malformed, preflight-failed, or cancelled work to succeed: retain native failures and explicit allowed abort/clear/close/shutdown, ownership, busy-state, and lifecycle rules.
+
+Requester delivery remains separate: original checks must suppress stale acknowledgements, results, frames, images, and search bytes. Independently shared events go only to recipients with current authorization, so remaining members can observe admitted work without inheriting its submitter's session. Attribution setup, metadata-before-attributed-publication, fault handling, cleanup, crash-gap `unknown`, fork re-materialization, and native JSONL requirements remain unchanged. An SDK patch or private admission hook is not required merely to enforce revocation under this policy; exact correlation and fault-safe adapter integration still require proof.
 
 ## 10. Search and agent history tools
 
@@ -335,7 +345,7 @@ type MessageAuthor =
 
 For users, `username` is a submission-time snapshot. For jobs, `jobName` is the dispatch-time snapshot. Roles are not persisted as author labels because roles can change. Assistant messages retain their assistant label.
 
-Attribution covers ordinary prompts, images-only prompts, steering messages, and follow-ups. The server constructs author data when admitting the submission. Client command schemas must reject author fields rather than silently trusting them. Pending queue representations should carry the same author when shown in the UI.
+Attribution covers ordinary prompts, images-only prompts, steering messages, and follow-ups. The server constructs and freezes author data and the submission ID at the synchronous Pi handoff (§9.4), before SDK-internal preparation or queue insertion; later consumption never acquires a new author or session grant. Client command schemas must reject author fields rather than silently trusting them. Pending queue representations should carry the same author when shown in the UI.
 
 ### 11.2 Storage
 
@@ -347,7 +357,7 @@ Pi's supported `SessionManager.appendCustomEntry` provides a storage primitive, 
 
 ### 11.3 Submission-to-message correlation
 
-Give each accepted submission a unique server ID and preserve its author through prompt acceptance and queue consumption. Associate that submission with the exact persisted Pi message entry ID before publishing an attributed message. Reject/fail a submission whose required attribution setup cannot be established; do not knowingly accept unattributed new application messages.
+Give each handed-off submission a unique server ID and preserve its frozen author through SDK preparation, queue insertion, and consumption without originating-session reauthorization. Associate that submission with the exact persisted Pi message entry ID before publishing an attributed message. Reject/fail a submission whose required attribution setup cannot be established; do not knowingly accept unattributed new application messages.
 
 Never match by text, timestamp, or “current user.” Two users may send identical prompts, steering can overtake a follow-up, and queue consumption can occur after the originating socket disappears. An adapter must track exact SDK message identity or an equivalent explicit correlation token across queue consumption and persistence, with separate steering/follow-up ordering and cancellation cleanup. Do not inject correlation markers into model-visible content.
 
@@ -418,7 +428,7 @@ The account JSON is now part of the backup set. Login sessions are intentionally
 2. **HTTP and transport boundary:** login/session/logout routes, CSRF/origin checks, protected route middleware, authenticated WebSocket upgrade, session expiry and socket teardown.
 3. **RBAC dispatch and delivery:** command checks, trusted object ownership, per-role config/workspace projections, audience-aware broadcasts/outbound queues, membership commands, revocation behavior, and admin-only jobs.
 4. **Scoped search:** trusted retrieval scope, scoped read/status/cursors, reranking constraints, and workspace-bound agent tools/descriptions.
-5. **Attribution adapter:** characterize pinned Pi acceptance/queue/persistence/fork behavior with tests; implement correlation and native custom metadata, then wire serialization, normalized events, queues, and job dispatch. Avoid a broad SDK upgrade as an implicit prerequisite; if the pinned SDK lacks a reliable seam, isolate the required compatibility change and prove it with smoke tests.
+5. **Attribution adapter:** characterize pinned Pi preparation/queue/persistence/fork behavior with tests; implement exact correlation and native custom metadata, then wire serialization, normalized events, queues, and job dispatch. Prove the application's synchronous handoff boundary and before/after-handoff races. The known lateness of `preflightResult` is not an admission blocker under §9.4. No SDK patch/private admission hook is required merely for revocation; avoid a broad SDK upgrade or speculative compatibility framework. Any actual missing attribution/failure-handling seam must be identified and narrowly proven.
 6. **Browser integration:** authentication shell, logout/expiry handling, role-aware navigation, admin membership editor, shared-action warnings, and author labels.
 7. **Release/docs:** adversarial integration/browser tests, real sandbox checks, deployment examples, migration instructions, and complete release gates.
 
@@ -453,11 +463,12 @@ No production path or test-only route may introduce a deployable anonymous-admin
 ### 16.3 Revocation and asynchronous races
 
 - Revocation takes effect on every device/session, removes subscriptions, and clears affected browser state.
-- Commands waiting in a socket queue are reauthorized before execution.
+- Commands waiting in a server/socket queue are not yet admitted shared prompt work. Revoke/regrant, logout/expiry, runtime replacement, job ownership, or fork reservation changes during server-side waits/validation prevent a stale prompt handoff; no prompt queue entry, user append, or provider call results. The final original-receipt check and Pi invocation have no asynchronous gap.
 - In-flight history/image/search responses and buffered outbound events do not leak data after access is revoked.
 - A concurrent search cannot send newly unauthorized candidates to reranking once revocation is observed; responses are suppressed if access changes during reranking.
-- Already-admitted runs and queued prompts continue for remaining authorized members, without inheriting another person's identity.
-- Logout/expiry suppresses later delivery without cancelling shared server work.
+- Revoke membership/session or lose the socket during actual SDK input/image, compaction, or extension preparation after handoff: admitted ordinary/images-only/steer/follow-up work may first enter a Pi queue or begin a provider call after revocation, subject to native failure/cancellation rules. This permitted continuation is not a security failure.
+- Exercise revocation both before native queue insertion (but after handoff) and before consumption: input retains the handoff submission ID/author, with no originating-session reauthorization. Remaining authorized peers receive shared events under current recipient checks; the stale requester gets no ack/result/frame/image/search bytes. New unhanded submissions are denied.
+- Logout/expiry suppresses later delivery without cancelling admitted shared server work. Failed preflight, explicit abort/clear/close/shutdown, persistence faults, and cleanup retain their own semantics; admission alone is not success.
 
 ### 16.4 Search and attribution
 
@@ -473,7 +484,7 @@ No production path or test-only route may introduce a deployable anonymous-admin
 
 Add focused unit tests for account validation, session clocks, password admission limits, policy decisions, membership transactions, author correlation, and metadata parsing. Add real HTTP/WebSocket integration tests for authentication, origin handling, every command family, filtered broadcasts, revoked buffers, image access, and forged IDs. Add browser tests for login/logout, role-specific navigation, membership editing/revocation, shared deletions, and author labels.
 
-Use SDK smoke tests for persistence/queue/fork attribution and real sandbox tests for protected paths and ordinary-user runtime admission. Exercise optional search tests against a disposable pgvector database. Run the existing typecheck/build/unit/integration/browser/SDK/native/sandbox release gates as applicable before release.
+Use SDK smoke tests for preparation/queue/fork characterization and attribution, plus integrated TDD races denying before handoff and allowing revocation during actual SDK preparation and later queue insertion/consumption, with peer delivery and stale-requester suppression. Existing characterization is not proof that this adapter integration is implemented. Use real sandbox tests for protected paths and ordinary-user runtime admission. Exercise optional search tests against a disposable pgvector database. Run the existing typecheck/build/unit/integration/browser/SDK/native/sandbox release gates as applicable before release.
 
 ## 17. Final design decisions
 

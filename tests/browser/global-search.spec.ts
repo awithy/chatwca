@@ -15,8 +15,8 @@ function response(text = "<script>alert('not html')</script>\n**plain text**", s
 async function enable(page: Page, readStatus: () => SearchStatus = () => status(), rerankAvailable = false): Promise<void> {
   await page.route("**/api/config", async (route) => {
     const actual = await route.fetch();
-    const config = await actual.json() as Record<string, unknown>;
-    await route.fulfill({ json: { ...config, search: { mode: "optional", state: "initializing", available: false, rerankAvailable } } });
+    const envelope = await actual.json() as { role: "admin"; config: Record<string, unknown> };
+    await route.fulfill({ json: { ...envelope, config: { ...envelope.config, search: { mode: "optional", state: "initializing", available: false, rerankAvailable } } } });
   });
   await page.route("**/api/search/status", (route) => route.fulfill({ json: readStatus() }));
 }

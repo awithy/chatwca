@@ -225,8 +225,8 @@ describe("PiEventNormalizer", () => {
       {
         type: "conversation.queue",
         payload: {
-          steering: [{ text: "now", imageCount: 0 }],
-          followUp: [{ text: "later", imageCount: 0 }],
+          steering: [{ text: "now", imageCount: 0, author: { kind: "unknown" } }],
+          followUp: [{ text: "later", imageCount: 0, author: { kind: "unknown" } }],
         },
       },
       {

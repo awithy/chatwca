@@ -156,7 +156,13 @@ export class AuthorizationService {
     readonly policy: RuntimeWorkspacePolicy;
   }> {
     const access = this.requireWorkspaceAccess(sessionId, workspaceId);
-    const policy = await this.#options.workspaces.requireUsable(workspaceId);
+    let policy: RuntimeWorkspacePolicy;
+    try {
+      policy = await this.#options.workspaces.requireUsable(workspaceId, { recheck: () => this.recheck(access) });
+    } catch (error) {
+      this.recheck(access);
+      throw error;
+    }
     this.recheck(access);
     if (policy.workspaceId !== workspaceId ||
       (access.principal.role !== "admin" && policy.securityProfile !== "workspace-sandboxed")) {

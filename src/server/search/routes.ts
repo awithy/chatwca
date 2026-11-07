@@ -1,8 +1,10 @@
 import express, { type Express, type Request, type Response } from "express";
-import { hasAllowedWebSocketOrigin } from "../websocket-boundary.js";
-import type { SearchResponse } from "../../shared/search.js";
-import { SearchQueryError, type SearchQueryErrorCode } from "./errors.js";
-import { MAX_SEARCH_RESPONSE_BYTES } from "./query.js";
+import { AppError, ERROR_CODES } from "../../shared/errors.js";
+import type { AuthorizationService } from "../auth/authorization.js";
+import { AuthTransportError, type AuthTransport } from "../auth/transport.js";
+import { ConversationReadError, SearchQueryError, type SearchQueryErrorCode } from "./errors.js";
+import type { BrowserConversationHistory, BrowserSearchResult } from "./browser-service.js";
+import { validateConversationReadRequest } from "./read-page.js";
 import type { SearchServicePort } from "./service.js";
 
 function body(value: unknown, keys: readonly string[]): Record<string, unknown> {
@@ -19,51 +21,95 @@ function failure(response: Response, code: SearchQueryErrorCode): void {
     code === "search_busy" ? 429 : code === "search_timeout" ? 504 : 503;
   response.status(status).json({ error: { code } });
 }
+function safeFailure(response: Response, error: unknown): void {
+  if (error instanceof AuthTransportError) { response.status(error.status).json({ error: { code: error.code } }); return; }
+  if (error instanceof AppError && [ERROR_CODES.AUTHENTICATION_REQUIRED, ERROR_CODES.FORBIDDEN, ERROR_CODES.ACCESS_CHANGED].some((code) => code === error.code)) {
+    response.status(error.code === ERROR_CODES.AUTHENTICATION_REQUIRED ? 401 : 403).json({ error: { code: error.code } }); return;
+  }
+  if (error instanceof ConversationReadError) {
+    response.status(error.code === "conversation_not_indexed" || error.code === "conversation_entry_not_indexed" ? 404 : 400).json({ error: { code: error.code } }); return;
+  }
+  failure(response, error instanceof SearchQueryError ? error.code : "search_database_unavailable");
+}
 
-/** Same trusted-client/same-authority conventions as WS; direct clients without Origin remain supported. */
-export function mountSearchRoutes(app: Express, service: SearchServicePort, accepting: () => boolean): void {
+/** Required authenticated adapter: never expose the raw global retrieval service. */
+export function mountSearchRoutes(
+  app: Express,
+  browser: BrowserConversationHistory,
+  transport: AuthTransport,
+  authorization: AuthorizationService,
+  service: SearchServicePort,
+  accepting: () => boolean,
+): void {
   const router = express.Router();
   router.use((request, response, next) => {
     response.set({ "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" });
-    if (!accepting()) { failure(response, "search_cancelled"); return; }
-    if (!hasAllowedWebSocketOrigin(request) || request.headers["sec-fetch-site"] === "cross-site") { response.status(403).json({ error: { code: "search_origin_rejected" } }); return; }
-    next();
+    try {
+      transport.requireRequestSession(request);
+      if (!accepting()) { failure(response, "search_cancelled"); return; }
+      next();
+    } catch (error) { safeFailure(response, error); }
   });
-  router.use(express.json({ limit: "32kb", strict: true, type: "application/json" }));
-  const run = async (request: Request, response: Response, action: (signal: AbortSignal) => Promise<unknown>): Promise<void> => {
+  router.use(express.json({ limit: "32kb", strict: true, inflate: false, type: "application/json" }));
+  const run = async (request: Request, response: Response,
+    action: (sessionId: string, signal: AbortSignal) => Promise<BrowserSearchResult<unknown>>): Promise<void> => {
     const controller = new AbortController();
     const abort = (): void => { if (!response.writableEnded) controller.abort(); };
     request.once("aborted", abort); response.once("close", abort);
+    let originalRecheck: (() => void) | undefined;
     try {
-      const result = await action(controller.signal);
-      if (!controller.signal.aborted && !response.destroyed) response.json(result);
+      const session = transport.requireRequestSession(request);
+      // Retain the original collection even when parsing/adapter/IO fails.
+      const access = authorization.requireWorkspaceListAccess(session.id);
+      originalRecheck = () => { transport.requireRequestSession(request); authorization.recheckWorkspaceList(access); };
+      const result = await action(session.id, controller.signal);
+      if (!controller.signal.aborted && !response.destroyed) {
+        originalRecheck();
+        result.recheck();
+        response.json(result.response);
+      }
     } catch (error) {
-      if (!controller.signal.aborted && !response.destroyed) failure(response, error instanceof SearchQueryError ? error.code : "search_database_unavailable");
+      if (!controller.signal.aborted && !response.destroyed) {
+        try { transport.requireRequestSession(request); originalRecheck?.(); }
+        catch (changed) { error = changed; }
+        safeFailure(response, error);
+      }
     } finally { request.off("aborted", abort); response.off("close", abort); }
   };
-  router.get("/status", (request, response) => run(request, response, (signal) => service.status({ signal })));
-  router.post("/", (request, response) => run(request, response, async (signal) => {
+  router.get("/status", (request, response) => run(request, response, (sessionId, signal) => browser.status(sessionId, { signal })));
+  router.post("/", (request, response) => run(request, response, (sessionId, signal) => {
     const input = body(request.body, ["query", "workspaceId", "limit", "rerank"]);
     if (typeof input.query !== "string" || (input.limit !== undefined && (typeof input.limit !== "number" || !Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 20)) ||
         (input.rerank !== undefined && typeof input.rerank !== "boolean")) throw new SearchQueryError("search_query_invalid");
-    const result = await service.search({ query: input.query, workspaceId: workspace(input.workspaceId), ...(input.limit === undefined ? {} : { limit: input.limit as number }),
+    return browser.search(sessionId, { query: input.query, workspaceId: workspace(input.workspaceId), ...(input.limit === undefined ? {} : { limit: input.limit as number }),
       rerank: input.rerank !== false }, { signal });
-    const responseBody = { ...result, freshness: service.freshness() } satisfies SearchResponse;
-    // Account for added status/feature metadata in the same hard public response bound.
-    const results = [...result.results]; responseBody.results = results;
-    while (Buffer.byteLength(JSON.stringify(responseBody)) > MAX_SEARCH_RESPONSE_BYTES && results.length) results.pop();
-    return responseBody;
   }));
+  router.post("/read", (request, response) => run(request, response, (sessionId, signal) =>
+    browser.read(sessionId, validateConversationReadRequest(request.body), { signal })));
   for (const action of ["refresh", "rebuild"] as const) {
     router.post(`/${action}`, (request, response) => {
+      let recheck: (() => void) | undefined;
       try {
+        const session = transport.requireRequestSession(request);
+        recheck = () => { transport.requireRequestSession(request); authorization.requireAdmin(session.id); };
+        recheck();
         const input = body(request.body, ["workspaceId"]);
-        service.requestRefresh({ workspaceId: workspace(input.workspaceId), rebuild: action === "rebuild" });
+        const refresh = { workspaceId: workspace(input.workspaceId), rebuild: action === "rebuild" };
+        // No await between final admin check and shared indexer admission.
+        recheck();
+        service.requestRefresh(refresh);
+        recheck();
         response.status(202).json({ accepted: true });
-      } catch (error) { failure(response, error instanceof SearchQueryError ? error.code : "search_database_unavailable"); }
+      } catch (error) {
+        try { transport.requireRequestSession(request); recheck?.(); } catch (changed) { error = changed; }
+        safeFailure(response, error);
+      }
     });
   }
-  // Body-parser diagnostics may include source input. Never use Express's default diagnostic response here.
-  router.use((_error: unknown, _request: Request, response: Response, _next: express.NextFunction) => failure(response, "search_query_invalid"));
+  // Parser diagnostics can include source input; never use Express's HTML handler.
+  router.use((_error: unknown, request: Request, response: Response, _next: express.NextFunction) => {
+    try { transport.requireRequestSession(request); failure(response, "search_query_invalid"); }
+    catch (error) { safeFailure(response, error); }
+  });
   app.use("/api/search", router);
 }

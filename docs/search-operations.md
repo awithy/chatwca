@@ -1,11 +1,14 @@
 # Conversation search: operations and provisioning
 
-> **Architecture:** [search-design.md](search-design.md) describes the single-user
-> implementation: one serialized indexer, cached local search and optional Pi reranking.
-> Stale cached results are accepted; no membership recovery barrier is required.
-> Retired authority/ticket/workspace-preparation modules and obsolete tests have been
-> removed. This workstation's approved rollout is live and verified, including
-> real-history search/navigation and Pi reranking. See `../checkpoint.md` for status.
+> **Architecture and security:** one serialized indexer, cached local search and
+> optional Pi reranking remain; cached content may be stale, but **authorization may
+> not be stale**. Authenticated browser requests use the current caller's workspace
+> scope before retrieval/reranking and original receipts at final delivery. Agent
+> history tools are bound to their runtime workspace. The older single-user trust
+> assumptions in [search-design.md](search-design.md) are superseded by the
+> [auth runbook](auth-operations.md) and [security design](../design.md).
+> Historical search deployment results below are not approval for the breaking
+> multi-user cutover; see `../checkpoint.md` for current gates.
 
 **Implementation state:** configuration/schema/migrations, read-only source/chunk
 and bounded Ollama/signature adapters, plus atomic document/checkpoint repository
@@ -36,7 +39,8 @@ on PostgreSQL or Ollama, and refresh errors never fail the completed source oper
 Shutdown seals search admission and cancels queries/indexing before SQLite teardown;
 pool closure shares the existing server grace deadline.
 
-`/api/config.search` contains only `mode`, `state`, `available` and `rerankAvailable`.
+Authenticated `/api/config` returns `{role, config}`; `config.search` contains only
+`mode`, `state`, `available` and `rerankAvailable`.
 States are disabled/initializing/ready/unavailable/closed. Reranking availability reflects
 only the configured native OpenAI/OpenAI-Codex model and local Pi auth snapshot; it is
 not a remote health probe. Initialization/closed/disabled capability is false.
@@ -47,12 +51,16 @@ compatibility, not a successful reconciliation pass.
 | Route | JSON request / response |
 |---|---|
 | `POST /api/search` | `{ "query": "past decision", "workspaceId": null, "limit": 10, "rerank": false }`; grouped excerpts plus cached/mode/warnings, compact freshness and requested/applied/reason rerank metadata |
-| `GET /api/search/status` | availability, current registered/revision-filtered total document/chunk counts (null on dependency failure), compact freshness and bounded worker progress/errors |
-| `POST /api/search/refresh` | `{ "workspaceId": null }`; `202 { "accepted": true }` |
-| `POST /api/search/rebuild` | same scope; `202`; forces rereading and reuses exact vectors, without truncating the index first |
+| `GET /api/search/status` | caller-scoped counts/freshness; admin-only global worker diagnostics, user `indexer: null`; counts null on dependency failure |
+| `POST /api/search/read` | workspace/conversation-scoped cached transcript pagination; each page/cursor reauthorizes |
+| `POST /api/search/refresh` | **Admin only**, `{ "workspaceId": null }`; `202 { "accepted": true }` |
+| `POST /api/search/rebuild` | **Admin only**, same scope; `202`; forces rereading and reuses exact vectors, without truncating the index first |
 
-Null/omitted workspace selection means all registered stores. Rebuild confirmation
-is implemented in the browser. API reranking defaults on; `rerank: false` explicitly
+Null/omitted browser-search workspace means all **currently authorized** stores:
+all registrations for admins, assigned usable sandboxed workspaces for ordinary users.
+Zero memberships means empty results, never global access. Explicit foreign scopes
+are denied before excerpts reach a reranker. Admin refresh/rebuild null scope means
+all registered stores. Rebuild confirmation is implemented in the admin browser. API reranking defaults on; `rerank: false` explicitly
 opts out (`not_requested`). The optional service reuses the existing Pi runtime and
 global-only startup model pair, or the paired search override, without constructing
 another model/auth runtime. Reranking uses one bounded in-process completion after
@@ -65,17 +73,21 @@ cap includes freshness/feature metadata; request JSON is bounded to 32 KiB (incl
 escaped query encodings). Malformed/unknown fields return 400; unknown workspace 404;
 busy 429; timeout 504; disabled/initializing/incompatible/unavailable/cancelled 503.
 
-Routes reuse the app's same-authority Origin convention, reject cross-site fetches,
-and accept direct clients without Origin. This is not new authentication: every
-trusted accepted client retains full application authority. Disconnect cancellation
+All search routes require application login. Every HTTP POST, including search/read,
+requires exact configured Origin and per-session `X-CSRF-Token`; GET may omit Origin
+but rejects any supplied mismatch/cross-site request. There is no anonymous/direct-
+client mutation exemption. Membership/session changes during IO suppress stale results,
+including cache/cursor responses; a later regrant cannot validate the old receipt.
+Already-dispatched permitted provider requests cannot be recalled. Disconnect cancellation
 propagates to query IO. The browser cancels superseded searches, explicit cancellation
 and navigation-away requests; late replies do not overwrite retained results.
 
 Freshness is deliberately in memory: `lastSucceededAt: null` after restart is unknown,
 not evidence that restored cached content is unusable. Compact freshness includes
 last-success time, indexing state, stable first error and error count; full status
-retains at most 100 worker errors without source paths. Counts describe derived cached
-coverage; worker progress describes only the current/last pass.
+retains at most 100 worker errors without source paths **for admins only**. Ordinary
+users receive scoped summaries without global worker progress/errors. Counts describe
+authorized derived cached coverage; admin worker progress describes the current/last pass.
 
 Synthetic reranking checks use real HTTP/service/query/adapter and the pinned Pi runtime
 with in-memory faux inference/auth (no PostgreSQL, real history or paid calls):
@@ -91,7 +103,7 @@ while initializing or unavailable. It polls status while the page is active (3 s
 through initialization/indexing/outages, 15 seconds when ready/idle); polling is serialized,
 bounded and cancelled on navigation. Worker failure does not disable cached query attempts.
 
-Choose All or one registered workspace and submit/Enter. Results group up to three
+Choose All authorized workspaces or one accessible workspace and submit/Enter. Results group up to three
 plain-text excerpts per conversation, with role/time, workspace, indexing time and
 local hybrid/lexical fallback labels. Pi reranking defaults on; the checkbox sends the
 selected preference, with off (`rerank: false`) keeping the query/excerpts local.
@@ -101,11 +113,13 @@ actual response metadata labels applied reranking, opt-out, too few matches or l
 fallback (unavailable/unsupported model, input limits, invalid ordering or timeout).
 Unknown reasons get a generic safe label, never raw diagnostics. Changing the toggle
 does not relabel already submitted results. Search works without reranking.
-Refresh and confirmed Rebuild affect the selected scope; both queue the existing worker.
-Counts are total cache coverage across registrations, not scoped pass progress.
+Admin-only Refresh and confirmed Rebuild affect the selected scope; both queue the
+existing worker. Ordinary users cannot admit indexer maintenance. Counts describe the
+caller's authorized cache coverage (admins: registrations), not scoped pass progress.
 
 Query, workspace and reranking selection, last submitted query/results and status stay in App memory
-across navigation, not local storage or reload. Opening uses the existing workspace/history
+across navigation, not local storage or reload; logout, account switch and access changes
+clear private search state. Opening uses the existing workspace/history
 conversation flow and then focuses the exact `data-entry-id` in the message timeline.
 Missing sessions retain the results with a stale-result notice; missing branch entries
 open the conversation with an explicit notice and do not switch branches. Back to search
@@ -202,7 +216,7 @@ upserts the entire chunk set (keeping IDs for matching stable keys), removes obs
 and commits metadata, counts, lexical vectors and the successful checkpoint together.
 An absent document requires `expected=null`; a deleted committed document cannot be
 resurrected with its old version. No process-owned invalidation seal is required by the
-single-user worker; a later pass reconciles briefly stale content.
+single-process worker; a later pass reconciles briefly stale content.
 
 Reuse reads accept at most 128 exact input hashes and require the document generation,
 current workspace/source revision and embedding space to match. Neither ordinal nor title
@@ -344,8 +358,9 @@ Future deployment/restarts still require explicit approval.
 
 `search/indexer.ts` supplies the one `SearchIndexer` for all maintenance writes.
 Construction does no IO and does not create a pool, timer, runtime or session store.
-`requestRefresh({ workspaceId?, rebuild? })` returns immediately; null/omitted scope
-means all registered stores. While busy, requests union scopes into one pending pass,
+Internal `requestRefresh({ workspaceId?, rebuild? })` returns immediately; null/omitted
+scope means all registered stores. HTTP callers require admin admission; this internal
+maintenance scope is not a user/browser retrieval grant. While busy, requests union scopes into one pending pass,
 and rebuild promotes that whole pending scope to forced rereading with exact-vector reuse.
 `idle()` awaits active/coalesced passes; dependency errors are reported by `status()`.
 
@@ -359,7 +374,8 @@ Missing/incomplete/changed stores preserve cached rows. Fresh derived-workspace 
 remove caches for registrations no longer present, including after restart.
 
 Registration comparisons occur at workspace boundaries, not every await or COMMIT. A
-change queues a fresh pass; brief stale publication/results are accepted. Provider failure
+change queues a fresh pass; briefly stale **cached content** is accepted, never stale
+browser authorization. Browser candidate/read/delivery scopes remain separately guarded. Provider failure
 retains old excerpts; model-resolution failure skips embeddings for that pass but still
 allows safe deletion reconciliation. PostgreSQL failure stops the pass without retries;
 a later refresh reads metadata afresh, including after ambiguous COMMIT acknowledgement.
@@ -521,7 +537,8 @@ update copied title/workspace metadata along with document changes.
 
 Invalid local configuration fails startup even in disabled mode; syntax validation
 performs no network, filesystem, or auth probing. Search settings are currently
-server-only; `/api/config.search` advertises only the nonsecret capability projection.
+server-only; the authenticated `/api/config` role envelope's `config.search` advertises
+only the nonsecret capability projection.
 No provider tokens/API keys are copied into search configuration.
 
 The lazy PostgreSQL pool factory caps connections at four, connection establishment
@@ -639,9 +656,16 @@ cases are skipped; source/SQLite and fake-provider composition tests still run.
 Keep `CHATWCA_SEARCH_MODE=disabled` and restart. Search schema/data may remain for
 later recovery; do not remove source files or SQLite metadata. PostgreSQL can be
 reconstructed by the implemented indexer and is not a substitute for Pi/SQLite
-backups. Do not destroy a Compose volume unless deliberately discarding this index.
+backups. Keep account JSON/deployment policy and all Pi stores in the complete
+[application backup](auth-operations.md#migration-backup-restore-and-rollback); login
+sessions are not persistent. Do not destroy a Compose volume unless deliberately
+discarding this index, and never serve an old unauthenticated binary publicly as rollback.
 
-## Approved rollout and acceptance
+## Historical search rollout and current acceptance
+
+The following is a pre-authentication feature rollout record, **not current auth/RBAC
+release approval**. Current operator acceptance is in [auth-operations.md](auth-operations.md#local-walkthrough-results),
+with final release gates in `../checkpoint.md`.
 
 Local API, Global Search/message navigation and the default-on rerank toggle/fallback
 labels are implemented and synthetically validated. Workstation rollout was explicitly
@@ -653,15 +677,13 @@ opening/return retention, real Pi reranking/applied label and opt-out were verif
 Refresh completed with all documents unchanged; rebuild confirmation was cancelled.
 All one-off workers are stopped. Assess operator relevance in everyday use.
 
-For future activation/restarts, administrator authentication is required:
+For future activation/restarts, first satisfy the [breaking auth deployment gates](auth-operations.md).
+Use the configured public HTTPS/mTLS origin, not an exposed direct backend address.
+Public `/api/health` is minimal readiness only; `/api/search/status` and `/api/config`
+require application login. Inspect them through an authenticated admin browser rather
+than copying cookies, passwords or CSRF tokens into CLI arguments/logs.
 
-```sh
-sudo systemctl restart chatwca.service
-curl --fail http://10.35.0.34:8787/api/health
-curl --fail http://10.35.0.34:8787/api/search/status
-```
-
-Check `/api/config.search` is optional/ready, reload the browser and validate useful
+Check the `/api/config` role envelope's `config.search` is optional/ready, reload the browser and validate useful
 one/all-workspace search, exact excerpt navigation and actual applied/local-fallback
 rerank labels. Let the production initial pass finish; it reuses existing cached work.
 Do not run a second indexer alongside it. The Conversation history agent tools

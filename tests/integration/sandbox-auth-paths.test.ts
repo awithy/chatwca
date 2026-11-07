@@ -179,6 +179,21 @@ async function probe(f: Awaited<ReturnType<typeof fixture>>, runtime: PiConversa
   return output.namespace;
 }
 
+async function expectTerminalWithoutNewIO(f: Awaited<ReturnType<typeof fixture>>, runtime: PiConversationRuntimePort, text: string) {
+  const start = vi.spyOn(SandboxWorkerClient, "start");
+  const read = vi.spyOn(SandboxWorkerClient.prototype, "readFile");
+  const started = start.mock.calls.length; const reads = read.mock.calls.length;
+  const calls = f.faux.state.callCount;
+  const entries = runtime.session.sessionManager.getEntries().length;
+  for (const prompt of [text, "Retry must not revive a terminal worker"]) {
+    await expect(runtime.prompt(prompt)).rejects.toMatchObject({ code: "sandbox_worker_failed" });
+  }
+  expect(start.mock.calls).toHaveLength(started);
+  expect(read.mock.calls).toHaveLength(reads);
+  expect(f.faux.state.callCount).toBe(calls);
+  expect(runtime.session.sessionManager.getEntries()).toHaveLength(entries);
+}
+
 const realSandbox = describe.skipIf(process.env.CHATWCA_SANDBOX_CAPABLE !== "1");
 realSandbox.each(["isolated", "managed-egress"] as const)("real %s authentication paths", (networkPolicy) => {
   it("denies direct and symlink credential reads through workspace, relocated and global mounts, including after replacement", async () => {
@@ -243,7 +258,7 @@ realSandbox.each(["isolated", "managed-egress"] as const)("real %s authenticatio
     // reject the changed host source rather than binding the credential directory.
     await probe(f, runtime);
     await expect(runtime.abort()).rejects.toMatchObject({ code: "sandbox_worker_start_failed" });
-    await expect(runtime.prompt("Do not fall back to host tools")).rejects.toMatchObject({ code: "sandbox_worker_failed" });
+    await expectTerminalWithoutNewIO(f, runtime, "Do not fall back to host tools");
     expect(await readFile(f.accountsFile, "utf8")).toBe(f.accountText);
   }, 30_000);
 
@@ -255,7 +270,7 @@ realSandbox.each(["isolated", "managed-egress"] as const)("real %s authenticatio
     await unlink(f.leafAlias); await symlink(replacement, f.leafAlias);
     await expect(runtime.abort()).rejects.toMatchObject({ code: "sandbox_worker_start_failed" });
     await unlink(f.leafAlias); await symlink(f.accountsFile, f.leafAlias);
-    await expect(runtime.prompt("Restoring a path cannot revive a terminal worker")).rejects.toMatchObject({ code: "sandbox_worker_failed" });
+    await expectTerminalWithoutNewIO(f, runtime, "Restoring a path cannot revive a terminal worker");
     // A fresh admitted runtime can use the restored identity, still sandboxed.
     expect((await f.create()).securityProfile).toBe("workspace-sandboxed");
   }, 30_000);
@@ -275,7 +290,7 @@ realSandbox.each(["isolated", "managed-egress"] as const)("real %s authenticatio
     });
     if (runtime) {
       await expect(runtime.abort()).rejects.toMatchObject({ code: "sandbox_worker_start_failed" });
-      await expect(runtime.prompt("No tool execution after failed final admission")).rejects.toMatchObject({ code: "sandbox_worker_failed" });
+      await expectTerminalWithoutNewIO(f, runtime, "No tool execution after failed final admission");
     } else {
       await expect(f.create()).rejects.toThrow();
     }

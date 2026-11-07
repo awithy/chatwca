@@ -5,6 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+// Keep the bounded compatibility investigation in the existing SDK smoke gate.
+import "./pi-admission.test.mjs";
+
 import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import {
   fauxAssistantMessage,
@@ -19,13 +22,17 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 
+/** @param {SessionManager} sessionManager */
 function messageEntries(sessionManager) {
   return sessionManager
     .getBranch()
-    .filter((entry) => entry.type === "message" && entry.message.role !== "system");
+    .filter((entry) => entry.type === "message")
+    .filter((entry) => entry.message.role !== "system");
 }
 
+/** @param {import('@earendil-works/pi-agent-core').AgentMessage} message */
 function textOf(message) {
+  if (!("content" in message)) return "";
   if (typeof message.content === "string") return message.content;
   return message.content
     .filter((part) => part.type === "text")
@@ -38,6 +45,7 @@ test("a user-only Pi session is durable and discoverable before any assistant re
   try {
     const manager = SessionManager.create(root, join(root, "sessions"));
     const file = manager.getSessionFile();
+    assert.ok(file);
     assert.equal(existsSync(file), false);
     const id = manager.appendMessage({ role: "user", content: "Keep this unanswered prompt", timestamp: Date.now() });
     assert.equal(existsSync(file), true);
@@ -76,6 +84,7 @@ test("a persistent Pi session streams, becomes durable, and reopens", async () =
     });
     modelRuntime.registerNativeProvider(faux.provider);
 
+    /** @type {import('@earendil-works/pi-coding-agent').CreateAgentSessionRuntimeFactory} */
     const createRuntime = async ({
       cwd: runtimeCwd,
       sessionManager,
@@ -114,7 +123,9 @@ test("a persistent Pi session streams, becomes durable, and reopens", async () =
     assert.equal(existsSync(sessionFile), false, "an empty session is not durable");
     assert.deepEqual(await SessionManager.list(cwd, sessionDir), []);
 
+    /** @type {string[]} */
     const eventTypes = [];
+    /** @type {{ role: string; fileExists: boolean }[]} */
     const messageEndObservations = [];
     const unsubscribe = runtime.session.subscribe((event) => {
       eventTypes.push(event.type);

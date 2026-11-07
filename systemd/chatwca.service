@@ -1,20 +1,28 @@
 [Unit]
 Description=ChatWCA web interface for the Pi coding agent
-Documentation=file:/home/adrian/projects/chatwca/README.md
+Documentation=file:/opt/chatwca/docs/auth-operations.md
 Wants=network-online.target
 After=network-online.target
 
 [Service]
 Type=simple
-User=adrian
-WorkingDirectory=/home/adrian/projects/chatwca
+# Create a dedicated service account and install the built application here.
+User=chatwca
+Group=chatwca
+WorkingDirectory=/opt/chatwca
+UMask=0077
 Environment=NODE_ENV=production
 # Trust the machine's system CA certificates in addition to Node's bundled CAs.
 Environment=NODE_USE_SYSTEM_CA=1
-EnvironmentFile=-/home/adrian/projects/chatwca/.env
-ExecStart=/usr/bin/node /home/adrian/projects/chatwca/dist/server/server/index.js
+# Required (no '-' prefix): include CHATWCA_HOST=127.0.0.1, USERS_FILE,
+# PUBLIC_ORIGIN=https://..., data/Pi locations and approved sandbox settings.
+# Keep users.json outside the application, served assets, workspaces and mounts.
+EnvironmentFile=/etc/chatwca/chatwca.env
+ExecStart=/usr/bin/node /opt/chatwca/dist/server/server/index.js
 Restart=on-failure
 RestartSec=5s
+# Auth remains mandatory even if configuration is absent/invalid; check private
+# logs for value-free startup errors. No anonymous fallback or proxy identity.
 NoNewPrivileges=true
 KillMode=control-group
 TasksMax=512

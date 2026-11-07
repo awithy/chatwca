@@ -1,6 +1,7 @@
 import { expect, test, type Page, type WebSocket as PlaywrightWebSocket } from "@playwright/test";
 
 import { waitForConnected } from "./helpers.js";
+import { moveWorkspaceOutsideApprovedRoots } from "./legacy-storage.js";
 
 const publicJobsConfig = {
   schedulerAvailable: true,
@@ -198,8 +199,10 @@ test("downgrade requires confirmation and acknowledges only an accepted warning"
 test("policy-blocked workspace retains history/info but disables runtime actions", async ({ page }) => {
   await waitForConnected(page);
   const name = "Policy blocked project";
-  await openCreate(page, name, "/tmp/chatwca-fixture-policy-blocked");
-  await page.getByRole("button", { name: "Add workspace", exact: true }).click();
+  await addSandboxWorkspace(page, name, "/tmp/chatwca-browser-policy-project");
+  moveWorkspaceOutsideApprovedRoots(name);
+  await waitForConnected(page);
+  await page.locator("button.workspace-select-button").filter({ hasText: name }).click();
 
   await expect(page.getByRole("heading", { name: "Workspace blocked by policy" })).toBeVisible();
   await expect(page.getByText("Policy blocked", { exact: true })).toBeVisible();
@@ -215,13 +218,13 @@ test("invalid public configuration fails conservatively without profile controls
   await page.route("**/api/config", (route) => route.fulfill({
     status: 200,
     contentType: "application/json",
-    body: JSON.stringify({ maxImages: 4 }),
+    body: JSON.stringify({ role: "admin", config: { maxImages: 4 } }),
   }));
   await page.goto("/");
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Add", exact: true })).toBeDisabled();
   await expect(page.getByRole("form", { name: "Create workspace" })).toHaveCount(0);
-  await expect(page.getByRole("alert")).toContainText("invalid public configuration");
+  await expect(page.getByRole("alert")).toContainText("invalid role configuration");
 });
 
 test("required authoritative mode fixes creation to Workspace sandbox", async ({ page }) => {
@@ -229,7 +232,7 @@ test("required authoritative mode fixes creation to Workspace sandbox", async ({
   await page.route("**/api/config", (route) => route.fulfill({
     status: 200,
     contentType: "application/json",
-    body: JSON.stringify({
+    body: JSON.stringify({ role: "admin", config: {
       maxImages: 4,
       maxImageBytes: 2 * 1024 * 1024,
       maxTotalImageBytes: 4 * 1024 * 1024,
@@ -242,7 +245,7 @@ test("required authoritative mode fixes creation to Workspace sandbox", async ({
       managedEgress: disabledManagedEgressConfig,
       httpTools: [],
       jobs: publicJobsConfig,
-    }),
+    } }),
   }));
   await waitForConnected(page);
   await openCreate(page, "Required mode project", "/tmp/chatwca-browser-required-mode");
@@ -264,7 +267,7 @@ test("disabled authoritative mode fixes creation to Unrestricted", async ({ page
   await page.route("**/api/config", (route) => route.fulfill({
     status: 200,
     contentType: "application/json",
-    body: JSON.stringify({
+    body: JSON.stringify({ role: "admin", config: {
       maxImages: 4,
       maxImageBytes: 2 * 1024 * 1024,
       maxTotalImageBytes: 4 * 1024 * 1024,
@@ -277,7 +280,7 @@ test("disabled authoritative mode fixes creation to Unrestricted", async ({ page
       managedEgress: disabledManagedEgressConfig,
       httpTools: [],
       jobs: publicJobsConfig,
-    }),
+    } }),
   }));
   await waitForConnected(page);
   await openCreate(page, "Disabled mode project", "/tmp/chatwca-browser-disabled-mode");

@@ -3,6 +3,7 @@ import { expect, test } from "@playwright/test";
 import {
   createConversation,
   deleteSelectedConversation,
+  releaseBackgroundProvider,
   waitForConnected,
 } from "./helpers.js";
 
@@ -21,6 +22,7 @@ test("streams text while its background sidebar status remains authoritative", a
   await page.getByRole("button", { name: /Image behavior/ }).click();
   await expect(page.getByRole("heading", { name: "Image behavior" })).toBeVisible();
   await expect(backgroundRow).toContainText("Running");
+  releaseBackgroundProvider();
   await expect(backgroundRow).toContainText("Idle", { timeout: 3_000 });
 
   await backgroundRow.click();

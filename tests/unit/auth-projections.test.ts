@@ -206,6 +206,20 @@ describe("RoleProjections workspace lists", () => {
     expect(JSON.stringify(result)).not.toContain("private_tool");
   });
 
+  it("retains the original complete multi-workspace collection receipt across revoke/regrant", () => {
+    const s = setup();
+    s.memberships.replace(s.two.id, [ALICE, BOB]);
+    const result = s.projections.workspaces(s.alice.session.id);
+    expect(result.response.workspaces.map((item) => item.id)).toEqual([s.one.id, s.two.id]);
+    expect(JSON.stringify(result.response)).not.toContain(s.root);
+    s.memberships.replace(s.two.id, [BOB]);
+    s.memberships.replace(s.two.id, [ALICE, BOB]);
+    expect(result.recheck).toThrow(changed);
+    const fresh = s.projections.workspaces(s.alice.session.id);
+    expect(fresh.response).toEqual(result.response);
+    expect(fresh.recheck).not.toThrow();
+  });
+
   it("captures empty sets without treating no grants as global access", () => {
     const s = setup();
     s.memberships.replace(s.one.id, []);

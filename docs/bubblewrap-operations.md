@@ -1,6 +1,6 @@
 # Bubblewrap operations and spike results
 
-This is the operator runbook and deployment-validation record for the workspace sandbox. Bubblewrap reduces tool access; it is not client authentication and does not enforce per-conversation resource quotas.
+This is the operator runbook and deployment-validation record for the workspace sandbox. Bubblewrap reduces tool access; it is not client authentication and does not enforce per-conversation resource quotas. Application accounts/public origin are mandatory; ordinary users need explicit membership in usable sandboxed workspaces. See [authentication, migration and recovery](auth-operations.md) before rollout; historical probe results below are not multi-user release approval.
 
 ## Phase 0 profile spike (T0.1)
 
@@ -77,7 +77,7 @@ Every sandbox runtime admission re-canonicalizes the registered workspace, reche
 
 ## Operator requirements and installation
 
-The enabled profile supports Linux x86-64 and arm64 and requires:
+The enabled profile supports Linux x86-64 and requires:
 
 - a kernel that permits the service user to create unprivileged user, mount, PID, IPC, UTS, and network namespaces;
 - Bubblewrap 0.6.1 or newer at an absolute canonical path, as a root-owned regular executable not writable by group/other;
@@ -115,6 +115,8 @@ Node installed only under nvm, `setup-node`, a home directory, or `/opt` is not 
 Example optional rollout:
 
 ```dotenv
+CHATWCA_USERS_FILE=/etc/chatwca/auth/users.json
+CHATWCA_PUBLIC_ORIGIN=https://chat.example.invalid
 CHATWCA_HOST=127.0.0.1
 CHATWCA_DATA_DIR=/var/lib/chatwca
 PI_CODING_AGENT_DIR=/var/lib/chatwca/pi-agent
@@ -161,27 +163,28 @@ The common trap is registering the ChatWCA checkout while using its default `./d
 /srv/chatwca/workspaces/*   # approved workspaces
 ```
 
-When `CHATWCA_USERS_FILE` is configured, credential-containing workspace roots and
-mounts (including global mounts and symlink aliases) are rejected. Keep this file in
-an operator-controlled directory outside all mounted trees. Atomic replacement at
-the same canonical filename is supported; deleting or retargeting the configured
-alias fails later admissions and worker replacements closed. This path protection
-**does not enable application login or RBAC**; production authentication is still
-pending. Real isolated/managed-egress attacks are part of `npm run test:sandbox-real`
-in `tests/integration/sandbox-auth-paths.test.ts`; rerun on the deployment host after
+`CHATWCA_USERS_FILE` is mandatory. Credential-containing workspace roots and mounts
+(including global mounts and symlink aliases) are rejected. Keep the file in an
+operator-controlled directory outside all mounted trees. Atomic replacement at the
+same canonical filename is supported; account changes require restart. Deleting or
+retargeting the configured alias fails later admissions and worker replacements closed.
+Path protection supplements, not replaces, authenticated HTTP/WS authorization. Real
+isolated/managed-egress attacks are part of `npm run test:sandbox-real` in
+`tests/integration/sandbox-auth-paths.test.ts`; rerun on the deployment host after
 mount, credential-path, runtime or host changes.
 
 Workspace-local Pi sessions are intentionally stored by the parent under `.chatwca/sessions`; the guest sees only the ephemeral mask. Workspace-specific mount definitions are stored in SQLite schema v6 and must be included with the complete ChatWCA data-directory backup.
 
-Because ChatWCA has no authentication, every accepted client can configure an eligible source. A read-only mount exposes its contents to tools and the model; a read-write mount also allows modification with the service user's authority. Treat listener/proxy/firewall access as authority over every non-protected directory the service user can access.
+Only authenticated admins can configure eligible sources. A read-only mount exposes its contents to tools and the model; a read-write mount also permits changes with the service user's authority. Ordinary workspace membership grants the complete visible history/current activity, including data exposed by overlapping roots/mounts or historical retrieval. Review those disclosures before assignment. Admins and host operators remain trusted; sandboxing does not contain their host authority.
 
 ## Rollout, failure, and rollback
 
-1. Start with `disabled`. Existing unrestricted behavior remains and Bubblewrap is not inspected.
+1. Configure accounts/public origin and an isolated HTTPS/mTLS deployment first. Start with `disabled` for admin-only validation: Bubblewrap is not inspected, and ordinary users have no unrestricted fallback.
 2. Install the toolchain, separate protected directories, run the direct and systemd probes, then change to `optional`. Startup fails before listening if any configuration, executable, namespace, mount, environment, toolchain, or network check fails. New workspaces still default to Unrestricted; opt in representative workspaces.
 3. Change to `required` only after all usable workspaces are beneath configured roots. Required mode derives Workspace sandbox for every runtime without rewriting stored rows.
+4. Review historical content/capability grants, then explicitly assign configured user IDs as admin. Creation/migration grants no default memberships. Verify a permitted member and a disjoint user through real authenticated HTTP/WS.
 
-Disabled mode never silently downgrades a stored sandbox request: that workspace is policy-blocked. Runtime mount, handshake, worker, protocol, timeout, and restart failures also fail closed and never select unrestricted tools. Rollback is an explicit mode change and restart; if an operator chooses to change a workspace to Unrestricted, the UI requires acknowledgement of reduced protection.
+Disabled mode never silently downgrades a stored sandbox request: that workspace is policy-blocked. Runtime mount, handshake, worker, protocol, timeout, and restart failures also fail closed and never select unrestricted tools. Rollback is an explicit mode change and restart; switching a workspace to Unrestricted requires removing all members first and acknowledging reduced protection. Never restore ordinary-user service by disabling sandbox/auth checks; binary rollback requires the matched protected backup in the [recovery runbook](auth-operations.md#migration-backup-restore-and-rollback).
 
 ## systemd hardening and validation
 
@@ -204,8 +207,8 @@ After installing the unit, run the profile as the exact service user and with it
 ```sh
 sudo systemd-run --wait --pipe --collect \
   --unit=chatwca-sandbox-deployment-check \
-  --uid=adrian \
-  --working-directory=/home/adrian/projects/chatwca \
+  --uid=chatwca \
+  --working-directory=/opt/chatwca \
   --property=NoNewPrivileges=true \
   --property=KillMode=control-group \
   --property=TasksMax=512 \
@@ -220,7 +223,7 @@ The command must report `"result": "pass"`. Repeat after kernel, Bubblewrap, Nod
 
 ## Listener and client authentication
 
-Bubblewrap is not authentication. Prefer `CHATWCA_HOST=127.0.0.1` and an authenticated reverse proxy that requires valid mTLS client certificates for both HTTP and WebSocket upgrades. Preserve the external `Host` header and upgrade headers. If direct LAN binding is retained, restrict the port with host and network firewalls to a segmented trusted network. Every client accepted by the proxy or firewall has full ChatWCA authority; same-origin WebSocket validation does not create users, roles, or authorization.
+Bubblewrap is not authentication. Require application login plus HTTPS/mTLS for HTTP and WS; certificate access does not grant a role. Set `CHATWCA_HOST=127.0.0.1` or isolate the backend on a private/firewalled network. Preserve external Host/Origin/cookies and upgrade headers, disable private-response caching, and never derive identity from forwarded headers. Accounts and canonical public origin are mandatory; HTTP mutations require exact Origin plus session CSRF. See the [nginx example](../deploy/nginx/chatwca.conf.example) and [auth runbook](auth-operations.md) for 72-hour cookies, logout/revocation, admitted shared-work limits, backup and release gates.
 
 ## Diagnostics and troubleshooting
 

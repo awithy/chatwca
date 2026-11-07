@@ -1,3 +1,5 @@
+import { attributedQueue, attributionPersisted, subscribeAttributedQueue, trackedSubmission } from "./pi-attribution.js";
+import { resolveMessageAuthors } from "./message-attribution.js";
 import type {
   AgentSession,
   AgentSessionEvent,
@@ -58,6 +60,8 @@ function persistedEntryId(session: AgentSession, message: unknown): string | und
     if (candidate.message === message) return candidate.id;
   }
 
+  // Attribution must never correlate user messages by timestamp or text.
+  if (record(message)?.role === "user") return undefined;
   // Pi currently stores the same object passed by message_end. The fallback is
   // defensive for an SDK that clones messages while retaining their timestamp.
   const expected = roleAndTimestamp(message);
@@ -111,6 +115,7 @@ export class PiEventNormalizer {
   readonly #emit: (event: NormalizedPiEvent) => void;
   readonly #onMessagePersisted: (message: unknown) => void;
   readonly #onMetadataChanged: () => void;
+  readonly #unsubscribeQueue: (() => void) | undefined;
   readonly #streamIds = new WeakMap<object, string>();
   readonly #streamIdsByKey = new Map<string, string>();
   readonly #sessionId: string;
@@ -128,10 +133,14 @@ export class PiEventNormalizer {
     this.#onMessagePersisted = options.onMessagePersisted ?? (() => undefined);
     this.#onMetadataChanged = options.onMetadataChanged ?? (() => undefined);
     this.#toolImageUrl = options.toolImageUrl;
+    this.#unsubscribeQueue = subscribeAttributedQueue(this.#getSession(), (queue) => {
+      if (this.#active) this.#emit({ type: "conversation.queue", payload: queue });
+    });
   }
 
   dispose(): void {
     this.#active = false;
+    this.#unsubscribeQueue?.();
   }
 
   handle(event: AgentSessionEvent): void {
@@ -151,6 +160,8 @@ export class PiEventNormalizer {
         });
         return;
       case "message_start": {
+        // Application user messages publish only after exact-ID attribution append.
+        if (trackedSubmission(this.#getSession(), event.message)) return;
         const entryId = this.#streamId(event.message);
         const message = serializeLiveMessage(event.message, entryId, {
           ...(this.#toolImageUrl === undefined
@@ -182,8 +193,13 @@ export class PiEventNormalizer {
         const streamId = this.#streamId(event.message);
         queueMicrotask(() => {
           if (!this.#active) return;
-          const entryId = persistedEntryId(this.#getSession(), event.message) ?? streamId;
+          const session = this.#getSession();
+          const entryId = persistedEntryId(session, event.message) ?? streamId;
+          const metadata = resolveMessageAuthors(session.sessionManager.getBranch()).get(entryId);
+          const tracked = trackedSubmission(session, event.message);
+          if (tracked && (!attributionPersisted(session, event.message) || metadata?.submissionId !== tracked.submissionId)) return;
           const message = serializeLiveMessage(event.message, entryId, {
+            ...(metadata === undefined ? {} : { author: metadata.author }),
             ...(this.#toolImageUrl === undefined
               ? {}
               : { toolImageUrl: this.#toolImageUrl }),
@@ -192,6 +208,7 @@ export class PiEventNormalizer {
             if (message.role === "assistant" && record(event.message)?.role === "assistant") {
               this.#lastAssistantEntryId = entryId;
             }
+            if (tracked) this.#emit({ type: "message.started", payload: { message } });
             this.#emit({
               type: "message.completed",
               payload: {
@@ -252,13 +269,13 @@ export class PiEventNormalizer {
         });
         return;
       case "queue_update":
-        this.#emit({
-          type: "conversation.queue",
-          payload: {
-            steering: event.steering.map((text) => ({ text, imageCount: 0 })),
-            followUp: event.followUp.map((text) => ({ text, imageCount: 0 })),
-          },
-        });
+        // Attributed runtimes publish from exact-object adapter transitions, not
+        // Pi's early/text-only queue labels (which also miss image-only removal).
+        if (attributedQueue(this.#getSession()) !== undefined) return;
+        this.#emit({ type: "conversation.queue", payload: {
+          steering: event.steering.map((text) => ({ text, imageCount: 0, author: { kind: "unknown" } })),
+          followUp: event.followUp.map((text) => ({ text, imageCount: 0, author: { kind: "unknown" } })),
+        } });
         return;
       case "auto_retry_start":
         this.#emit(

@@ -290,6 +290,30 @@ describe("PiRuntimeFactory", () => {
     }
   });
 
+  it.each([
+    { queries: null }, { queries: "search" }, { queries: false }, { queries: 42 },
+    { queries: [null] }, { queries: [42] }, { queries: [false] },
+    { query: "legacy" }, { queries: ["search"], query: "ambiguous" },
+  ])("rejects malformed raw web_search arguments before SDK coercion or provider IO (%j)", async (arguments_) => {
+    const fetch = vi.fn(async () => Response.json({}));
+    const { cwd, factory, faux } = await isolatedFactory({
+      enableTools: true, webSearch: { apiKey: "synthetic-only", timeoutMs: 1_000, fetch },
+    });
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("web_search", arguments_), { stopReason: "toolUse" }),
+      fauxAssistantMessage("Invalid tool input was rejected"),
+    ]);
+    const runtime = await factory.createPersistent(policy(cwd));
+    try {
+      await runtime.prompt("Exercise raw tool argument validation without external IO.");
+      expect(fetch).not.toHaveBeenCalled();
+      expect(runtime.session.messages).toContainEqual(expect.objectContaining({
+        role: "toolResult", toolName: "web_search", isError: true,
+        content: [expect.objectContaining({ text: expect.stringContaining("Validation failed") })],
+      }));
+    } finally { await runtime.dispose(); }
+  });
+
   it("enables only the parent-owned HTTP tools captured in the workspace policy", async () => {
     const fetch = vi.fn(async () => Response.json({
       results: [{ citation: "network.md#router", content: "Router documentation" }],

@@ -151,7 +151,9 @@ mock application whose security differs from production.
 
 Use the approved server check-and-synchronous-Pi-handoff admission boundary; identify
 exact submission-to-persisted-message correlation and failure/publication seams in
-pinned `@earendil-works/pi-coding-agent@1.2.0`. Cover ordinary/image-only input,
+pinned `@earendil-works/pi-coding-agent@1.5.0` (the initial investigation used
+1.2.0; the explicitly authorized upgrade is recorded in
+[Pi upgrade acceptance](docs/pi-1.5-upgrade.md)). Cover ordinary/image-only input,
 steering/follow-up, cancellation, and forks before selecting a small adapter design.
 The existing characterization explains why `preflightResult` is not an authorization
 hook; the absence of an SDK-internal before-action hook no longer blocks admission.

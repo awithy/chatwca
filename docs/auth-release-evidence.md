@@ -1,14 +1,21 @@
-# Authentication release evidence — RELEASE BLOCKED
+# Authentication release evidence — LOCAL GATES PASS; RELEASE NOT APPROVED
 
-## Current dependency follow-up — 2026-11-07
+## Current Pi upgrade follow-up — 2026-11-07
 
-The resolved npm graph now audits **clean: zero vulnerabilities**, with Pi1.2.0
-retained and narrowly scoped security updates/overrides. Fresh Node22 installation,
-build, unit2490, integration283, both built profiles, SDK/dependency smoke26 and
-strict checks pass. See [dependency update](dependency-updates.md) for current gates,
-rerun/setup failures and the important **unremediated prebundled CLI/RPC artifact
-boundary**. A clean audit does not approve those embedded copies or deployment;
-**release remains blocked pending the artifact-risk decision and existing boundaries**.
+Pi agent and pi-ai are pinned to **1.5.0**, with no application overrides. Upstream
+Undici8.12.3/Minimatch11.0.3 and targeted checks of the actual packaged CLI/RPC code
+remediate the previous graph/embedded-copy blocker in the reviewed scope; audit is
+**0**. Fresh Node22 installation/build, unit**2496**, integration**292**, both built
+profiles, SDK/dependency smoke**28**, strict**79 TS +3 JS**, browser modes, native
+and complete built operator gates pass. Real raw-tool-call negative tests protect
+the pre-coercion query contract; failed-entry tests now assert native memory rollback.
+See [Pi upgrade acceptance](pi-1.5-upgrade.md) and [checkpoint](../checkpoint.md) for
+current evidence and initial upgrade failures. The prior narrow-update record is
+[historical](dependency-updates.md), not a current pin/override mandate.
+
+**No deployment approval is inferred.** The named built coverage limits below and
+target-host operational sign-off remain. Targeted artifact checks are not exhaustive
+advisory testing or authorization of arbitrary extensions.
 
 ## Prior authentication acceptance map — historical dependency graph
 

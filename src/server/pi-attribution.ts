@@ -20,7 +20,7 @@ export function trackedSubmission(session: AgentSession, message: unknown): Subm
   return typeof message === "object" && message !== null ? adapters.get(session)?.identity(message) : undefined;
 }
 
-/** Pinned 1.2.0 adapter. ALS spans SDK awaits, while the WeakMap travels with the
+/** Pinned 1.5.0 adapter. ALS spans SDK awaits, while the WeakMap travels with the
  * exact core message object through separate native queues to canonical append.
  * No authorization callback is captured here: all this work is already admitted. */
 export class PiAttribution {

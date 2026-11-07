@@ -1,6 +1,10 @@
 # Pi SDK integration notes
 
-**Validated version:** `@earendil-works/pi-coding-agent` 1.2.0
+**Validated version:** `@earendil-works/pi-coding-agent` 1.5.0
+
+The [1.2 → 1.5 upgrade report](pi-1.5-upgrade.md) records current compatibility
+changes and rerun evidence. References below to initial 1.2 characterization describe
+inherited behavior, not the current installed pin.
 
 **Required Node version:** 22.19.0 or newer
 
@@ -57,6 +61,12 @@ These notes record the concrete SDK behavior on which ChatWCA relies. They are a
   `{"queries":["OpenAI official website"],"count":3}`. There is no `query` field;
   the closed schema rejects legacy single-field and dual-field calls. Instructions
   explicitly prohibit dummy placeholders.
+- Pi 1.5 uses pi-schema validation and coerces scalars, including `null`, into
+  string arrays. `prepareArguments()` checks raw queries before coercion so the
+  required non-empty string-array contract cannot silently become `["null"]`.
+  The SDK still validates the complete closed schema afterward. Native-runtime
+  negative cases prove no Brave HTTP IO for null/scalar/non-string arrays or
+  legacy/ambiguous fields.
 - The former mutually exclusive optional `query`/`queries` design was unreliable
   with provider-enforced schemas: models populated both fields even after making
   the unused field nullable. The single-array contract removes that choice rather
@@ -129,7 +139,8 @@ These notes record the concrete SDK behavior on which ChatWCA relies. They are a
 
 ## Strict sandbox resources and tools (Phase 6)
 
-The installed package and runtime exports were re-verified at `1.2.0` when upgrading the strict adapter:
+The installed package and runtime exports were initially verified at `1.2.0` and
+revalidated at `1.5.0` in the strict/built integration suites:
 
 - `createReadToolDefinition`, `createWriteToolDefinition`, `createEditToolDefinition`, `createBashToolDefinition`, `createLsToolDefinition`, `createGrepToolDefinition`, and `createFindToolDefinition` are exported. ChatWCA uses them only to obtain pinned names, labels, descriptions, TypeBox schemas, prompt snippets/guidelines, and edit argument preparation; none of their `execute` functions or TUI renderers are retained.
 - `createAgentSessionFromServices()` accepts both `customTools` and a `tools` allowlist. In 1.2.0 a custom definition replaces the same-name built-in in the final registry, while the allowlist filters built-in, extension, and SDK tools. Sandboxed sessions pass the same seven worker-backed coding names plus explicitly selected app-owned parent tool names in both places and contract-test `session.agent.state.tools`.
@@ -218,6 +229,10 @@ Pi persistence is synchronous and append-only once a session file exists. A new 
 2. Setup-only entries (model, thinking level, system prompt/tool declarations) remain memory-only.
 3. On the first user or assistant message append, Pi writes the header and accumulated entries synchronously. The user `message_end` listener runs before this append; ChatWCA reconciles durability in its deferred event callback, after persistence.
 4. Later entries are appended synchronously.
+5. In Pi 1.5, `_appendEntry` rolls back the failed in-memory entry/index/leaf on
+   persistence failure. This does not make separate user and attribution appends
+   atomic or eliminate partial-write/crash risk. ChatWCA still rejects attributed
+   success and retires a failed writer; durable users without metadata stay unknown.
 
 User-only conversations and forks are durable, discoverable, and survive process exit without an assistant reply. Empty conversations do not. ChatWCA marks both user and assistant completions durable; no application JSONL writer is used.
 
@@ -255,7 +270,14 @@ The event union includes core lifecycle and stream events:
 
 It is not the nested `{ source: ... }` shape shown in the original conceptual design example. `steer(text, images?)` and `followUp(text, images?)` are also available directly.
 
-Prompt preflight can be observed with `preflightResult(success)`. A `true` callback means accepted/queued; the returned promise still waits for the whole run. Errors after acceptance are represented by messages/events. `abort()` waits for the agent to become idle and is suitable for lifecycle coordination.
+Native prompt preflight reports `preflightResult(disposition)` with **strings**
+`"started" | "queued" | "handled"`, not booleans. It is not an authorization veto
+or durable-success guarantee. ChatWCA admits work at its final synchronous server
+handoff and delays its attributed `"started"` notification until both native user
+and author-metadata appends succeed. Native input rejection may omit the callback;
+core can represent later failures as assistant errors even when the prompt promise
+resolves. The adapter keeps a separate failure channel. `abort()` waits for the
+agent to become idle and remains suitable for lifecycle coordination.
 
 ## Active branch and entry IDs
 
@@ -282,7 +304,7 @@ To preserve a live source conversation, ChatWCA must follow the design and invok
 
 ## Test model support
 
-`@earendil-works/pi-ai` 1.2.0 exports a deterministic faux provider (`fauxProvider`, `fauxAssistantMessage`, `fauxText`, `fauxThinking`, and `fauxToolCall`). It supports scripted responses, configurable streaming rate, text/image model declarations, and no paid provider.
+`@earendil-works/pi-ai` 1.5.0 exports a deterministic faux provider (`fauxProvider`, `fauxAssistantMessage`, `fauxText`, `fauxThinking`, and `fauxToolCall`). It supports scripted responses, configurable streaming rate, text/image model declarations, and no paid provider.
 
 The disposable smoke test runs with:
 

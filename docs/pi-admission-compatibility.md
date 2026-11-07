@@ -1,5 +1,12 @@
 # Pinned Pi admission and attribution compatibility (Task 1)
 
+**Current pin: Pi 1.5.0.** The investigation below records the original 1.2.0
+characterization. It is retained as history, not a current version constraint.
+The same native compatibility tests now run against 1.5.0; persistence-failure
+expectations explicitly assert its new in-memory rollback rather than preserving
+the old phantom-entry bug. See [Pi 1.5 upgrade](pi-1.5-upgrade.md). Admission policy
+below is unchanged; the old implementation-status paragraphs are historical.
+
 ## Current decision: server handoff admits prompt work
 
 The former SDK admission-hook blocker/remedy decision is **superseded** by the

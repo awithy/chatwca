@@ -48,9 +48,9 @@ CHATWCA_HOST=127.0.0.1 npm start
 
 Open **http://127.0.0.1:8787** and log in. This HTTP setup is for local loopback development only; production requires HTTPS/mTLS. `npm start` uses the existing production build; it does not build first. Existing and new workspaces have no user memberships until an admin assigns them.
 
-`npm ci` installs the pinned Pi SDK (**1.2.0**) and its local CLI. A global Pi installation is not required. Configure providers, credentials, and defaults through Pi; ChatWCA has no browser model or credential settings.
+`npm ci` installs the pinned Pi SDK (**1.5.0**) and its local CLI. A global Pi installation is not required. Configure providers, credentials, and defaults through Pi; ChatWCA has no browser model or credential settings.
 
-> **Dependency boundary:** the locked npm graph audits clean after narrow security updates, but overrides apply to ChatWCA's unbundled SDK, not Pi1.2.0's prebundled CLI/RPC code. The `npx pi` commands in this README launch that bundled CLI and are **not security-approved by the clean audit**; do not use them with untrusted networks/packages. See [dependency updates and remaining artifact review](docs/dependency-updates.md). Release remains blocked.
+Pi 1.5.0 supplies the HTTP/glob security updates upstream; no application dependency overrides remain. The upgrade includes targeted checks of the actual packaged CLI/RPC code, not just the unbundled SDK. See [Pi upgrade compatibility and verification](docs/pi-1.5-upgrade.md). This does not authorize deployment or arbitrary untrusted extensions.
 
 ### Model selection
 

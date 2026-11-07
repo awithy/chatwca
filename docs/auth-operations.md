@@ -16,7 +16,9 @@ treating documented policy as verified target-host behavior.
 
 Requirements: Node >=22.19.0, npm, installed locked dependencies, built application
 and native/worker artifacts, a dedicated service user, and operator-controlled
-storage. The pinned Pi SDK remains 1.2.0; do not upgrade it as part of migration.
+storage. The verified Pi SDK pin is now 1.5.0; install the repository lockfile rather
+than independently upgrading beyond it during migration. See the
+[Pi upgrade acceptance](pi-1.5-upgrade.md).
 For model use configure Pi as that service user, without disclosing credentials to
 workspaces. Hash generation itself needs no model/provider or inference call.
 

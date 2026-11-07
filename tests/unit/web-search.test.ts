@@ -128,6 +128,12 @@ describe("Brave web_search tool", () => {
     { query: "OpenAI official website", queries: ["x"], count: 3 },
     { query: "OpenAI official website", queries: ["OpenAI official website"], count: 3 },
     { queries: null },
+    { queries: "search" },
+    { queries: false },
+    { queries: 42 },
+    { queries: [null] },
+    { queries: [42] },
+    { queries: [false] },
     { queries: [] },
     { queries: [""] },
     { queries: ["x".repeat(MAX_WEB_SEARCH_QUERY_LENGTH + 1)] },
@@ -136,8 +142,11 @@ describe("Brave web_search tool", () => {
     { queries: ["search"], count: 21 },
   ])("rejects legacy, ambiguous, missing, and out-of-bounds arguments (%j)", (input) => {
     const tool = createWebSearchTool({ apiKey: "server-secret", timeoutMs: 1_000 });
+    // This is the SDK execution order: preparation must see raw input before
+    // pi-schema can coerce null/scalars into apparently valid string arrays.
     expect(() => validateToolArguments(tool, {
-      type: "toolCall", id: "invalid-search", name: tool.name, arguments: input,
+      type: "toolCall", id: "invalid-search", name: tool.name,
+      arguments: tool.prepareArguments!(input),
     })).toThrow("Validation failed");
   });
 

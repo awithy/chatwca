@@ -245,8 +245,9 @@ describe("real pinned Pi attribution adapter", () => {
     await expect(f.registry.prompt(f.record.id, "failed", [], undefined, { author: alice, recheck() {} })).rejects.toBeDefined();
     await f.idle();
     expect(f.events.some((e) => e.type === "message.completed" && e.payload.message.role === "user")).toBe(false);
-    // Native append advances the in-memory tree BEFORE its real filesystem write fails.
-    expect(manager.getEntries().some((e) => e.type === "custom" && e.customType === AUTHOR_CUSTOM_TYPE)).toBe(true);
+    // Pi 1.5 rolls back the failed metadata append; our adapter must still
+    // reject success and retire the writer after the user/metadata split fails.
+    expect(manager.getEntries().some((e) => e.type === "custom" && e.customType === AUTHOR_CUSTOM_TYPE)).toBe(false);
     expect((await f.registry.getState(f.record.id)).messages.find((m) => m.role === "user")).toMatchObject({ author: { kind: "unknown" } });
     expect(await readFile(f.record.sessionFile, "utf8")).not.toContain(AUTHOR_CUSTOM_TYPE);
     await expect(f.record.runtime.prompt("next", { submission: { submissionId: randomUUID(), author: bob } })).rejects.toBeDefined();

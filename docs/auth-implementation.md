@@ -1,14 +1,16 @@
 # Authentication implementation progress
 
-## Current consolidation — implementation mounted; release BLOCKED
+## Current consolidation — implementation mounted; rollout NOT APPROVED
 
-**Dependency follow-up (2026-11-07):** the resolved npm graph now audits **0**, after
-narrow parser/HTTP/glob/build/test updates with Pi1.2.0 retained. Fresh installation,
-build, unit2490/integration283, both built profiles, smoke26 and strict checks pass.
-See [dependency update](dependency-updates.md) for current verification and the
-remaining prebundled CLI/RPC artifact-risk decision. The earlier installation/gate
-provenance below describes the pre-update auth baseline, not identical dependency
-bytes. This follow-up does not grant release approval.
+**Pi upgrade (2026-11-07):** agent and pi-ai are **1.5.0**, with no application
+overrides and audit **0**. The old bundled-artifact blocker is remediated upstream
+and checked in the actual packaged CLI/RPC runtime. Fresh installation/build, unit
+**2496**/integration**292**, both built profiles, smoke**28**, strict**79 TS +3 JS**,
+browser/native and full built operator gates pass. See [Pi upgrade](pi-1.5-upgrade.md)
+for the raw-argument coercion guard, stronger failed-append expectations and retained
+initial upgrade failures. The earlier installation/count provenance below describes
+the pre-update auth baseline, not identical dependency bytes. This follow-up does
+not grant release approval; bounded built variants and target-host sign-off remain.
 
 Supported deployment scope is **Linux x86_64 only**. ARM64 is not supported and is
 not a release gate; historical ARM64-gate statements below are superseded. Existing
@@ -66,10 +68,9 @@ profiles, native admin extension/image/queue awaits across logout/expiry/socket 
 handled/thrown/structured failure semantics and native historical author reopen after
 reconstructing renamed/removed account directories. These cases are also in full unit.
 
-**Release remains BLOCKED:** the resolved graph now audits clean, but Pi1.2.0
-prebundled CLI/RPC copies are not rewritten by npm overrides and have no recorded
-artifact-risk acceptance or bundle remediation. ARM64 is out of scope, not a release
-blocker. Local finite matrix acceptance is closed, not blanket Task18/20 approval.
+**Release is not approved:** the Pi1.2.0 graph/bundle blocker is now remediated
+through the explicitly authorized Pi1.5.0 upgrade, not a risk waiver. ARM64 is out
+of scope. Local finite matrix acceptance is closed, not blanket Task18/20 approval.
 Built compaction/unrestricted extensions/native-fault injection, admin/job agent-history
 tool invocation, full global/relocated aliases and effective profile-switch/replacement
 races remain source/native evidence rather than new built proof. Not every preparation×
@@ -83,7 +84,8 @@ standalone limits and open acceptance are in [checkpoint.md](../checkpoint.md) a
 [auth-release-evidence.md](auth-release-evidence.md). Operator instructions and their
 explicit rollout/recovery limits are in [auth-operations.md](auth-operations.md).
 No production config/data/session access, paid inference, deployment/service restart,
-SDK upgrade/installed patch or git reset/staging/commit was performed by verification.
+manual installed-file patch or git reset/staging/commit was performed. The current
+follow-up explicitly upgrades the SDK; older increments retain their original scope.
 
 ## Increment 1: account, password, configuration, and session primitives
 

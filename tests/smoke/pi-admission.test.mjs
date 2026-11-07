@@ -118,10 +118,10 @@ function identityProbe(session) {
 
 const image = { type: /** @type {const} */ ("image"), mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==" };
 
-test("SDK characterization is pinned to coding-agent 1.2.0", async () => {
+test("SDK characterization is pinned to coding-agent 1.5.0", async () => {
   const packageFile = join(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))), "../package.json");
   const manifest = /** @type {{ version: string }} */ (JSON.parse(await readFile(packageFile, "utf8")));
-  assert.equal(manifest.version, "1.2.0");
+  assert.equal(manifest.version, "1.5.0");
 });
 
 test("pinned Pi: ordinary async input, started callback, events, append, dispatch order", { timeout: 10_000 }, async () => {
@@ -433,7 +433,7 @@ test("pinned Pi: append IO failure happens after browser-relevant user events an
     await assert.rejects(session.prompt("append fault"), /EEXIST/);
     assert.ok(events.includes("user"));
     assert.equal(f.faux.state.callCount, 0);
-    assert.equal(users(session.sessionManager).length, 1, "Pi updates the in-memory tree before IO");
+    assert.equal(users(session.sessionManager).length, 0, "Pi 1.5 rolls back the failed entry instead of retaining an unpersisted user");
     assert.equal(session.isIdle, true);
   } finally { await f.close(); }
 });
@@ -466,7 +466,8 @@ test("pinned Pi: native metadata append failure is swallowed by core as assistan
     assert.ok(native.some((e) => e.type === "message" && e.message.role === "user"));
     assert.equal(native.some((e) => e.type === "custom" && e.customType === "test.failed-attribution"), false);
     assert.ok(native.some((e) => e.type === "message" && e.message.role === "assistant" && e.message.stopReason === "error"));
-    assert.ok(manager.getBranch().some((e) => e.type === "custom" && e.customType === "test.failed-attribution"), "memory/disk diverge on failed IO; discard or reconstruct this runtime");
+    assert.equal(manager.getBranch().some((e) => e.type === "custom" && e.customType === "test.failed-attribution"), false, "Pi 1.5 rolls back failed metadata rather than leaving a phantom parent");
+    assert.deepEqual(manager.getBranch().map((e) => e.id), native.filter((e) => e.type !== "session").map((e) => e.id), "the native in-memory branch and durable entry chain remain aligned");
     manager.appendMessage = append;
     f.faux.setResponses([fauxAssistantMessage("ok")]);
     await probe.context.run("B", () => session.prompt("same"));

@@ -1,6 +1,19 @@
 # Dependency security update — 2026-11-07
 
-## Scope and decision
+## Current follow-up: Pi 1.5.0 replaces the initial overrides
+
+The user subsequently authorized the SDK upgrade. Agent and pi-ai are now **1.5.0**,
+with upstream Undici8.12.3/Minimatch11.0.3 and **no application overrides**. Full and
+production-only audits report **0**. Targeted checks of the actual packaged CLI/RPC
+fix the old embedded-copy acceptance gap in the reviewed scope. See the
+[Pi upgrade report](pi-1.5-upgrade.md) for current compatibility changes and all fresh
+gates. No deployment approval is inferred.
+
+**Everything below records the initial Pi1.2.0 update and its then-open blocker.**
+Its pin, override, test counts and release-blocked decision are historical, superseded
+by the explicitly authorized upgrade above; they are not current requirements.
+
+## Historical initial scope and decision
 
 Apply a narrow security update to the npm dependency graph, not a broad SDK or
 major-toolchain upgrade. Keep `@earendil-works/pi-coding-agent` and the direct

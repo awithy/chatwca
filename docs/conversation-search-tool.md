@@ -2,7 +2,7 @@
 
 **Status:** The original tool capability was historically deployed following approval on 2026-10-03. The current implementation binds agent retrieval to the conversation's own workspace and mounts authenticated browser authorization independently; this does **not** mean the breaking multi-user rollout has been deployed/approved. Workspace selection remains default-off. See [auth operations](auth-operations.md), the [security design](../design.md) and [`checkpoint.md`](../checkpoint.md) for current gates.
 
-**Runtime:** Node.js 22.19+, TypeScript, Pi SDK 1.2.0
+**Runtime:** Node.js 22.19+, TypeScript, Pi SDK 1.5.0 (see [upgrade acceptance](pi-1.5-upgrade.md))
 
 **Deployment:** One ChatWCA server process per state set, authenticated admin/user roles and explicitly assigned sandboxed user workspaces; no anonymous-admin mode.
 

@@ -2,7 +2,7 @@
 
 **Status:** Implemented
 
-**Runtime:** Node.js 22.19+, TypeScript, Pi SDK 1.2.0
+**Runtime:** Node.js 22.19+, TypeScript, Pi SDK 1.5.0 (see [upgrade acceptance](pi-1.5-upgrade.md))
 
 **Audience:** Implementers and maintainers
 

@@ -33,7 +33,7 @@ test("streaming controls share the smaller button sizing without overflowing", a
   await createConversation(page);
   await page.getByRole("textbox", { name: "Message" }).fill("Stream slowly for compact composer controls");
   await page.getByRole("button", { name: "Send", exact: true }).click();
-  await expect(page.locator(".header-status")).toContainText("Running");
+  await expect(page.locator(".title-status")).toContainText("Running");
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 844 });
     for (const name of ["Attach images", "Steer", "Follow up", "Abort"]) {
@@ -44,6 +44,6 @@ test("streaming controls share the smaller button sizing without overflowing", a
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   }
   await page.getByRole("button", { name: "Abort", exact: true }).click();
-  await expect(page.locator(".header-status")).toContainText("Idle");
+  await expect(page.locator(".title-status")).toContainText("Idle");
   await deleteSelectedConversation(page);
 });

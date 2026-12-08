@@ -1,0 +1,214 @@
+/* Conversation properties cards (design doc §6.7). The panel container lives elsewhere. */
+.properties-card {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.properties-card + .properties-card {
+  margin-top: 12px;
+}
+
+.properties-card h3 {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.props {
+  margin: 0;
+}
+
+.prop {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  align-items: center;
+  column-gap: 8px;
+  min-height: 28px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.prop.is-top {
+  align-items: start;
+  padding: 6px 0;
+}
+
+.prop dt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prop dd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prop.is-top dt {
+  line-height: 16px;
+}
+
+.prop-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prop-status-running { color: var(--blue); }
+.prop-status-stopping { color: var(--amber); }
+.prop-status-error { color: var(--red); }
+.prop-status-scheduled { color: var(--violet); }
+.prop-status-idle { color: var(--green); }
+.prop-status-closed { color: var(--faint); }
+
+.prop-status .prop-text {
+  font-variant-numeric: tabular-nums;
+}
+
+.prop-warn {
+  flex: none;
+  color: var(--amber);
+}
+
+.prop-link {
+  flex: none;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  color: var(--accent);
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+.prop-link:hover {
+  text-decoration: underline;
+}
+
+.prop dd.prop-pills {
+  flex-wrap: wrap;
+  gap: 4px;
+  line-height: 16px;
+  white-space: normal;
+}
+
+.prop-pills .pill {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.prop-pills .pill > i {
+  flex: none;
+}
+
+.prop-avatars {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+}
+
+.prop-avatars .avatar {
+  width: 18px;
+  height: 18px;
+  font-size: 8px;
+}
+
+.avatar.is-job {
+  color: var(--on-accent);
+  background: var(--violet);
+}
+
+/* Context meter (D10): one fill, accent < 70%, amber 70–90%, red > 90%. */
+.context-meter {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+
+.context-meter.is-empty {
+  width: auto;
+}
+
+.context-meter-bar {
+  display: flex;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--input-border);
+}
+
+.context-meter-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.context-meter.is-warn .context-meter-fill { background: var(--amber); }
+.context-meter.is-danger .context-meter-fill { background: var(--red); }
+
+.context-meter-legend {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 5px;
+  color: var(--faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Usage */
+.stats {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.stat {
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-subtle);
+}
+
+.stat b {
+  display: block;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stat span {
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.card-note {
+  margin: 10px 0 0;
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.card-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}

@@ -15,7 +15,7 @@ test("streams text while its background sidebar status remains authoritative", a
   const composer = page.getByRole("textbox", { name: "Message" });
   await composer.fill(prompt);
   await page.getByRole("button", { name: "Send" }).click();
-  await expect(page.locator(".header-status")).toContainText("Running");
+  await expect(page.locator(".title-status")).toContainText("Running");
   await expect(page.locator(".message-assistant").last()).toContainText("Deterministic response");
 
   // The background conversation's status lives in its sidebar Recent row

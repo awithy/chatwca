@@ -98,7 +98,7 @@ test("managed badges and dismissible blocked notices survive reconnect and refre
   await page.getByRole("button", { name: "New conversation", exact: true }).click();
   await submitAndWait(page, prompt);
 
-  await expect(page.locator(".security-badge")).toHaveText("Sandboxed · Managed egress");
+  await expect(page.locator(".security-card")).toHaveAttribute("aria-label", "Conversation security: Sandboxed · Managed egress");
   const blocked = page.getByRole("region", { name: "Blocked network destinations" });
   await expect(blocked).toContainText("blocked.example.com");
   await expect(blocked).toContainText("port 443");
@@ -118,7 +118,7 @@ test("managed badges and dismissible blocked notices survive reconnect and refre
   await page.getByRole("button", { name: "Fork conversation from this message" }).click();
   await expect(page.getByRole("heading", { name: "Untitled conversation", exact: true })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Message" })).toHaveValue(prompt);
-  await expect(page.locator(".security-badge")).toHaveText("Sandboxed · Managed egress");
+  await expect(page.locator(".security-card")).toHaveAttribute("aria-label", "Conversation security: Sandboxed · Managed egress");
   await openConversationActions(page);
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Delete", exact: true }).click();
@@ -128,7 +128,7 @@ test("managed badges and dismissible blocked notices survive reconnect and refre
   await page.getByRole("button", { name: "Rewind conversation to this message" }).click();
   await expect(page.getByRole("heading", { name: "Untitled conversation", exact: true })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Message" })).toHaveValue(prompt);
-  await expect(page.locator(".security-badge")).toHaveText("Sandboxed · Managed egress");
+  await expect(page.locator(".security-card")).toHaveAttribute("aria-label", "Conversation security: Sandboxed · Managed egress");
   await openConversationActions(page);
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Delete", exact: true }).click();
@@ -177,7 +177,7 @@ test("recovers only the in-memory selected workspace and conversation after a so
   expect(sourceId).toBeDefined();
   await page.getByRole("textbox", { name: "Message" }).fill(prompt);
   await page.getByRole("button", { name: "Send" }).click();
-  await expect(page.locator(".header-status")).toContainText("Running");
+  await expect(page.locator(".title-status")).toContainText("Running");
 
   await expect.poll(() => page.evaluate(() => (
     window as typeof window & { __chatwcaSocketCloses?: number }
@@ -190,7 +190,7 @@ test("recovers only the in-memory selected workspace and conversation after a so
     `Deterministic response to: ${prompt}`,
     { timeout: 4_000 },
   );
-  await expect(page.locator(".header-status")).toContainText("Idle");
+  await expect(page.locator(".title-status")).toContainText("Idle");
   await expect(page.getByRole("textbox", { name: "Message" })).toHaveValue("");
 
   const initiallySelectedWorkspace = sent.find(

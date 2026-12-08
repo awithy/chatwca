@@ -1,0 +1,259 @@
+/* Conversation page: layout with the properties panel, title block, top-bar actions and the ⋮ sheet
+   (design doc §6.3, §6.4, §6.7, D2, D3). Card internals live in properties.css. */
+
+.conversation-layout {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.conversation-layout.has-panel {
+  grid-template-columns: minmax(0, 1fr) 300px;
+}
+
+.conversation-layout > .conversation-content {
+  min-width: 0;
+  min-height: 0;
+}
+
+.conversation-panel {
+  min-width: 0;
+  min-height: 0;
+  padding: 20px 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-left: 1px solid var(--border);
+  background: var(--background);
+}
+
+.conversation-panel-backdrop {
+  display: none;
+}
+
+/* Title block: scrolls with the timeline, never sticky. */
+.conversation-title {
+  width: min(58rem, 100%);
+  margin: 0 auto;
+  padding: 24px clamp(1rem, 4vw, 3rem) 0;
+}
+
+.conversation-title + .message-list {
+  padding-top: 20px;
+}
+
+.conversation-title + .message-list.has-no-messages {
+  min-height: auto;
+}
+
+.conversation-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 30px;
+}
+
+.title-status {
+  display: inline-flex;
+  flex: none;
+}
+
+.conversation-title-row h1 {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: -0.3px;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.title-edit {
+  width: 26px;
+  height: 26px;
+  color: var(--faint);
+}
+
+.conversation-title-form {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.conversation-title-form input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  outline: none;
+  color: var(--text);
+  background: var(--surface-subtle);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.conversation-title-form input[aria-invalid="true"] {
+  border-color: var(--red);
+}
+
+.conversation-subtitle {
+  margin: 4px 0 0;
+  overflow: hidden;
+  color: var(--faint);
+  font: 12px var(--mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Opening and closed conversations: title block above the empty state. */
+.conversation-placeholder {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow-y: auto;
+}
+
+.conversation-placeholder > .content-empty {
+  flex: 1;
+  min-height: 0;
+}
+
+/* Top-bar conversation actions */
+.top-bar-actions .btn-label {
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.job-pill {
+  border-color: color-mix(in srgb, var(--violet) 30%, transparent);
+  color: var(--violet);
+  background: color-mix(in srgb, var(--violet) 6%, transparent);
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.job-pill:hover {
+  background: color-mix(in srgb, var(--violet) 14%, transparent);
+}
+
+/* ⋮ sheet (≤720px): actions, the rename form, then the properties cards. */
+.mobile-conversation-actions {
+  display: grid;
+  padding: 6px;
+}
+
+.mobile-conversation-actions button {
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--text);
+  background: transparent;
+  text-align: left;
+}
+
+.mobile-conversation-actions button:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.mobile-conversation-actions .mobile-delete-action {
+  margin-top: 4px;
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 6px 6px;
+  color: var(--red);
+}
+
+.mobile-title-form {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+}
+
+.mobile-title-form label {
+  color: var(--faint);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.mobile-title-form input {
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--accent);
+  border-radius: 7px;
+  outline: none;
+  color: var(--text);
+  background: var(--surface-subtle);
+}
+
+.mobile-title-form > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.mobile-conversation-properties {
+  padding: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.mobile-conversation-properties .card {
+  background: var(--surface-subtle);
+}
+
+@media (max-width: 1050px) {
+  .conversation-layout.has-panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .conversation-panel.is-drawer {
+    position: absolute;
+    z-index: 12;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(300px, calc(100% - 40px));
+    background: var(--surface-subtle);
+    box-shadow: -16px 0 48px var(--shadow);
+  }
+
+  .conversation-panel-backdrop {
+    position: absolute;
+    z-index: 11;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    background: var(--backdrop);
+  }
+
+  .top-bar-actions .btn-label {
+    max-width: 9rem;
+  }
+}
+
+@media (max-width: 720px) {
+  .conversation-panel,
+  .conversation-panel-backdrop {
+    display: none;
+  }
+
+  .conversation-title {
+    padding-top: 16px;
+  }
+}

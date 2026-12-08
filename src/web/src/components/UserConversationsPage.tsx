@@ -6,12 +6,9 @@ import type { ChatViewState } from "../api/view-state.js";
 import { DraftComposer } from "./DraftComposer.js";
 import { MessageTimeline, type SearchMessageTarget } from "./MessageTimeline.js";
 import { ScopedUserSearch } from "./ScopedUserSearch.js";
+import { USER_DISCLOSURES } from "./user-disclosures.js";
 
-export const USER_DISCLOSURES = {
-  remote_provider_execution: "Conversation content may be sent to the configured model provider.",
-  administrator_data_grants: "Administrator-configured tools and data grants may expose additional information to this workspace.",
-  managed_egress: "Tools may send workspace content to administrator-approved external destinations.",
-} as const;
+export { USER_DISCLOSURES };
 
 /** Deliberately consumes only user projections; no host paths or admin-form fallbacks. */
 export function UserConversationsPage({ client, chat, config, error, user, onSignOut }: {

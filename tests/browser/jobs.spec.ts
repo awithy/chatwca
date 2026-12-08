@@ -116,7 +116,7 @@ test("live runs lock mutation, retain disable and abort, escape hook output, and
   await openConversationActions(page);
   await expect(page.getByText("Scheduled job · View run")).toBeVisible();
   await expect(page.getByLabel("Edit conversation title")).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Close", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Close session", exact: true })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Delete", exact: true })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Abort", exact: true })).toBeEnabled();
   await page.getByText("Scheduled job · View run").click();

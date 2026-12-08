@@ -56,7 +56,7 @@ test("keyboard focus and primary chat controls remain operable", async ({ page }
   await expect(page.locator(".composer")).toHaveCSS("border-color", "rgb(124, 140, 255)");
 
   await page.keyboard.press("Enter");
-  await expect(page.locator(".header-status")).toContainText("Running");
+  await expect(page.locator(".title-status")).toContainText("Running");
   await expect(page.getByRole("button", { name: "Steer" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Follow up" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Abort" })).toBeVisible();
@@ -64,9 +64,9 @@ test("keyboard focus and primary chat controls remain operable", async ({ page }
   await page.getByRole("button", { name: "Follow up" }).click();
   await expect(page.getByText("1 follow-up")).toBeVisible();
   await page.getByRole("button", { name: "Abort" }).click();
-  await expect(page.locator(".header-status")).toContainText("Idle");
+  await expect(page.locator(".title-status")).toContainText("Idle");
   await openConversationActions(page);
-  await expect(page.getByRole("button", { name: "Close", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Close session", exact: true })).toBeEnabled();
   await expect(page.getByRole("button", { name: "Delete", exact: true })).toBeEnabled();
   await deleteSelectedConversation(page);
 });
@@ -105,7 +105,8 @@ test("responsive layout prioritizes chat and moves navigation and actions into m
   await expect(sidebar).not.toBeInViewport();
 
   await page.getByRole("button", { name: "New conversation", exact: true }).click();
-  await expect(page.locator(".conversation-header")).toBeHidden();
+  await expect(page.locator(".top-bar-actions")).toBeHidden();
+  await expect(page.locator(".conversation-panel")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Open conversation actions" })).toBeVisible();
   const layout = await page.evaluate(() => ({
     contentHeight: document.querySelector<HTMLElement>(".conversation-content")?.getBoundingClientRect().height ?? 0,
@@ -119,8 +120,11 @@ test("responsive layout prioritizes chat and moves navigation and actions into m
   await expect(actions).toHaveJSProperty("tagName", "SECTION");
   await expect(actions.getByRole("button", { name: "New conversation" })).toBeVisible();
   await expect(actions.getByRole("button", { name: "Rename" })).toBeVisible();
-  await expect(actions.getByRole("button", { name: "Close", exact: true })).toBeEnabled();
+  await expect(actions.getByRole("button", { name: "Close session", exact: true })).toBeEnabled();
   await expect(actions.getByRole("button", { name: "Delete", exact: true })).toBeEnabled();
+  // The properties cards move into the sheet at ≤720px.
+  await expect(actions.locator(".security-card")).toBeVisible();
+  await expect(actions.locator(".usage-card")).toContainText("Messages");
   await actions.getByRole("button", { name: "Rename" }).click();
   await page.getByLabel("Conversation title", { exact: true }).fill("Mobile conversation");
   await page.getByRole("button", { name: "Save", exact: true }).click();
@@ -202,13 +206,14 @@ test("long generated conversation titles do not push the chat workspace out of v
 
   const layout = await page.evaluate(() => {
     const conversationPage = document.querySelector<HTMLElement>(".conversation-page");
-    const header = document.querySelector<HTMLElement>(".conversation-header");
+    const header = document.querySelector<HTMLElement>(".top-bar");
     const content = document.querySelector<HTMLElement>(".conversation-content");
     const composer = document.querySelector<HTMLElement>(".composer");
     const title = document.querySelector<HTMLElement>(".conversation-title-row h1");
+    const crumbTitle = document.querySelector<HTMLElement>(".top-bar .crumb-title strong");
     if (
       conversationPage === null || header === null || content === null ||
-      composer === null || title === null
+      composer === null || title === null || crumbTitle === null
     ) {
       throw new Error("Expected an open conversation layout");
     }
@@ -219,11 +224,13 @@ test("long generated conversation titles do not push the chat workspace out of v
       content: content.getBoundingClientRect().toJSON(),
       composer: composer.getBoundingClientRect().toJSON(),
       titleIsTruncated: title.scrollWidth > title.clientWidth,
+      crumbIsTruncated: crumbTitle.scrollWidth > crumbTitle.clientWidth,
     };
   });
 
-  expect(layout.header.height).toBeLessThanOrEqual(36);
+  expect(layout.header.height).toBeLessThanOrEqual(46);
   expect(layout.header.right).toBeLessThanOrEqual(layout.page.right);
+  expect(layout.crumbIsTruncated).toBe(true);
   expect(layout.content.right).toBeLessThanOrEqual(layout.page.right);
   expect(layout.composer.left).toBeGreaterThanOrEqual(layout.page.left);
   expect(layout.composer.right).toBeLessThanOrEqual(layout.page.right);

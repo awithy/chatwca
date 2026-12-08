@@ -60,7 +60,7 @@ test("create, switch, close, reopen, and delete selected-workspace conversations
   await expect(alphaRow).toBeVisible();
 
   await openConversationActions(page);
-  await page.getByRole("button", { name: "New", exact: true }).click();
+  await page.getByRole("button", { name: "New in Browser workspace", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Message" })).toBeEnabled();
   await submitAndWait(page, betaPrompt);
   const betaRow = sidebarConversations.getByRole("button", { name: new RegExp(betaPrompt) });
@@ -71,12 +71,12 @@ test("create, switch, close, reopen, and delete selected-workspace conversations
   await betaRow.click();
   await openConversationActions(page);
   page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByRole("button", { name: "Close session", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Start in Browser workspace" })).toBeVisible();
   await expect(betaRow).toContainText("Closed");
 
   await betaRow.click();
-  await expect(page.locator(".header-status")).toContainText("Idle");
+  await expect(page.locator(".title-status")).toContainText("Idle");
   await expect(page.locator(".message-user")).toContainText(betaPrompt);
 
   await deleteSelectedConversation(page);

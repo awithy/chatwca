@@ -54,7 +54,7 @@ async function createSelectedConversation(
   await expect(page.getByRole("heading", { name: `Start in ${workspaceName}` })).toBeVisible();
   await page.getByRole("button", { name: "New conversation", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Message" })).toBeEnabled();
-  await expect(page.locator(".conversation-workspace-path")).toContainText(workspacePath);
+  await expect(page.locator(".conversation-subtitle")).toContainText(workspacePath);
 }
 
 test("does not request Pi history before a workspace is selected", async ({ page }) => {
@@ -181,7 +181,9 @@ test("enables and disables parent-owned HTTP tools per workspace", async ({ page
 
   await expect(page.getByRole("heading", { name: `Start in ${name}` })).toBeVisible();
   await page.getByRole("button", { name: "New conversation", exact: true }).click();
-  await expect(page.getByLabel(/1 parent-owned HTTP tool: network_brain_search/)).toBeVisible();
+  const security = page.locator(".security-card");
+  await expect(security.locator(".prop-http-tools")).toHaveText("network_brain_search");
+  await expect(security).toContainText("HTTP tools run outside sandbox networking");
   await page.getByRole("button", { name: `Workspace actions for ${name}` }).click();
   await page.getByRole("button", { name: `Edit workspace ${name}` }).click();
   await expect(tool).toBeChecked();
@@ -189,7 +191,7 @@ test("enables and disables parent-owned HTTP tools per workspace", async ({ page
   await page.getByRole("button", { name: "Cancel" }).click();
   await openConversationActions(page);
   page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByRole("button", { name: "Close session", exact: true }).click();
 
   await page.getByRole("button", { name: `Workspace actions for ${name}` }).click();
   await page.getByRole("button", { name: `Edit workspace ${name}` }).click();
@@ -235,7 +237,7 @@ test("isolates workspace histories while a run continues in the background", asy
   await createSelectedConversation(page, "Isolated A", "/tmp/chatwca-isolated-a");
   await page.getByRole("textbox", { name: "Message" }).fill(backgroundPrompt);
   await page.getByRole("button", { name: "Send" }).click();
-  await expect(page.locator(".header-status")).toContainText("Running");
+  await expect(page.locator(".title-status")).toContainText("Running");
 
   await addWorkspace(page, "Isolated B", "/tmp/chatwca-isolated-b");
   await expect(page.getByRole("heading", { name: "Start in Isolated B" })).toBeVisible();
@@ -332,7 +334,7 @@ test("busy workspace mutation is rejected and removal retains closed sessions", 
 
   await openConversationActions(page);
   page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByRole("button", { name: "Close session", exact: true }).click();
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: `Workspace actions for ${workspaceName}` }).click();
   await page.getByRole("button", { name: `Remove workspace ${workspaceName}` }).click();
@@ -343,6 +345,6 @@ test("busy workspace mutation is rejected and removal retains closed sessions", 
   await expect(retained).toContainText("Closed");
   await expect(page.locator(".message-user")).toHaveCount(0);
   await retained.click();
-  await expect(page.locator(".header-status")).toContainText("Idle");
+  await expect(page.locator(".title-status")).toContainText("Idle");
   await expect(page.locator(".message-user")).toContainText(prompt);
 });

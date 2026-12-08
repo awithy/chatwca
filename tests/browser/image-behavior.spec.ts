@@ -135,7 +135,7 @@ test("paste, drop, selection, removal, resizing, and image submission", async ({
   const image = submittedMessage.getByRole("img", { name: "Attached image", exact: true });
   await expect(image).toBeVisible();
   await expect.poll(() => image.evaluate((element) => (element as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
-  await expect(page.locator(".header-status")).toContainText("Idle");
+  await expect(page.locator(".title-status")).toContainText("Idle");
   await page.reload();
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
   await workspaceRow(page, "Browser workspace").click();

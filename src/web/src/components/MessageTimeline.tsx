@@ -1,5 +1,5 @@
 import * as React from "react";
-import { useEffect, useRef, type UIEvent } from "react";
+import { useEffect, useRef, type ReactNode, type UIEvent } from "react";
 
 import type {
   NormalizedMessage,
@@ -34,6 +34,8 @@ export interface MessageTimelineProps {
   readonly rewindingEntryId?: string | null;
   readonly onFork?: (entryId: string) => void;
   readonly onRewind?: (entryId: string) => void;
+  /** Rendered above the log inside the scroll region (the conversation title block). */
+  readonly header?: ReactNode;
 }
 
 function formatTime(timestamp: number | undefined): string | null {
@@ -231,6 +233,7 @@ export function MessageTimeline({
   rewindingEntryId = null,
   onFork,
   onRewind,
+  header,
 }: MessageTimelineProps) {
   const timelineRef = useRef<HTMLDivElement>(null);
   const followOutputRef = useRef(true);
@@ -289,12 +292,15 @@ export function MessageTimeline({
     <div
       ref={timelineRef}
       className="message-timeline"
-      role="log"
-      aria-label="Conversation messages"
-      aria-live="polite"
       onScroll={trackScroll}
     >
-      <div className={`message-list${messages.length === 0 ? " has-no-messages" : ""}`}>
+      {header}
+      <div
+        className={`message-list${messages.length === 0 ? " has-no-messages" : ""}`}
+        role="log"
+        aria-label="Conversation messages"
+        aria-live="polite"
+      >
         {messages.length === 0 && (
           <div className="timeline-empty">
             <div className="timeline-empty-mark" aria-hidden="true">›_</div>

@@ -1,7 +1,7 @@
-# UI refresh checkpoint: P0 and P1 DONE, READY FOR P2/P3/P4/P6/P7/P8
+# UI refresh checkpoint: P0, P1 and P2 DONE, READY FOR P3/P4/P6/P7/P8
 
-Hand-off for implementation sessions. Planning was completed on 2026-12-08. P0 (foundations)
-and P1 (shell and sidebar) were completed on 2026-12-08.
+Hand-off for implementation sessions. Planning was completed on 2026-12-08. P0 (foundations),
+P1 (shell and sidebar) and P2 (conversation page and properties panel) were completed on 2026-12-08.
 
 > The earlier auth/RBAC release checkpoint is preserved in git. Recover it with
 > `git log -- checkpoint.md` and `git show <commit>:checkpoint.md`. That work is separate
@@ -144,13 +144,59 @@ These are the recommendations in design doc §4, all accepted by the user:
   pinned footer; the 800px "compact desktop drawer" test now asserts the always-visible 190px sidebar. 89 passed,
   2 skipped (the optional-history pair, as before).
 
+### P2: Conversation page and properties panel (2026-12-08)
+
+- **P2.1 actions.** `useConversationActions.ts` (`useConversationActions({ client, controller, connected, workspace,
+  workspaceUnavailable, summary, conversation, onNavigate })`) owns create, rename, close, delete (`remove`),
+  fork/rewind (`branch`), abort and prompt, each with `{ enabled, pending, run }`. It builds on the P1 controller's
+  `runExclusive` lock; confirm texts are unchanged. It is admin-only for now; P5 should generalise its input (the
+  user page has `mutationLocked` instead of `owner`). Enablement is unified: create/close/delete now also wait for
+  the opening conversation on mobile.
+- **P2.2 title block and top bar.** `ConversationTitle.tsx`: 16px ring in `span.title-status` (visually hidden
+  status label, "Opening" while loading — **`.title-status` replaces `.header-status` in every spec**), `h1`
+  (single-line ellipsis), pencil `Edit conversation title`, the inline form (same `conversation-title-input` id and
+  "Conversation title" label; Escape cancels and focus returns to the pencil), and `p.conversation-subtitle`
+  (`conversationSubtitle(facts)`; `createConversation` now checks the path there). The title block is passed to
+  `MessageTimeline` as a new `header` prop and renders inside the `.message-timeline` scroll container, so
+  **`role="log"` moved to the inner `.message-list`** (P3 should keep a scroll wrapper around the log). For opening
+  and closed conversations it renders above `.content-empty` in `.conversation-placeholder`. Top bar actions:
+  `Scheduled job · View run` (`.pill.job-pill`), `New in <workspace>` (`.btn-label` truncates), `Delete`
+  (`.btn.danger`), `Close session`, and the panel toggle. The `⋮` sheet keeps New conversation / Rename (mobile title
+  form) / **Close session** (was "Close") / Delete / View scheduled run, then the properties cards.
+  `ConversationHeader.tsx` and its unit test are deleted; the legacy header, popover, badge and mobile-facts rules
+  were pruned from `app.css`, and the unused `--sandbox-badge-*`/`--unrestricted-badge-*` aliases from `tokens.css`.
+- **P2.3 facts.** `conversation-facts.ts`: `conversationFacts({ role: "admin" | "user", conversation, summary,
+  workspace, config?, workspaceUnavailable? })` → `ConversationFacts` (status ring/label/active/since/job, workspace
+  issue, `location` = cwd or workspace name for users, `startedBy`, model, context, participants, security with
+  `ToolGrant` names vs capability, usage, messageCount, created/updated), plus `conversationUsage`, `participants`,
+  `conversationStatusLabel`, `HTTP_TOOLS_DISCLOSURE`. `USER_DISCLOSURES` moved to `user-disclosures.ts`
+  (re-exported from `UserConversationsPage`). Tests: `tests/unit/web-conversation-facts.test.ts`.
+- **P2.4 panel.** `ConversationProperties.tsx` renders the three cards as a fragment (Properties, Security with
+  `aria-label="Conversation security: …"` on `section.security-card`, Usage; closed → Messages row, `—` security
+  rows and the closed notice; 1 Hz elapsed ticker while active; `View run` button when a job owns it).
+  `ContextMeter.tsx` (`role="meter"`, accent/`is-warn`/`is-danger`; its local `formatContextTokens` keeps one decimal
+  below 100k, unlike `formatTokens`). `PropertiesPanel.tsx`: `usePropertiesPanel(conversationId)` →
+  `{ mode: docked|drawer|sheet, open, toggle, close, toggleRef }` with `localStorage["chatwca.ui.propertiesPanel"]`
+  (`open`/`closed`, docked mode only), `useMediaQuery`, `PropertiesPanelToggle` ("Toggle conversation details",
+  `aria-expanded`), and `PropertiesPanel` (`aside#conversation-properties` "Conversation details"; at ≤1050px an
+  `is-drawer` overlay with a "Close conversation details" backdrop and Escape; not rendered at ≤720px).
+  Tests: `tests/unit/web-conversation-properties.test.ts`.
+- **CSS.** New `styles/conversation.css` (layout grid with the 300px panel, drawer, title block, top-bar action
+  bits, ⋮ sheet) and `styles/properties.css` (card internals), imported after `sidebar.css`. `.crumb-link` now
+  shrinks so long workspace names cannot push the top-bar actions off screen.
+- **Browser specs.** `conversation-header.spec.ts` is rewritten (top bar at 1280/900/800, keyboard rename, breadcrumb
+  back, active-run restrictions with `Running · Ns`, and a new panel spec: facts, toggle persistence across reload,
+  the 1024px drawer with Escape/backdrop). `openConversationActions` now only opens the sheet at ≤720px. Security
+  assertions use `.security-card` (aria-label) and `.prop-http-tools`/`.prop-history-tools`. The optional-history
+  pair in `conversation-history.spec.ts` was updated and passes with `CHATWCA_BROWSER_HISTORY_MODE=optional`.
+  Full run: 90 passed, 2 skipped. Sub-agents wrote `ConversationProperties`, `ContextMeter`, `properties.css` and
+  both new unit test files; the lead wrote the rest and reviewed theirs.
+
 ## Next step
 
-Start **P2** (conversation page and properties panel, design doc §6.3–6.4, §6.7 and §9), which now unblocks.
-In parallel:
-
-- P3, P4, P7, P8 and the server-side P6 can proceed in parallel.
-- P5 follows P2–P4.
-- P9 is last.
+P3 (rail timeline), P4 (composer), P7 (Jump to…), P8 (secondary surfaces) and the server-side P6 can proceed in
+parallel. P5 (user-role page) follows P3 and P4 and should reuse `conversationFacts({ role: "user" })`,
+`ConversationTitle`, `ConversationProperties`, `PropertiesPanel` and a generalised `useConversationActions`. P9 is
+last.
 
 Every task runs `npm run typecheck`, `npm run test:unit` and `npm run test:browser`.

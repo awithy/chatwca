@@ -62,9 +62,9 @@ for (const profile of ["unrestricted", "workspace-sandboxed"] as const) {
     // faux-model turn before testing close/reopen policy recapture.
     const durablePrompt = `History policy persistence ${profile}`;
     await submitAndWait(page, durablePrompt);
-    const badge = page.locator(".conversation-tools-badge");
-    await expect(badge).toBeVisible();
-    await expect(badge).toHaveAttribute("aria-label", /Captured conversation history tools: conversation_search, conversation_read/);
+    const badge = page.locator(".security-card .prop-history-tools");
+    await expect(badge).toHaveText("conversation_searchconversation_read");
+    await expect(page.locator(".security-card")).toContainText("only from this conversation’s own workspace");
 
     const locked = await edit(page, name);
     await expect(locked.getByRole("checkbox", { name: "Enable conversation history", exact: true })).toBeDisabled();
@@ -74,20 +74,20 @@ for (const profile of ["unrestricted", "workspace-sandboxed"] as const) {
     await expect(locked).not.toBeVisible();
     const rename = sent.find((frame) => frame.type === "workspace.update" && frame.name === `${name} updated`);
     expect(rename).not.toHaveProperty("conversationToolsEnabled");
-    await expect(badge).toBeVisible();
+    await expect(badge).toHaveText("conversation_searchconversation_read");
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByRole("button", { name: "Open conversation actions" }).click();
     const mobile = page.getByRole("region", { name: "Conversation actions" });
-    await expect(mobile).toContainText("Conversation history toolsconversation_search, conversation_read");
+    await expect(mobile.locator(".prop-history-tools")).toHaveText("conversation_searchconversation_read");
     await expect(mobile).toContainText("only from this conversation’s own workspace");
     await expect(mobile).toContainText("optional provider reranking");
-    await expect(mobile.locator(".mobile-conversation-history-fact dd")).toHaveCSS("white-space", "normal");
+    await expect(mobile.locator(".prop-history-tools")).toHaveCSS("white-space", "normal");
     await page.keyboard.press("Escape");
     await expect(mobile).not.toBeVisible();
     await page.setViewportSize({ width: 1280, height: 720 });
     await openConversationActions(page);
     page.once("dialog", (dialog) => dialog.accept());
-    await page.locator(".conversation-header-actions").getByRole("button", { name: "Close", exact: true }).click();
+    await page.locator(".top-bar-actions").getByRole("button", { name: "Close session", exact: true }).click();
 
     const idle = await edit(page, `${name} updated`);
     await idle.getByRole("checkbox", { name: "Enable conversation history", exact: true }).uncheck();
@@ -97,7 +97,7 @@ for (const profile of ["unrestricted", "workspace-sandboxed"] as const) {
     await workspaceRow(page, `${name} updated`).click();
     await page.locator("button.workspace-picker-row").filter({ hasText: durablePrompt }).click();
     await expect(page.getByRole("textbox", { name: "Message" })).toBeEnabled();
-    await expect(badge).toHaveCount(0);
+    await expect(badge).toHaveText("None");
   });
 }
 

@@ -38,9 +38,7 @@ export async function waitForConnected(page: Page): Promise<void> {
 export async function createConversation(page: Page): Promise<void> {
   await page.getByRole("button", { name: "New conversation", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Message" })).toBeEnabled();
-  await expect(page.locator(".conversation-workspace-path")).toContainText(
-    DEFAULT_WORKSPACE_PATH,
-  );
+  await expect(page.locator(".conversation-subtitle")).toContainText(DEFAULT_WORKSPACE_PATH);
 }
 
 export async function submitAndWait(
@@ -50,24 +48,20 @@ export async function submitAndWait(
   const composer = page.getByRole("textbox", { name: "Message" });
   await composer.fill(prompt);
   await page.getByRole("button", { name: "Send" }).click();
-  await expect(page.locator(".header-status")).toContainText("Running");
+  await expect(page.locator(".title-status")).toContainText("Running");
   await expect(page.locator(".message-assistant").last()).toContainText(
     `Deterministic response to: ${prompt}`,
   );
-  await expect(page.locator(".header-status")).toContainText("Idle");
+  await expect(page.locator(".title-status")).toContainText("Idle");
 }
 
+/** Desktop actions sit in the top bar; at ≤720px they are in the `⋮` sheet, which this opens. */
 export async function openConversationActions(page: Page): Promise<void> {
-  await expect(page.getByRole("button", { name: "More conversation actions" }).or(
-    page.getByRole("button", { name: "Open conversation actions" }),
-  )).toBeVisible();
-  const desktop = page.locator(".conversation-header-actions");
-  if (await desktop.isVisible()) {
-    if (await desktop.getAttribute("open") === null) {
-      await page.getByRole("button", { name: "More conversation actions" }).click();
-    }
-  } else if (!await page.getByRole("region", { name: "Conversation actions" }).isVisible()) {
-    await page.getByRole("button", { name: "Open conversation actions" }).click();
+  const sheetTrigger = page.getByRole("button", { name: "Open conversation actions" });
+  await expect(page.locator(".top-bar-actions").getByRole("button", { name: "Delete", exact: true }).or(sheetTrigger))
+    .toBeVisible();
+  if (await sheetTrigger.isVisible() && await sheetTrigger.getAttribute("aria-expanded") !== "true") {
+    await sheetTrigger.click();
   }
 }
 

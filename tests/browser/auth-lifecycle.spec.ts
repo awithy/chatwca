@@ -98,22 +98,24 @@ test("admin workspace creation keeps authoritative success and selects the new w
   await expect(page.getByRole("heading", { name: "Start in Created administrative workspace", exact: true })).toBeVisible();
 });
 
-test("admin membership controls preserve the compact keyboard-accessible conversation header", async ({ page }) => {
+test("admin membership controls preserve the compact keyboard-accessible top bar and title block", async ({ page }) => {
   await page.goto("/"); await login(page, "admin");
   await workspaceRow(page, "Private administrative workspace").click();
   await page.getByRole("button", { name: "New conversation", exact: true }).click();
-  const header = page.locator(".conversation-header");
+  const topBar = page.locator(".top-bar");
   const workspaceRows = await page.locator(".app-sidebar .workspace-select-button").all();
   expect(workspaceRows.length).toBeGreaterThan(0);
   for (const row of workspaceRows) expect((await row.boundingBox())?.height).toBeLessThanOrEqual(29);
   for (const width of [1280, 900, 800]) {
     await page.setViewportSize({ width, height: 720 });
-    expect((await header.boundingBox())?.height).toBeLessThanOrEqual(36);
+    expect((await topBar.boundingBox())?.height).toBeLessThanOrEqual(46);
+    await expect(topBar.getByRole("button", { name: "Close session", exact: true })).toBeInViewport();
+    await expect(topBar.getByRole("button", { name: "Toggle conversation details" })).toBeInViewport();
   }
-  const trigger = header.getByRole("button", { name: "More conversation actions" });
-  await trigger.focus(); await page.keyboard.press("Enter");
-  await expect(header.getByRole("group", { name: "Conversation details and actions" })).toBeVisible();
-  await page.keyboard.press("Escape"); await expect(trigger).toBeFocused();
+  const edit = page.getByRole("button", { name: "Edit conversation title" });
+  await edit.focus(); await page.keyboard.press("Enter");
+  await expect(page.getByLabel("Conversation title", { exact: true })).toBeFocused();
+  await page.keyboard.press("Escape"); await expect(edit).toBeFocused();
 });
 
 test("mobile account controls retain chat height and do not obscure the timeline", async ({ page }) => {

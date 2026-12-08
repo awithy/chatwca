@@ -87,8 +87,9 @@ test("optional mode defaults to Unrestricted and creates a network-isolated Work
 
   await expect(page.getByRole("heading", { name: `Start in ${name}` })).toBeVisible();
   await page.getByRole("button", { name: "New conversation", exact: true }).click();
-  const badge = page.locator(".security-badge");
-  await expect(badge).toHaveText("Sandboxed · Network isolated");
+  const badge = page.locator(".security-card");
+  await expect(badge).toContainText("Sandboxed");
+  await expect(badge).toContainText("Isolated");
   await expect(badge).toHaveAttribute("aria-label", "Conversation security: Sandboxed · Network isolated");
 
   const info = await openWorkspaceInfo(page, name);

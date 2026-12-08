@@ -11,14 +11,14 @@ import type {
 import { WorkspaceForm } from "../../src/web/src/components/WorkspaceForm.js";
 import { conversationHistoryAvailability } from "../../src/web/src/components/conversation-history.js";
 import {
-  WorkspaceSidebar,
+  WorkspaceList,
   networkPolicyIssueLabel,
   workspaceUpdatePlan,
   securityDowngradeConfirmation,
   sortWorkspacesByMostRecentlyUsed,
   workspacePolicyIssueLabel,
   workspaceRemovalConfirmation,
-} from "../../src/web/src/components/WorkspaceSidebar.js";
+} from "../../src/web/src/components/WorkspaceList.js";
 
 const optionalConfig: PublicSandboxConfig = {
   mode: "optional",
@@ -78,29 +78,19 @@ const workspace: WorkspaceSummary = {
 };
 
 function sidebar(workspaces: readonly WorkspaceSummary[], selectedWorkspaceId: string | null): string {
-  return renderToStaticMarkup(createElement(WorkspaceSidebar, {
+  return renderToStaticMarkup(createElement(WorkspaceList, {
     workspaces,
     selectedWorkspaceId,
-    conversations: [],
-    liveStatuses: {},
     liveWorkspaceIds: new Set<string>(),
-    selectedConversationId: null,
     connected: true,
-    historyPending: false,
-    historyError: null,
     actionPending: false,
     publicSandboxConfig: optionalConfig,
     publicManagedEgressConfig: managedConfig,
     publicHttpTools: httpTools,
-    open: false,
-    onDismiss: () => undefined,
-    onOpenJobs: () => undefined,
     onSelectWorkspace: () => undefined,
     onCreateWorkspace: async () => undefined,
     onUpdateWorkspace: async () => undefined,
     onRemoveWorkspace: async () => undefined,
-    onCreateConversation: async () => undefined,
-    onSelectConversation: () => undefined,
   }));
 }
 
@@ -123,32 +113,42 @@ function renderForm(
   }));
 }
 
-describe("workspace-first sidebar", () => {
-  it("uses workspace-first ARIA, full paths, and labeled management actions without a healthy-status badge", () => {
+describe("workspace list", () => {
+  it("labels management actions, keeps the path accessible, and shows no healthy-status badge", () => {
     const html = sidebar([workspace], workspace.id);
 
-    expect(html).toContain('aria-label="Workspaces and conversations"');
-    expect(html).toContain(workspace.path);
+    expect(html).toContain('aria-labelledby="workspace-list-heading"');
+    expect(html).toContain('aria-label="Add workspace"');
+    expect(html).toContain(`title="${workspace.path}"`);
+    expect(html).toMatch(new RegExp(`<span class="visually-hidden">\\s*${workspace.path}</span>`));
     expect(html).toContain('aria-label="Workspace actions for Deep Project"');
     expect(html).toContain('aria-label="Workspace info Deep Project"');
     expect(html).toContain('aria-label="Edit workspace Deep Project"');
     expect(html).toContain('aria-label="Remove workspace Deep Project"');
-    expect(html).toContain('aria-current="true"');
+    expect(html).toMatch(/<button class="workspace-select-button"[^>]*aria-current="true"/);
     expect(html).not.toContain('class="workspace-usable"');
     expect(html).not.toContain(">Usable<");
+    expect(html).not.toContain("workspace-unavailable");
+    expect(html).not.toContain("workspace-policy-blocked");
   });
 
-  it("onboards without selecting or loading conversation history", () => {
+  it("marks only the selected row current", () => {
+    const other = { ...workspace, id: "workspace-2", name: "Other" };
+    const html = sidebar([workspace, other], other.id);
+    expect(html.match(/aria-current="true"/g)).toHaveLength(1);
+    expect(html).toMatch(/aria-current="true" title="[^"]*"[^>]*>(?:(?!<\/button>).)*Other/s);
+  });
+
+  it("onboards when there are no workspaces", () => {
     const empty = sidebar([], null);
     expect(empty).toContain("Add your first workspace");
-    expect(empty).toContain("Select a workspace to load its conversations.");
+    expect(empty).not.toContain("workspace-select-button");
   });
 
-  it("marks unavailable workspaces and prevents new conversations", () => {
+  it("marks unavailable workspaces", () => {
     const html = sidebar([{ ...workspace, available: false, usable: false }], workspace.id);
-    expect(html).toContain("Unavailable");
-    expect(html).toContain("Workspace unavailable");
-    expect(html).toMatch(/<button class="new-conversation-button"[^>]*disabled=""/);
+    expect(html).toContain('<small class="workspace-unavailable">Unavailable</small>');
+    expect(html).not.toContain("Policy blocked");
   });
 
   it("distinguishes policy blocks with redacted, actionable reasons", () => {
@@ -160,11 +160,15 @@ describe("workspace-first sidebar", () => {
     };
     const html = sidebar([blocked], blocked.id);
 
-    expect(html).toContain("Policy blocked");
-    expect(html).toContain("Workspace blocked by policy");
-    expect(html).toContain("New, Open, Fork, and Rewind are disabled");
+    expect(html).toContain(
+      `<small class="workspace-policy-blocked" title="${workspacePolicyIssueLabel(blocked.policyIssue)}">Policy blocked</small>`,
+    );
+    expect(html).not.toContain(">Unavailable<");
     expect(workspacePolicyIssueLabel(blocked.policyIssue)).toContain("administrator-approved workspace roots");
     expect(networkPolicyIssueLabel("managed_egress_disabled")).toContain("disabled by the administrator");
+
+    const networkBlocked = sidebar([{ ...blocked, policyIssue: null, networkPolicyIssue: "managed_egress_disabled" }], null);
+    expect(networkBlocked).toContain(`title="${networkPolicyIssueLabel("managed_egress_disabled")}">Policy blocked`);
   });
 
   it("sorts workspaces by most recent use without disturbing unseen order", () => {

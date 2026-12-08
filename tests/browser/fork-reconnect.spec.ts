@@ -25,7 +25,7 @@ test("fork selects a new conversation and prefills an editable unsent prompt", a
   await createConversation(page);
   await submitAndWait(page, sourcePrompt);
 
-  const sourceRow = page.locator("button.conversation-row").filter({
+  const sourceRow = page.locator("button.recent-row").filter({
     has: page.getByText(sourcePrompt, { exact: true }),
   });
   const sourceMessages = await page.locator(".chat-message").count();
@@ -50,7 +50,7 @@ test("fork selects a new conversation and prefills an editable unsent prompt", a
   await deleteSelectedConversation(page);
   await sourceRow.click();
   await expect(page.locator(".chat-message")).toHaveCount(sourceMessages);
-  await expect(sourceRow).toHaveAttribute("aria-current", "page");
+  await expect(sourceRow).toHaveAttribute("aria-current", "true");
   await expect(page.locator(".message-user").first()).toHaveAttribute("data-entry-id", sourceEntry!);
   await deleteSelectedConversation(page);
 });
@@ -62,7 +62,7 @@ test("rewind replaces the source with a fork and prefills the selected prompt", 
   await createConversation(page);
   await submitAndWait(page, sourcePrompt);
 
-  const sourceRow = page.locator("button.conversation-row").filter({
+  const sourceRow = page.locator("button.recent-row").filter({
     has: page.getByText(sourcePrompt, { exact: true }),
   });
   await expect(sourceRow).toHaveCount(1);
@@ -86,7 +86,7 @@ test("managed badges and dismissible blocked notices survive reconnect and refre
   const workspaceName = "Managed lifecycle workspace";
   const prompt = "Blocked network reconnect while streaming";
   await waitForConnected(page);
-  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByRole("button", { name: "Add workspace", exact: true }).click();
   const form = page.getByRole("form", { name: "Create workspace" });
   await form.getByLabel("Name").fill(workspaceName);
   await form.getByLabel("Directory path").fill("/tmp/chatwca-managed-lifecycle");
@@ -94,7 +94,8 @@ test("managed badges and dismissible blocked notices survive reconnect and refre
   await form.getByLabel("Sandbox network", { exact: true }).selectOption("managed-egress");
   page.once("dialog", (dialog) => dialog.accept());
   await form.getByRole("button", { name: "Add workspace" }).click();
-  await page.getByRole("button", { name: `New conversation in ${workspaceName}` }).click();
+  await expect(page.getByRole("heading", { name: `Start in ${workspaceName}` })).toBeVisible();
+  await page.getByRole("button", { name: "New conversation", exact: true }).click();
   await submitAndWait(page, prompt);
 
   await expect(page.locator(".security-badge")).toHaveText("Sandboxed · Managed egress");
@@ -110,7 +111,7 @@ test("managed badges and dismissible blocked notices survive reconnect and refre
   await blocked.getByRole("button", { name: "Dismiss blocked network notices" }).click();
   await expect(blocked).toHaveCount(0);
 
-  const sourceRow = page.locator("button.conversation-row").filter({
+  const sourceRow = page.locator("button.recent-row").filter({
     hasText: prompt,
     hasNotText: `Fork of ${prompt}`,
   });

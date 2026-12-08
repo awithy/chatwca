@@ -37,17 +37,32 @@ async function createJob(
 
 test("rail navigation moves into an accessible mobile drawer", async ({ page }) => {
   await openJobs(page);
-  const navigation = page.getByRole("navigation", { name: "Application sections", exact: true });
-  await expect(navigation.getByRole("button", { name: "Jobs" })).toHaveAttribute("aria-current", "page");
+  const sidebar = page.locator(".app-sidebar");
+  const navigation = sidebar.getByRole("navigation", { name: "Application sections", exact: true });
+  await expect(navigation.getByRole("button", { name: "Jobs", exact: true })).toHaveAttribute("aria-current", "page");
   await page.setViewportSize({ width: 390, height: 760 });
-  await expect(navigation).toBeHidden();
-  await page.getByRole("button", { name: "Open application navigation" }).click();
-  const mobileNavigation = page.getByRole("navigation", { name: "Mobile application sections" });
-  await expect(mobileNavigation.getByRole("button", { name: "Jobs" })).toHaveAttribute("aria-current", "page");
-  await mobileNavigation.getByRole("button", { name: "Conversations" }).focus();
-  await expect(mobileNavigation.getByRole("button", { name: "Conversations" })).toBeFocused();
-  await page.locator(".mobile-section-drawer").getByRole("button", { name: "Close application navigation" }).click();
-  await expect(mobileNavigation).toHaveCount(0);
+  await expect(navigation).not.toBeInViewport();
+  const openDrawer = page.locator(".top-bar").getByRole("button", { name: "Open workspaces and conversations" });
+  await expect(page.locator(".top-bar")).toContainText("Jobs");
+
+  await openDrawer.click();
+  await expect(sidebar).toHaveClass(/is-open/);
+  await expect(navigation).toBeInViewport();
+  await expect(navigation.getByRole("button", { name: "Jobs", exact: true })).toHaveAttribute("aria-current", "page");
+  await navigation.getByRole("button", { name: "Conversations" }).focus();
+  await expect(navigation.getByRole("button", { name: "Conversations" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(sidebar).not.toHaveClass(/is-open/);
+  await expect(navigation).not.toBeInViewport();
+  await expect(openDrawer).toBeFocused();
+
+  await openDrawer.click();
+  await expect(navigation).toBeInViewport();
+  await page.getByRole("button", { name: "Close workspaces and conversations" }).click({ position: { x: 370, y: 400 } });
+  await expect(sidebar).not.toHaveClass(/is-open/);
+  await expect(page.getByRole("button", { name: "Close workspaces and conversations" })).toHaveCount(0);
+  await expect(openDrawer).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Scheduled jobs" })).toBeVisible();
 });
 
 test("new daily jobs default to Pacific time", async ({ page }) => {
@@ -71,11 +86,12 @@ test("creates interval and daily jobs, discloses hooks, and filters authoritativ
   const dailyRow = page.locator("tr").filter({ hasText: daily });
   await expect(dailyRow).toContainText("Daily at 07:30 America/New_York");
 
-  await page.getByLabel("Search").fill(daily);
+  const filters = page.getByRole("region", { name: "Filter jobs" });
+  await filters.getByLabel("Search").fill(daily);
   await expect(dailyRow).toBeVisible();
   await expect(intervalRow).toHaveCount(0);
-  await page.getByLabel("Search").fill("");
-  await page.getByLabel("Workspace").selectOption({ label: "Browser workspace" });
+  await filters.getByLabel("Search").fill("");
+  await filters.getByLabel("Workspace").selectOption({ label: "Browser workspace" });
   await expect(dailyRow).toBeVisible();
 });
 

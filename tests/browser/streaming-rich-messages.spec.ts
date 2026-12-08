@@ -18,12 +18,18 @@ test("streams text while its background sidebar status remains authoritative", a
   await expect(page.locator(".header-status")).toContainText("Running");
   await expect(page.locator(".message-assistant").last()).toContainText("Deterministic response");
 
-  const backgroundRow = page.getByRole("button", { name: new RegExp(prompt) });
-  await page.getByRole("button", { name: /Image behavior/ }).click();
+  // The background conversation's status lives in its sidebar Recent row
+  // (status ring + description) and must track the server, not the foreground view.
+  const backgroundRow = page.locator("button.recent-row").filter({ has: page.getByText(prompt, { exact: true }) });
+  await page.locator("button.recent-row").filter({ has: page.getByText("Image behavior", { exact: true }) }).click();
   await expect(page.getByRole("heading", { name: "Image behavior" })).toBeVisible();
-  await expect(backgroundRow).toContainText("Running");
+  await expect(backgroundRow).not.toHaveAttribute("aria-current", "true");
+  await expect(backgroundRow).toHaveAccessibleDescription(/^Running · Browser workspace · /);
+  await expect(backgroundRow.locator(".status-ring-running")).toHaveCount(1);
   releaseBackgroundProvider();
-  await expect(backgroundRow).toContainText("Idle", { timeout: 3_000 });
+  await expect(backgroundRow).toHaveAccessibleDescription(/^Idle · Browser workspace · /, { timeout: 3_000 });
+  await expect(backgroundRow.locator(".status-ring-idle")).toHaveCount(1);
+  await expect(backgroundRow.locator(".status-ring-running")).toHaveCount(0);
 
   await backgroundRow.click();
   await expect(page.locator(".message-assistant").last()).toContainText(

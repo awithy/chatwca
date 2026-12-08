@@ -1,7 +1,7 @@
-# UI refresh checkpoint: P0 DONE, READY FOR P1/P3/P4/P6/P8
+# UI refresh checkpoint: P0 and P1 DONE, READY FOR P2/P3/P4/P6/P7/P8
 
 Hand-off for implementation sessions. Planning was completed on 2026-12-08. P0 (foundations)
-was completed on 2026-12-08.
+and P1 (shell and sidebar) were completed on 2026-12-08.
 
 > The earlier auth/RBAC release checkpoint is preserved in git. Recover it with
 > `git log -- checkpoint.md` and `git show <commit>:checkpoint.md`. That work is separate
@@ -93,13 +93,64 @@ These are the recommendations in design doc §4, all accepted by the user:
   `POST /api/auth/login` (with an `Origin` header) to save a storage state, then pass
   `--url http://127.0.0.1:28787/ --storage-state <file>`.
 
+### P1: Shell and sidebar (2026-12-08)
+
+- **Shell.** `AppShell.tsx` renders `.shell` (232px sidebar, 190px at ≤1050px, off-canvas drawer at ≤720px) and
+  provides `useShell()` → `{ sidebarOpen, openSidebar(trigger), closeSidebar }`. The drawer's open state is
+  controlled from `App.tsx`, so sidebar row handlers can close it. Escape and the `.shell-backdrop` ("Close
+  workspaces and conversations") close it and return focus to the trigger. `AppNavigation` is deleted.
+- **Shared admin state.** `useConversationController(client, chat)` (in `App.tsx`) owns what the sidebar and the
+  conversation page share: the single exclusive `pendingAction`/`runExclusive`, `loadingConversationId`,
+  `conversationError`, `changeWorkspace`, `selectConversation(summary)`, `openConversation(workspaceId, summary)`
+  (same workspace → `selectConversation`; other workspace → `client.openGeneratedConversation`) and workspace
+  create/update/remove. `ConversationsPage` takes it as a `controller` prop. P2.1's
+  `useConversationActions` should build on this rather than re-create the pending-action lock.
+- **Sidebar.** `AppSidebar.tsx` (brand + avatar, `nav[aria-label="Application sections"]` with Conversations,
+  Jobs + `aria-hidden` count, Search; one `.sidebar-scroll`; footer with a `role="status"` connection dot whose
+  visually hidden text is "Connected"/"Connecting…"/"Reconnecting…", `username · role`, Sign out). The nav label
+  is **Search** (was "Global Search"); the page h1 stays "Global Search". The Jump to… button is not rendered yet (P7).
+- **Recent.** `recent-conversations.ts` `mergeRecentConversations(history, live, limit = 12)` (interim merge,
+  unit tested) and `summaryFromProjection` (now also used for `ConversationsPage`'s selected-summary fallback).
+  `RecentConversations.tsx` rows are `button.recent-row` with accessible name = title (`aria-labelledby`) and
+  description = `status · workspace · relative time`, so workspace-name locators don't hit them. P6.3 swaps the
+  data source.
+- **Workspaces.** `WorkspaceList.tsx` replaces `WorkspaceSidebar.tsx` (dialog, menu portal, info region, removal,
+  MRU order and all exported helpers moved unchanged). `+` is `aria-label="Add workspace"`, which is also the
+  dialog submit's name: Playwright does not exclude the inert page, so specs scope submit clicks to the dialog.
+  Rows keep a visually hidden path so their accessible name stays `<name> <path>`; the path is also the row title.
+  The Workspace info region still renders inline in the sidebar (P8.3 can move it into a modal).
+  `ConversationList.tsx` is deleted; the selected workspace's list is the main-area picker plus Recent.
+- **Top bar.** `TopBar.tsx`: 46px, breadcrumb (`← <workspace> / <title>`; "Back to <workspace>"), right-hand
+  `actions`, and at ≤720px `☰`, title + status ring + `mobileDetail` (the `Conversation security: …` line), a
+  connection dot and an optional `⋮` `sheet` (`section[aria-label="Conversation actions"]`, controlled open state,
+  Escape/backdrop close, focus returns to `⋮`). Jobs and Search render `TopBar` inside `.section-page`; their own
+  mobile app bars/drawers ("Open application navigation", "Mobile application sections") are gone. The picker's
+  **New conversation** button moved into the top bar (exact name "New conversation"; the old sidebar
+  "New conversation in <workspace>" button is gone). `ConversationHeader` still renders under the top bar on
+  desktop until P2.2; the ⋮ sheet holds the old mobile menu contents.
+- **Auth.** `AuthShell` children receive `{ session, signOut }`; `account-bar` is gone. The user-role page shows
+  an interim `footer.user-account` (`username · role`, Sign out) in `.user-sidebar` until P5.
+- **Picker.** A policy-blocked workspace shows `.workspace-picker-notice` ("History and Workspace Info remain
+  available. New, Open, Fork, and Rewind are disabled."), previously in the sidebar list.
+- **CSS.** `styles/shell.css` and `styles/sidebar.css` (imported after `base.css`). The legacy rules for the old
+  rail, sidebar, conversation list, mobile bars and account bar were removed from `app.css` with
+  `scripts/prune-css.py <file> <selector-regex>…`, which drops matching selectors (and emptied rules and `@media`
+  blocks). Use it again when migrating later areas. `--sidebar-width`, `--account-bar-height` and the
+  `--navigation-*` aliases are gone.
+- **Tests.** Unit: `web-recent-conversations` (new), `web-conversation-list` (now `RecentConversations`),
+  `web-workspace-ui` (now `WorkspaceList`). Browser helpers: `workspaceRow(page, name)` (exact-name sidebar row),
+  `appSection(page, name)`, `openSidebarIfCollapsed(page)`; `createConversation` clicks the top bar's
+  "New conversation". `sidebar-layout.spec.ts` is rewritten for 28px nav/workspace rows, 40px Recent rows and the
+  pinned footer; the 800px "compact desktop drawer" test now asserts the always-visible 190px sidebar. 89 passed,
+  2 skipped (the optional-history pair, as before).
+
 ## Next step
 
-Start **P1** (shell and sidebar, design doc §6.1–6.3 and §9). In parallel:
+Start **P2** (conversation page and properties panel, design doc §6.3–6.4, §6.7 and §9), which now unblocks.
+In parallel:
 
-- P1, P3, P4, P8 and the server-side P6 can proceed in parallel.
-- P2 follows P1.
-- P5 follows P1–P4.
+- P3, P4, P7, P8 and the server-side P6 can proceed in parallel.
+- P5 follows P2–P4.
 - P9 is last.
 
 Every task runs `npm run typecheck`, `npm run test:unit` and `npm run test:browser`.

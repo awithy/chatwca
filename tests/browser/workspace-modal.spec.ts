@@ -1,6 +1,6 @@
 import { expect, test, type Page, type WebSocket as PlaywrightWebSocket } from "@playwright/test";
 
-import { waitForConnected } from "./helpers.js";
+import { openSidebarIfCollapsed, waitForConnected } from "./helpers.js";
 import { retireWorkspacePolicy } from "./legacy-storage.js";
 
 interface SentFrame {
@@ -30,7 +30,7 @@ function captureSent(page: Page): SentFrame[] {
 }
 
 async function createManaged(page: Page, name: string, path: string, setId = "default"): Promise<void> {
-  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByRole("button", { name: "Add workspace", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Add workspace" });
   await dialog.getByLabel("Name").fill(name);
   await dialog.getByLabel("Directory path").fill(path);
@@ -51,7 +51,9 @@ async function openEdit(page: Page, name: string) {
 
 test("workspace modal traps focus, closes with Escape, restores exact triggers, and makes the page inert", async ({ page }) => {
   await waitForConnected(page);
-  const add = page.getByRole("button", { name: "Add", exact: true });
+  // Scope the trigger to the sidebar: the dialog's submit shares the "Add workspace" name.
+  const add = page.getByRole("complementary", { name: "Workspaces and conversations" })
+    .getByRole("button", { name: "Add workspace", exact: true });
   await add.click();
   const dialog = page.getByRole("dialog", { name: "Add workspace" });
   const name = dialog.getByLabel("Name");
@@ -92,8 +94,8 @@ test("validation is associated and focused, pending submission cannot be cancell
   });
   await page.setViewportSize({ width: 320, height: 568 });
   await waitForConnected(page);
-  await page.getByRole("button", { name: "Open workspaces and conversations" }).click();
-  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await openSidebarIfCollapsed(page);
+  await page.getByRole("button", { name: "Add workspace", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Add workspace" });
   await dialog.getByRole("button", { name: "Add workspace" }).click();
   const name = dialog.getByLabel("Name");
@@ -126,7 +128,7 @@ test("validation is associated and focused, pending submission cannot be cancell
 test("confirmation retains selected disclosure and sends only the exact named-set payload", async ({ page }) => {
   const sent = captureSent(page);
   await waitForConnected(page);
-  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByRole("button", { name: "Add workspace", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Add workspace" });
   await dialog.getByLabel("Name").fill("Retained confirmation policy");
   await dialog.getByLabel("Directory path").fill("/tmp/chatwca-retained-confirmation-policy");
@@ -154,7 +156,7 @@ test("confirmation retains selected disclosure and sends only the exact named-se
 test("adds named read-only and read-write mounts under /mounts with writable confirmation", async ({ page }) => {
   const sent = captureSent(page);
   await waitForConnected(page);
-  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByRole("button", { name: "Add workspace", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Add workspace" });
   await dialog.getByLabel("Name").fill("Mounted workspace");
   await dialog.getByLabel("Directory path").fill("/tmp/chatwca-mounted-workspace");
@@ -238,7 +240,9 @@ test("a live managed workspace locks path, profile, network type, and destinatio
   await waitForConnected(page);
   const name = "Live managed lock project";
   await createManaged(page, name, "/tmp/chatwca-live-managed-lock", "web");
-  await page.getByRole("button", { name: `New conversation in ${name}` }).click();
+  await expect(page.getByRole("heading", { name: `Start in ${name}` })).toBeVisible();
+  await page.getByRole("button", { name: "New conversation", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeEnabled();
   const { dialog } = await openEdit(page, name);
 
   await expect(dialog.getByLabel("Name")).toBeEnabled();

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openConversationActions, submitAndWait, waitForConnected } from "./helpers.js";
+import { openConversationActions, submitAndWait, waitForConnected, workspaceRow } from "./helpers.js";
 
 const optional = process.env.CHATWCA_BROWSER_HISTORY_MODE === "optional";
 
@@ -11,7 +11,7 @@ function capture(page: Page): Record<string, unknown>[] {
   return sent;
 }
 async function createForm(page: Page, name: string) {
-  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByRole("button", { name: "Add workspace", exact: true }).click();
   const form = page.getByRole("form", { name: "Create workspace" });
   await form.getByLabel("Name", { exact: true }).fill(name);
   await form.getByLabel("Directory path").fill(`/tmp/chatwca-browser-${name.replaceAll(" ", "-")}`);
@@ -55,7 +55,9 @@ for (const profile of ["unrestricted", "workspace-sandboxed"] as const) {
     await expect(details).toContainText("conversation_read");
     await expect(details).toContainText("cached history unavailable");
     await details.getByRole("button", { name: "Close", exact: true }).click();
-    await page.getByRole("button", { name: `New conversation in ${name}` }).click();
+    await workspaceRow(page, name).click();
+    await expect(page.getByRole("heading", { name: `Start in ${name}` })).toBeVisible();
+    await page.getByRole("button", { name: "New conversation", exact: true }).click();
     // A native empty Pi session is intentionally not durable. Persist a real
     // faux-model turn before testing close/reopen policy recapture.
     const durablePrompt = `History policy persistence ${profile}`;
@@ -92,7 +94,8 @@ for (const profile of ["unrestricted", "workspace-sandboxed"] as const) {
     await idle.getByRole("button", { name: "Save changes" }).click();
     await expect(idle).not.toBeVisible();
     expect(sent.filter((frame) => frame.type === "workspace.update").at(-1)).toMatchObject({ conversationToolsEnabled: false });
-    await page.locator(".conversation-row").filter({ hasText: durablePrompt }).first().click();
+    await workspaceRow(page, `${name} updated`).click();
+    await page.locator("button.workspace-picker-row").filter({ hasText: durablePrompt }).click();
     await expect(page.getByRole("textbox", { name: "Message" })).toBeEnabled();
     await expect(badge).toHaveCount(0);
   });

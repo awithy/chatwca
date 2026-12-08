@@ -2,7 +2,13 @@ import { Fragment, useEffect, useState, useSyncExternalStore, type FormEvent, ty
 import type { AuthSessionResponse } from "../../../shared/auth.js";
 import { browserAuth } from "../api/auth.js";
 
-export function AuthShell({ children }: { readonly children: (session: AuthSessionResponse) => ReactNode }) {
+export interface AuthenticatedContext {
+  readonly session: AuthSessionResponse;
+  /** Signs out this tab and broadcasts to the others; failures surface on the sign-in page. */
+  readonly signOut: () => void;
+}
+
+export function AuthShell({ children }: { readonly children: (auth: AuthenticatedContext) => ReactNode }) {
   const state = useSyncExternalStore(browserAuth.subscribe, browserAuth.getState, browserAuth.getState);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -60,7 +66,6 @@ export function AuthShell({ children }: { readonly children: (session: AuthSessi
     </main>
   );
   return <Fragment key={state.epoch}>
-    <header className="account-bar"><span>Signed in as <strong>{state.session.user.username}</strong></span><button onClick={() => void logout()}>Sign out</button></header>
-    {children(state.session)}
+    {children({ session: state.session, signOut: () => void logout() })}
   </Fragment>;
 }

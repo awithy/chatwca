@@ -1,28 +1,33 @@
 import { Value } from "@sinclair/typebox/value";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { RoleConfigResponseSchema, type RoleConfigResponse } from "../../shared/protocol.js";
-import type { AuthSessionResponse } from "../../shared/auth.js";
 import { browserAuth } from "./api/auth.js";
-import { AuthShell } from "./components/AuthShell.js";
+import { AuthShell, type AuthenticatedContext } from "./components/AuthShell.js";
 import { UserConversationsPage } from "./components/UserConversationsPage.js";
 import { useChatSocket } from "./api/index.js";
 import { useGlobalSearch } from "./api/search.js";
 import { GlobalSearchPage } from "./components/GlobalSearchPage.js";
 import type { SearchMessageTarget } from "./components/MessageTimeline.js";
-import { AppNavigation, type AppSection } from "./components/AppNavigation.js";
+import { AppShell } from "./components/AppShell.js";
+import { AppSidebar, type AppSection } from "./components/AppSidebar.js";
 import { ConversationsPage, type ServerStatus } from "./components/ConversationsPage.js";
+import { MembershipEditor } from "./components/MembershipEditor.js";
+import { RecentConversations } from "./components/RecentConversations.js";
+import { WorkspaceList } from "./components/WorkspaceList.js";
 import { JobsPage } from "./components/jobs/JobsPage.js";
+import { mergeRecentConversations } from "./components/recent-conversations.js";
+import { useConversationController } from "./components/useConversationController.js";
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
 export function App() {
-  return <AuthShell>{(session) => <AuthenticatedApp session={session} />}</AuthShell>;
+  return <AuthShell>{(auth) => <AuthenticatedApp {...auth} />}</AuthShell>;
 }
 
-function AuthenticatedApp({ session }: { readonly session: AuthSessionResponse }) {
+function AuthenticatedApp({ session, signOut }: AuthenticatedContext) {
   const [roleConfig, setRoleConfig] = useState<RoleConfigResponse | null>(null);
   const [section, setSection] = useState<AppSection>("conversations");
   const [server, setServer] = useState<ServerStatus>({});
@@ -38,6 +43,12 @@ function AuthenticatedApp({ session }: { readonly session: AuthSessionResponse }
   const search = useGlobalSearch(searchEnabled, section === "search");
   const [searchTarget, setSearchTarget] = useState<SearchMessageTarget | null>(null);
   const navigationRevision = useRef(0);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const controller = useConversationController(client, state);
+  const recent = useMemo(() => mergeRecentConversations(
+    state.historyWorkspaceId === state.selectedWorkspaceId ? state.history : [],
+    Object.values(state.conversations).map((projection) => projection.conversation),
+  ), [state.conversations, state.history, state.historyWorkspaceId, state.selectedWorkspaceId]);
   function navigate(next: AppSection): void {
     navigationRevision.current += 1;
     setSearchTarget(null);
@@ -70,27 +81,80 @@ function AuthenticatedApp({ session }: { readonly session: AuthSessionResponse }
   }
 
   if (session.user.role === "user") {
-    return <UserConversationsPage client={client} chat={state} config={roleConfig?.role === "user" ? roleConfig.config : undefined} error={server.error} />;
+    return <UserConversationsPage client={client} chat={state} config={roleConfig?.role === "user" ? roleConfig.config : undefined} error={server.error} user={session.user} onSignOut={signOut} />;
   }
 
+  const connected = state.connection === "connected";
+  const selectedWorkspace = state.workspaces.find((workspace) => workspace.id === state.selectedWorkspaceId) ?? null;
+  const sidebar = (
+    <AppSidebar
+      user={session.user}
+      connection={state.connection}
+      section={section}
+      jobCount={state.jobs.length}
+      searchEnabled={searchEnabled}
+      onNavigate={navigate}
+      onSignOut={signOut}
+    >
+      <RecentConversations
+        conversations={recent}
+        workspaces={state.workspaces}
+        selectedConversationId={section === "conversations" ? state.selectedConversationId : null}
+        selectedWorkspace={selectedWorkspace}
+        disabled={controller.pendingAction !== null}
+        onOpen={(conversation) => {
+          setSidebarOpen(false);
+          navigate("conversations");
+          controller.openConversation(conversation.workspaceId, conversation.summary);
+        }}
+        onShowAll={() => {
+          setSidebarOpen(false);
+          navigate("conversations");
+          controller.setConversationError(null);
+          client.selectConversation(null);
+        }}
+      />
+      <WorkspaceList
+        workspaces={state.workspaces}
+        selectedWorkspaceId={state.selectedWorkspaceId}
+        {...(connected ? { membershipEditor: (workspace) => {
+          const current = state.workspaces.find((candidate) => candidate.id === workspace.id);
+          return current ? <MembershipEditor key={current.id} client={client} workspace={current} /> : null;
+        } } : {})}
+        liveWorkspaceIds={new Set(Object.values(state.conversations).map((projection) => projection.conversation.workspaceId))}
+        connected={connected}
+        actionPending={controller.pendingAction !== null}
+        publicSandboxConfig={server.config?.sandbox}
+        publicManagedEgressConfig={server.config?.managedEgress}
+        publicHttpTools={server.config?.httpTools}
+        publicSearchConfig={server.config?.search}
+        onSelectWorkspace={(workspaceId) => {
+          setSidebarOpen(false);
+          navigate("conversations");
+          void controller.changeWorkspace(workspaceId).catch(() => undefined);
+        }}
+        onCreateWorkspace={controller.createWorkspace}
+        onUpdateWorkspace={controller.updateWorkspace}
+        onRemoveWorkspace={controller.removeWorkspace}
+      />
+    </AppSidebar>
+  );
+
   return (
-    <div className="global-shell">
-      <AppNavigation section={section} connected={state.connection === "connected"} searchEnabled={searchEnabled} onSelect={navigate} />
-      <div className="section-shell">
+    <AppShell sidebar={sidebar} sidebarOpen={sidebarOpen} onSidebarOpenChange={setSidebarOpen}>
         {section === "conversations" ? (
           <ConversationsPage
             client={client}
             chat={state}
             server={server}
-            onOpenJobs={() => navigate("jobs")}
+            controller={controller}
             onOpenJobRun={(jobId, runId) => void openRun(jobId, runId)}
             searchTarget={searchTarget}
             {...(searchEnabled ? { onOpenSearch: () => navigate("search") } : {})}
           />
         ) : section === "search" ? (
           <GlobalSearchPage search={search} rerankAvailable={server.config?.search?.rerankAvailable ?? false} workspaces={state.workspaces}
-            onOpenConversations={() => navigate("conversations")}
-            onOpenJobs={() => navigate("jobs")}
+            connected={connected}
             onOpenResult={async (result, excerpt) => {
               const revision = navigationRevision.current;
               const opened = await client.openGeneratedConversation(result.workspaceId, result.sessionId);
@@ -106,8 +170,6 @@ function AuthenticatedApp({ session }: { readonly session: AuthSessionResponse }
             client={client}
             state={state}
             config={server.config}
-            onOpenConversations={() => navigate("conversations")}
-            {...(searchEnabled ? { onOpenSearch: () => navigate("search") } : {})}
             onOpenConversation={async (workspaceId, conversationId) => {
               const opened = await client.openGeneratedConversation(workspaceId, conversationId);
               if (opened) navigate("conversations");
@@ -115,7 +177,6 @@ function AuthenticatedApp({ session }: { readonly session: AuthSessionResponse }
             }}
           />
         )}
-      </div>
-    </div>
+    </AppShell>
   );
 }

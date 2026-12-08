@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { AccountSummary } from "../../../shared/auth.js";
 import type { UserConfig, UserConversationSummary } from "../../../shared/protocol.js";
 import type { ChatSocketClient } from "../api/client.js";
 import type { ChatViewState } from "../api/view-state.js";
@@ -13,11 +14,13 @@ export const USER_DISCLOSURES = {
 } as const;
 
 /** Deliberately consumes only user projections; no host paths or admin-form fallbacks. */
-export function UserConversationsPage({ client, chat, config, error }: {
+export function UserConversationsPage({ client, chat, config, error, user, onSignOut }: {
   readonly client: ChatSocketClient;
   readonly chat: ChatViewState;
   readonly config: UserConfig | undefined;
   readonly error: string | undefined;
+  readonly user: AccountSummary;
+  readonly onSignOut: () => void;
 }) {
   const [failure, setFailure] = useState<string | null>(null);
   const [searchTarget, setSearchTarget] = useState<SearchMessageTarget | null>(null);
@@ -64,6 +67,11 @@ export function UserConversationsPage({ client, chat, config, error }: {
           }); }}>Delete</button>
         </li>)}</ul>
       </>}
+      {/* Interim account footer; P5 moves this page onto AppSidebar. */}
+      <footer className="user-account">
+        <span>{user.username} · {user.role}</span>
+        <button type="button" onClick={onSignOut}>Sign out</button>
+      </footer>
     </aside>
     <main className="user-main">
       {(failure || error || chat.historyError?.message) && <p role="alert">{failure || error || chat.historyError?.message}</p>}

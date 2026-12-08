@@ -18,6 +18,7 @@ import type { SearchCandidate } from "../../src/server/search/retrieval.js";
 import { accountDocument } from "../fixtures/auth.js";
 import { fakeSearchVector } from "../fixtures/search-ollama.js";
 import { REPOSITORY_SPACE } from "../fixtures/search-repository.js";
+import { appSection } from "./helpers.js";
 import { searchCandidate } from "../fixtures/search-retrieval.js";
 
 // The built app, HTTP search/auth/config/status routes, service/query/reranker,
@@ -118,7 +119,7 @@ async function fixture(page: Page, provider: "openai" | "openai-codex" = "openai
   await page.getByLabel("Password", { exact: true }).fill("test-password");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Global Search", exact: true }).click();
+  await appSection(page, "Search").click();
   await expect(page.getByText("Local search ready", { exact: true })).toBeVisible();
   return { faux, runtime, base };
 }
@@ -183,7 +184,7 @@ test("real API malformed ordering, own timeout and unavailable auth visibly reta
   f.runtime.hasConfiguredAuth = () => false;
   await page.reload();
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Global Search", exact: true }).click();
+  await appSection(page, "Search").click();
   await expect(page.getByText(/Currently unavailable; local results remain usable/)).toBeVisible();
   await submit(page);
   await expect(results).toContainText("Local fallback — Pi reranking is unavailable");
@@ -218,10 +219,10 @@ test("real browser cancellation, supersession and navigation abort Pi IO without
   await page.getByRole("checkbox", { name: "Pi reranking", exact: true }).check();
   await submit(page, "navigation evidence");
   await expect.poll(() => signals.length).toBe(3);
-  await page.getByRole("button", { name: "Conversations", exact: true }).click();
+  await appSection(page, "Conversations").click();
   await expect.poll(() => signals[2]?.aborted).toBe(true);
   for (const reply of replies) reply(fauxAssistantMessage('["c1","c0"]'));
-  await page.getByRole("button", { name: "Global Search", exact: true }).click();
+  await appSection(page, "Search").click();
   await expect(page.getByRole("heading", { name: "Results for “local evidence”" })).toBeVisible();
   await expect(results).toContainText("Local ordering — Pi reranking off");
   await expect(page.getByRole("checkbox", { name: "Pi reranking", exact: true })).toBeChecked();

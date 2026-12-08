@@ -18,7 +18,6 @@ export interface WorkspaceConversationPickerProps {
   readonly historyError: string | null;
   readonly actionPending: boolean;
   readonly error: string | null;
-  readonly onCreate: () => Promise<void>;
   readonly onSelect: (conversation: ConversationSummary) => void;
 }
 
@@ -48,7 +47,6 @@ export function WorkspaceConversationPicker({
   historyError,
   actionPending,
   error,
-  onCreate,
   onSelect,
 }: WorkspaceConversationPickerProps) {
   const scopedConversations = orderConversations(
@@ -71,16 +69,13 @@ export function WorkspaceConversationPicker({
           </h1>
           <p className="workspace-picker-path">{workspace.path}</p>
         </div>
-        <button
-          className="primary-button workspace-picker-create"
-          type="button"
-          disabled={!canOpen || actionPending}
-          onClick={() => void onCreate()}
-        >
-          <span aria-hidden="true">＋</span>
-          New conversation
-        </button>
       </header>
+
+      {workspace.available && !workspace.usable && (
+        <p className="workspace-picker-notice" role="status">
+          History and Workspace Info remain available. New, Open, Fork, and Rewind are disabled.
+        </p>
+      )}
 
       {error !== null && error !== historyError && (
         <p className="page-error workspace-picker-error" role="alert">{error}</p>
@@ -99,7 +94,7 @@ export function WorkspaceConversationPicker({
       ) : scopedConversations.length === 0 ? (
         <div className="workspace-picker-state">
           <h2>No conversations yet</h2>
-          <p>Create a conversation to start working in this workspace.</p>
+          {workspace.usable && <p>Create a conversation to start working in this workspace.</p>}
         </div>
       ) : (
         <div className="workspace-picker-list-wrap">

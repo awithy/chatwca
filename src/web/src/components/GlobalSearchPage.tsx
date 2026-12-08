@@ -1,14 +1,15 @@
+import * as React from "react";
 import { useState } from "react";
 import type { WorkspaceSummary } from "../../../shared/protocol.js";
 import type { SearchConversationResult, SearchExcerpt, SearchResponse } from "../../../shared/search.js";
 import type { GlobalSearchState } from "../api/search.js";
+import { TopBar } from "./TopBar.js";
 
 export interface GlobalSearchPageProps {
   readonly search: GlobalSearchState;
   readonly rerankAvailable: boolean;
   readonly workspaces: readonly WorkspaceSummary[];
-  readonly onOpenConversations: () => void;
-  readonly onOpenJobs: () => void;
+  readonly connected: boolean;
   readonly onOpenResult: (result: SearchConversationResult, excerpt: SearchExcerpt) => Promise<boolean>;
 }
 function date(timestamp: number | null): string {
@@ -29,7 +30,7 @@ function rerankLabel(rerank: SearchResponse["rerank"]): string {
   return `Local fallback — ${rerankReasons[rerank.reason] ?? "Pi reranking was not applied"}`;
 }
 
-export function GlobalSearchPage({ search, rerankAvailable, workspaces, onOpenConversations, onOpenJobs, onOpenResult }: GlobalSearchPageProps) {
+export function GlobalSearchPage({ search, rerankAvailable, workspaces, connected, onOpenResult }: GlobalSearchPageProps) {
   const [opening, setOpening] = useState(false);
   const [stale, setStale] = useState(false);
   const { status, response, submitted } = search;
@@ -40,12 +41,9 @@ export function GlobalSearchPage({ search, rerankAvailable, workspaces, onOpenCo
     finally { setOpening(false); }
   }
   return (
+    <div className="section-page">
+    <TopBar title="Search" connected={connected} />
     <main className="search-page">
-      <nav className="search-mobile-navigation" aria-label="Mobile application sections">
-        <button type="button" onClick={onOpenConversations}>Conversations</button>
-        <button type="button" onClick={onOpenJobs}>Jobs</button>
-        <button type="button" aria-current="page">Global Search</button>
-      </nav>
       <header className="search-header">
         <p className="eyebrow">Saved conversations</p>
         <h1>Global Search</h1>
@@ -122,5 +120,6 @@ export function GlobalSearchPage({ search, rerankAvailable, workspaces, onOpenCo
         </section>
       )}
     </main>
+    </div>
   );
 }

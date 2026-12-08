@@ -1,6 +1,6 @@
 import { expect, test, type Page, type WebSocket as PlaywrightWebSocket } from "@playwright/test";
 
-import { waitForConnected } from "./helpers.js";
+import { waitForConnected, workspaceRow } from "./helpers.js";
 import { moveWorkspaceOutsideApprovedRoots } from "./legacy-storage.js";
 
 const publicJobsConfig = {
@@ -54,9 +54,10 @@ function captureSent(page: Page): SentFrame[] {
 }
 
 async function openCreate(page: Page, name: string, directoryPath: string): Promise<void> {
-  await page.getByRole("button", { name: "Add", exact: true }).click();
-  await page.getByLabel("Name").fill(name);
-  await page.getByLabel("Directory path").fill(directoryPath);
+  await page.getByRole("button", { name: "Add workspace", exact: true }).click();
+  const form = page.getByRole("form", { name: "Create workspace" });
+  await form.getByLabel("Name").fill(name);
+  await form.getByLabel("Directory path").fill(directoryPath);
 }
 
 async function addSandboxWorkspace(page: Page, name: string, directoryPath: string): Promise<void> {
@@ -64,8 +65,8 @@ async function addSandboxWorkspace(page: Page, name: string, directoryPath: stri
   await page.getByRole("form", { name: "Create workspace" })
     .getByLabel("Security profile", { exact: true })
     .selectOption("workspace-sandboxed");
-  await page.getByRole("button", { name: "Add workspace", exact: true }).click();
-  await expect(page.locator("button.workspace-select-button").filter({ hasText: name })).toBeVisible();
+  await page.getByRole("form", { name: "Create workspace" }).getByRole("button", { name: "Add workspace", exact: true }).click();
+  await expect(workspaceRow(page, name)).toBeVisible();
 }
 
 async function openWorkspaceInfo(page: Page, name: string) {
@@ -82,9 +83,10 @@ test("optional mode defaults to Unrestricted and creates a network-isolated Work
   await expect(form.getByLabel("Security profile", { exact: true })).toHaveValue("unrestricted");
   await form.getByLabel("Security profile", { exact: true }).selectOption("workspace-sandboxed");
   await expect(form.getByLabel("Sandbox network", { exact: true })).toHaveValue("isolated");
-  await page.getByRole("button", { name: "Add workspace", exact: true }).click();
+  await page.getByRole("form", { name: "Create workspace" }).getByRole("button", { name: "Add workspace", exact: true }).click();
 
-  await page.getByRole("button", { name: `New conversation in ${name}` }).click();
+  await expect(page.getByRole("heading", { name: `Start in ${name}` })).toBeVisible();
+  await page.getByRole("button", { name: "New conversation", exact: true }).click();
   const badge = page.locator(".security-badge");
   await expect(badge).toHaveText("Sandboxed · Network isolated");
   await expect(badge).toHaveAttribute("aria-label", "Conversation security: Sandboxed · Network isolated");
@@ -137,12 +139,12 @@ test("managed egress creation and isolated-to-managed updates require confirmati
   await expect(createForm).toContainText("**.example.com");
 
   page.once("dialog", (dialog) => dialog.dismiss());
-  await page.getByRole("button", { name: "Add workspace", exact: true }).click();
+  await page.getByRole("form", { name: "Create workspace" }).getByRole("button", { name: "Add workspace", exact: true }).click();
   await expect(createForm).toBeVisible();
   expect(sent.filter((frame) => frame.type === "workspace.create" && frame.name === name)).toHaveLength(0);
 
   page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: "Add workspace", exact: true }).click();
+  await page.getByRole("form", { name: "Create workspace" }).getByRole("button", { name: "Add workspace", exact: true }).click();
   await expect(createForm).toHaveCount(0);
   expect(sent.find((frame) => frame.type === "workspace.create" && frame.name === name)).toMatchObject({
     securityProfile: "workspace-sandboxed",
@@ -202,11 +204,11 @@ test("policy-blocked workspace retains history/info but disables runtime actions
   await addSandboxWorkspace(page, name, "/tmp/chatwca-browser-policy-project");
   moveWorkspaceOutsideApprovedRoots(name);
   await waitForConnected(page);
-  await page.locator("button.workspace-select-button").filter({ hasText: name }).click();
+  await workspaceRow(page, name).click();
 
   await expect(page.getByRole("heading", { name: "Workspace blocked by policy" })).toBeVisible();
   await expect(page.getByText("Policy blocked", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: `New conversation in ${name}` })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "New conversation", exact: true })).toBeDisabled();
   await expect(page.getByText("New, Open, Fork, and Rewind are disabled.")).toBeVisible();
 
   const info = await openWorkspaceInfo(page, name);
@@ -222,7 +224,7 @@ test("invalid public configuration fails conservatively without profile controls
   }));
   await page.goto("/");
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Add", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Add workspace", exact: true })).toBeDisabled();
   await expect(page.getByRole("form", { name: "Create workspace" })).toHaveCount(0);
   await expect(page.getByRole("alert")).toContainText("invalid role configuration");
 });
@@ -254,7 +256,7 @@ test("required authoritative mode fixes creation to Workspace sandbox", async ({
   await expect(form.locator("select")).toHaveCount(0);
   await expect(form.getByLabel("Security profile", { exact: true })).toHaveText("Workspace sandbox");
   await expect(form.getByLabel("Sandbox network", { exact: true })).toHaveText("Isolated");
-  await page.getByRole("button", { name: "Add workspace", exact: true }).click();
+  await page.getByRole("form", { name: "Create workspace" }).getByRole("button", { name: "Add workspace", exact: true }).click();
   await expect.poll(() => sent.some(
     (frame) => frame.type === "workspace.create" &&
       frame.name === "Required mode project" &&
@@ -288,7 +290,7 @@ test("disabled authoritative mode fixes creation to Unrestricted", async ({ page
   await expect(form.getByLabel("Security profile", { exact: true })).toHaveText("Unrestricted");
   await expect(form.getByLabel("Sandbox network", { exact: true })).toHaveCount(0);
   await expect(form.locator("select")).toHaveCount(0);
-  await page.getByRole("button", { name: "Add workspace", exact: true }).click();
+  await page.getByRole("form", { name: "Create workspace" }).getByRole("button", { name: "Add workspace", exact: true }).click();
   await expect.poll(() => sent.some(
     (frame) => frame.type === "workspace.create" &&
       frame.name === "Disabled mode project" &&

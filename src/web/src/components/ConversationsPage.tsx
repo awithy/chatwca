@@ -5,16 +5,17 @@ import {
   type ConversationSummary,
   type PublicConfig,
   type UiImage,
-  type WorkspaceSummary,
 } from "../../../shared/protocol.js";
 import type { ChatSocketClient } from "../api/client.js";
 import type { ChatViewState } from "../api/view-state.js";
+import { useShell } from "./AppShell.js";
 import { DraftComposer } from "./DraftComposer.js";
-import { MembershipEditor } from "./MembershipEditor.js";
 import { ConversationHeader } from "./ConversationHeader.js";
+import { TopBar } from "./TopBar.js";
 import { WorkspaceConversationPicker } from "./WorkspaceConversationPicker.js";
-import { WorkspaceSidebar } from "./WorkspaceSidebar.js";
-import type { WorkspaceFormValues } from "./WorkspaceForm.js";
+import type { ConversationController } from "./useConversationController.js";
+import { conversationRingState } from "./ui/StatusRing.js";
+import { Icon } from "./ui/icons.js";
 import { CONVERSATION_HISTORY_DISCLOSURE } from "./conversation-history.js";
 import { MessageTimeline, type SearchMessageTarget } from "./MessageTimeline.js";
 import { NetworkBlockedNotices } from "./NetworkBlockedNotices.js";
@@ -24,12 +25,13 @@ import {
   type PromptAction,
 } from "./chat-interactions.js";
 import { conversationTitle } from "./conversation-list.js";
+import { summaryFromProjection } from "./recent-conversations.js";
 
 export interface ConversationsPageProps {
   readonly client: ChatSocketClient;
   readonly chat: ChatViewState;
   readonly server: ServerStatus;
-  readonly onOpenJobs: () => void;
+  readonly controller: ConversationController;
   readonly onOpenSearch?: () => void;
   readonly searchTarget?: SearchMessageTarget | null;
   readonly onOpenJobRun: (jobId: string, runId: string) => void;
@@ -43,16 +45,6 @@ export interface ServerStatus {
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
-}
-
-function mobileStatusLabel(status: ConversationSummary["status"] | "aborting"): string {
-  switch (status) {
-    case "closed": return "Closed";
-    case "idle": return "Idle";
-    case "streaming": return "Running";
-    case "aborting": return "Stopping";
-    case "error": return "Error";
-  }
 }
 
 function mobileSecurityLabel(conversation: ChatViewState["conversations"][string]["conversation"] | undefined): string {
@@ -72,17 +64,20 @@ function mobileContextLabel(conversation: ChatViewState["conversations"][string]
   return `${usage.percent === null ? "?" : `${usage.percent.toFixed(1)}%`}/${window}`;
 }
 
-export function ConversationsPage({ client, chat, server, onOpenJobs, onOpenSearch, onOpenJobRun, searchTarget }: ConversationsPageProps) {
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+export function ConversationsPage({ client, chat, server, controller, onOpenSearch, onOpenJobRun, searchTarget }: ConversationsPageProps) {
+  const { openSidebar, closeSidebar } = useShell();
+  const {
+    pendingAction,
+    isPending,
+    runExclusive,
+    loadingConversationId,
+    conversationError,
+    setConversationError,
+  } = controller;
   const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
   const [mobileRenaming, setMobileRenaming] = useState(false);
   const [mobileTitleDraft, setMobileTitleDraft] = useState("");
-  const mobileActionTrigger = useRef<HTMLButtonElement>(null);
   const mobileTitleInput = useRef<HTMLInputElement>(null);
-  const [loadingConversationId, setLoadingConversationId] = useState<string | null>(null);
-  const [conversationError, setConversationError] = useState<string | null>(null);
-  const [pendingAction, setPendingAction] = useState<string | null>(null);
-  const pendingActionRef = useRef<string | null>(null);
   const focusComposerConversationIdRef = useRef<string | null>(null);
   const [branchAction, setBranchAction] = useState<{
     readonly kind: "fork" | "rewind";
@@ -96,14 +91,6 @@ export function ConversationsPage({ client, chat, server, onOpenJobs, onOpenSear
         id,
         projection.conversation.status,
       ]),
-    ),
-    [chat.conversations],
-  );
-  const liveWorkspaceIds = useMemo(
-    () => new Set(
-      Object.values(chat.conversations).map(
-        (projection) => projection.conversation.workspaceId,
-      ),
     ),
     [chat.conversations],
   );
@@ -121,21 +108,7 @@ export function ConversationsPage({ client, chat, server, onOpenJobs, onOpenSear
   const selectedConversation = selectedProjection?.conversation;
   const selectedSummary = chat.history.find(
     (conversation) => conversation.id === chat.selectedConversationId,
-  ) ?? (selectedConversation === undefined ? undefined : {
-    id: selectedConversation.id,
-    workspaceId: selectedConversation.workspaceId,
-    sessionFile: selectedConversation.sessionFile,
-    title: selectedConversation.title,
-    cwd: selectedConversation.cwd,
-    createdAt: selectedConversation.createdAt,
-    modifiedAt: selectedConversation.lastActiveAt,
-    messageCount: selectedConversation.messages.length,
-    status: selectedConversation.status === "aborting"
-      ? "streaming" as const
-      : selectedConversation.status,
-    runnable: true,
-    ...(selectedConversation.owner === undefined ? {} : { owner: selectedConversation.owner }),
-  });
+  ) ?? (selectedConversation === undefined ? undefined : summaryFromProjection(selectedConversation));
   const mobileTitle = selectedSummary === undefined
     ? selectedWorkspace?.name ?? "ChatWCA"
     : selectedConversation?.title.trim() || conversationTitle(selectedSummary);
@@ -161,128 +134,12 @@ export function ConversationsPage({ client, chat, server, onOpenJobs, onOpenSear
   }, [mobileRenaming]);
 
   useEffect(() => {
-    if (!mobileActionsOpen) return;
-    const closeOnEscape = (event: globalThis.KeyboardEvent): void => {
-      if (event.key !== "Escape") return;
-      setMobileActionsOpen(false);
-      setMobileRenaming(false);
-      window.requestAnimationFrame(() => mobileActionTrigger.current?.focus());
-    };
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [mobileActionsOpen]);
-
-  useEffect(() => {
     if (selectedConversation?.id !== focusComposerConversationIdRef.current) return;
     const composer = document.getElementById("conversation-composer");
     if (!(composer instanceof HTMLTextAreaElement) || composer.disabled) return;
     composer.focus();
     focusComposerConversationIdRef.current = null;
   }, [connected, pendingAction, selectedConversation?.id]);
-
-  async function runExclusive<T>(
-    action: string,
-    operation: () => Promise<T>,
-  ): Promise<T> {
-    if (pendingActionRef.current !== null) {
-      throw new Error("Wait for the current action to finish.");
-    }
-    pendingActionRef.current = action;
-    setPendingAction(action);
-    try {
-      return await operation();
-    } finally {
-      pendingActionRef.current = null;
-      setPendingAction(null);
-    }
-  }
-
-  async function createWorkspace(
-    values: WorkspaceFormValues & { readonly acknowledgeWritableMounts?: true },
-  ): Promise<void> {
-    const knownIds = new Set(chat.workspaces.map((workspace) => workspace.id));
-    const result = await runExclusive("workspace.create", () => client.send<"workspace.create">({
-      type: "workspace.create",
-      name: values.name,
-      path: values.path,
-      sessionStorage: values.sessionStorage,
-      securityProfile: values.securityProfile,
-      mounts: [...values.mounts],
-      networkPolicy: values.networkPolicy,
-      networkPolicySetId: values.networkPolicySetId,
-      enabledHttpTools: [...values.enabledHttpTools],
-      conversationToolsEnabled: values.conversationToolsEnabled,
-      ...(values.acknowledgeWritableMounts === true
-        ? { acknowledgeWritableMounts: true as const }
-        : {}),
-    }));
-    const created = result.workspaces.find((workspace) => !knownIds.has(workspace.id));
-    if (created !== undefined) {
-      void changeWorkspace(created.id).catch(() => undefined);
-    }
-  }
-
-  async function updateWorkspace(
-    workspaceId: string,
-    values: {
-      readonly name: string;
-      readonly path?: string;
-      readonly securityProfile?: WorkspaceFormValues["securityProfile"];
-      readonly mounts?: WorkspaceFormValues["mounts"];
-      readonly networkPolicy?: WorkspaceFormValues["networkPolicy"];
-      readonly networkPolicySetId?: string;
-      readonly enabledHttpTools?: readonly string[];
-      readonly conversationToolsEnabled?: boolean;
-      readonly acknowledgeSecurityDowngrade?: true;
-      readonly acknowledgeNetworkExposure?: true;
-      readonly acknowledgeWritableMounts?: true;
-    },
-  ): Promise<void> {
-    await runExclusive("workspace.update", () => client.send({
-      type: "workspace.update",
-      workspaceId,
-      name: values.name,
-      ...(values.path === undefined ? {} : { path: values.path }),
-      ...(values.securityProfile === undefined
-        ? {}
-        : { securityProfile: values.securityProfile }),
-      ...(values.mounts === undefined ? {} : { mounts: [...values.mounts] }),
-      ...(values.networkPolicy === undefined
-        ? {}
-        : { networkPolicy: values.networkPolicy }),
-      ...(values.networkPolicySetId === undefined
-        ? {}
-        : { networkPolicySetId: values.networkPolicySetId }),
-      ...(values.enabledHttpTools === undefined
-        ? {}
-        : { enabledHttpTools: [...values.enabledHttpTools] }),
-      ...(values.conversationToolsEnabled === undefined
-        ? {} : { conversationToolsEnabled: values.conversationToolsEnabled }),
-      ...(values.acknowledgeSecurityDowngrade === true
-        ? { acknowledgeSecurityDowngrade: true as const }
-        : {}),
-      ...(values.acknowledgeNetworkExposure === true
-        ? { acknowledgeNetworkExposure: true as const }
-        : {}),
-      ...(values.acknowledgeWritableMounts === true
-        ? { acknowledgeWritableMounts: true as const }
-        : {}),
-    }));
-    if (values.path !== undefined && chat.selectedWorkspaceId === workspaceId) {
-      await client.selectWorkspace(null);
-      void changeWorkspace(workspaceId).catch(() => undefined);
-    }
-  }
-
-  async function removeWorkspace(workspace: WorkspaceSummary): Promise<void> {
-    await runExclusive("workspace.delete", () => client.send({
-      type: "workspace.delete",
-      workspaceId: workspace.id,
-    }));
-    if (client.getState().selectedWorkspaceId === workspace.id) {
-      await client.selectWorkspace(null);
-    }
-  }
 
   async function createConversation(): Promise<void> {
     const workspace = selectedWorkspace;
@@ -303,63 +160,10 @@ export function ConversationsPage({ client, chat, server, onOpenJobs, onOpenSear
       }));
       focusComposerConversationIdRef.current = result.conversation.id;
       client.selectConversation(result.conversation.id);
-      setSidebarOpen(false);
+      closeSidebar();
     } catch (error) {
       setConversationError(errorMessage(error, "Unable to create the conversation."));
     }
-  }
-
-  async function changeWorkspace(workspaceId: string): Promise<void> {
-    setConversationError(null);
-    setLoadingConversationId(null);
-    if (client.getState().selectedWorkspaceId === workspaceId) {
-      client.selectConversation(null);
-      return;
-    }
-    await client.selectWorkspace(workspaceId);
-  }
-
-  function selectConversation(summary: ConversationSummary): void {
-    const authoritativeWorkspace = client.getState().workspaces.find(
-      (workspace) => workspace.id === summary.workspaceId,
-    );
-    if (authoritativeWorkspace?.usable !== true) {
-      setConversationError("This workspace is blocked by server policy.");
-      return;
-    }
-    client.selectConversation(summary.id);
-    setSidebarOpen(false);
-    setConversationError(null);
-
-    if (!summary.runnable) {
-      setConversationError("This conversation's working directory is unavailable.");
-      return;
-    }
-    const state = client.getState();
-    if (state.connection !== "connected") {
-      setConversationError("Reconnect to the server before opening this conversation.");
-      return;
-    }
-    if (summary.status !== "closed" && state.conversations[summary.id] !== undefined) {
-      return;
-    }
-
-    setLoadingConversationId(summary.id);
-    void runExclusive("conversation.open", () => summary.status === "closed"
-      ? client.send({
-          type: "conversation.open",
-          workspaceId: summary.workspaceId,
-          conversationId: summary.id,
-        })
-      : client.send({ type: "conversation.state", conversationId: summary.id }))
-      .catch((error: unknown) => {
-        if (client.getState().selectedConversationId === summary.id) {
-          setConversationError(errorMessage(error, "Unable to open the conversation."));
-        }
-      })
-      .finally(() => {
-        setLoadingConversationId((current) => current === summary.id ? null : current);
-      });
   }
 
   async function prompt(
@@ -386,7 +190,7 @@ export function ConversationsPage({ client, chat, server, onOpenJobs, onOpenSear
   }
 
   async function abortConversation(): Promise<void> {
-    if (selectedConversation === undefined || pendingActionRef.current !== null) return;
+    if (selectedConversation === undefined || isPending()) return;
     setConversationError(null);
     try {
       await runExclusive("conversation.abort", () => client.send({
@@ -403,7 +207,7 @@ export function ConversationsPage({ client, chat, server, onOpenJobs, onOpenSear
       selectedConversation === undefined ||
       selectedConversation.status !== "idle" ||
       branchAction !== null ||
-      pendingActionRef.current !== null ||
+      isPending() ||
       selectedWorkspaceUnavailable ||
       selectedWorkspaceBlocked
     ) return;
@@ -413,7 +217,7 @@ export function ConversationsPage({ client, chat, server, onOpenJobs, onOpenSear
     setConversationError(null);
     try {
       await runExclusive("conversation.fork", () => client.forkConversation(conversationId, entryId));
-      setSidebarOpen(false);
+      closeSidebar();
     } catch (error) {
       setConversationError(errorMessage(error, "Unable to fork the conversation."));
     } finally {
@@ -426,7 +230,7 @@ export function ConversationsPage({ client, chat, server, onOpenJobs, onOpenSear
       selectedConversation === undefined ||
       selectedConversation.status !== "idle" ||
       branchAction !== null ||
-      pendingActionRef.current !== null ||
+      isPending() ||
       selectedWorkspaceUnavailable ||
       selectedWorkspaceBlocked
     ) return;
@@ -442,7 +246,7 @@ export function ConversationsPage({ client, chat, server, onOpenJobs, onOpenSear
     setConversationError(null);
     try {
       await runExclusive("conversation.rewind", () => client.rewindConversation(conversationId, entryId));
-      setSidebarOpen(false);
+      closeSidebar();
     } catch (error) {
       setConversationError(errorMessage(error, "Unable to rewind the conversation."));
     } finally {
@@ -451,7 +255,7 @@ export function ConversationsPage({ client, chat, server, onOpenJobs, onOpenSear
   }
 
   async function renameConversation(title: string): Promise<void> {
-    if (selectedConversation === undefined || pendingActionRef.current !== null) return;
+    if (selectedConversation === undefined || isPending()) return;
     setConversationError(null);
     try {
       await runExclusive("conversation.rename", () => client.send({
@@ -466,7 +270,7 @@ export function ConversationsPage({ client, chat, server, onOpenJobs, onOpenSear
   }
 
   async function closeConversation(): Promise<void> {
-    if (selectedConversation === undefined || pendingActionRef.current !== null) return;
+    if (selectedConversation === undefined || isPending()) return;
     if (!window.confirm("Close the shared runtime for all members? This releases the runtime rather than hiding a personal tab. Saved history is retained.")) return;
     setConversationError(null);
     try {
@@ -481,7 +285,7 @@ export function ConversationsPage({ client, chat, server, onOpenJobs, onOpenSear
   }
 
   async function deleteConversation(): Promise<void> {
-    if (selectedSummary === undefined || pendingActionRef.current !== null) return;
+    if (selectedSummary === undefined || isPending()) return;
     const confirmed = window.confirm(
       `Delete “${selectedSummary.title.trim() || "Untitled conversation"}” for all members? This cannot be undone. Workspace membership is unchanged.`,
     );
@@ -524,218 +328,159 @@ export function ConversationsPage({ client, chat, server, onOpenJobs, onOpenSear
 
   const visibleError = conversationError ?? server.error ?? chat.lastError?.message;
 
-  return (
-    <div className="app-shell">
-      <WorkspaceSidebar
-        workspaces={chat.workspaces}
-        selectedWorkspaceId={chat.selectedWorkspaceId}
-        {...(connected ? { membershipEditor: (workspace: WorkspaceSummary) => {
-          const current = chat.workspaces.find((candidate) => candidate.id === workspace.id);
-          return current ? <MembershipEditor key={current.id} client={client} workspace={current} /> : null;
-        } } : {})}
-        conversations={chat.historyWorkspaceId === chat.selectedWorkspaceId ? chat.history : []}
-        liveStatuses={liveStatuses}
-        liveWorkspaceIds={liveWorkspaceIds}
-        selectedConversationId={chat.selectedConversationId}
-        connected={connected}
-        historyPending={chat.pendingHistoryWorkspaceId === chat.selectedWorkspaceId}
-        historyError={chat.historyError?.workspaceId === chat.selectedWorkspaceId
-          ? chat.historyError.message
-          : null}
-        actionPending={pendingAction !== null}
-        publicSandboxConfig={server.config?.sandbox}
-        publicManagedEgressConfig={server.config?.managedEgress}
-        publicHttpTools={server.config?.httpTools}
-        publicSearchConfig={server.config?.search}
-        open={sidebarOpen}
-        onDismiss={() => setSidebarOpen(false)}
-        onOpenJobs={() => {
-          setSidebarOpen(false);
-          onOpenJobs();
-        }}
-        {...(onOpenSearch ? { onOpenSearch: () => { setSidebarOpen(false); onOpenSearch(); } } : {})}
-        onSelectWorkspace={(workspaceId) => {
-          void changeWorkspace(workspaceId).catch(() => undefined);
-          setSidebarOpen(false);
-        }}
-        onCreateWorkspace={createWorkspace}
-        onUpdateWorkspace={updateWorkspace}
-        onRemoveWorkspace={removeWorkspace}
-        onCreateConversation={createConversation}
-        onSelectConversation={selectConversation}
-      />
-      {sidebarOpen && (
-        <button
-          className="sidebar-backdrop"
-          type="button"
-          aria-label="Close workspaces and conversations"
-          onClick={() => setSidebarOpen(false)}
-        />
-      )}
-
-      <main className="conversation-page">
-        <div className="mobile-app-bar">
-          <button
-            className="icon-button menu-button"
-            type="button"
-            aria-label="Open workspaces and conversations"
-            aria-expanded={sidebarOpen}
-            onClick={() => {
-              setMobileActionsOpen(false);
-              setMobileRenaming(false);
-              setSidebarOpen(true);
-            }}
-          >
-            <span aria-hidden="true">☰</span>
-          </button>
-          <div className="mobile-app-title">
-            <strong title={mobileTitle}>{mobileTitle}</strong>
-            {mobileStatus !== undefined && (
-              <small>
-                <span className={`mobile-conversation-status status-${mobileStatus}`}>
-                  <i aria-hidden="true" />{mobileStatusLabel(mobileStatus)}
-                </span>
-                <span aria-label={`Conversation security: ${mobileSecurityLabel(selectedConversation)}`}>
-                  {mobileSecurityLabel(selectedConversation)}
-                </span>
-              </small>
-            )}
+  const sheetContent = (
+    <>
+      {mobileRenaming ? (
+        <form className="mobile-title-form" onSubmit={(event) => void submitMobileTitle(event)}>
+          <label htmlFor="mobile-conversation-title">Conversation title</label>
+          <input
+            ref={mobileTitleInput}
+            id="mobile-conversation-title"
+            value={mobileTitleDraft}
+            maxLength={MAX_CONVERSATION_TITLE_LENGTH}
+            disabled={!mobileRenameEnabled}
+            onChange={(event) => setMobileTitleDraft(event.target.value)}
+          />
+          <div>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileRenaming(false);
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={!mobileRenameEnabled || mobileTitleDraft.trim().length === 0 || mobileTitleDraft.trim() === mobileTitle}
+            >
+              {pendingAction === "conversation.rename" ? "Saving…" : "Save"}
+            </button>
           </div>
-          <div className="mobile-app-bar-end">
-            <span className={`connection-dot${connected ? " is-connected" : ""}`} title={connected ? "Connected" : "Disconnected"} />
-            {selectedSummary !== undefined && (
+        </form>
+      ) : (
+        <>
+          <dl className="mobile-conversation-facts">
+            <div><dt>Workspace</dt><dd>{selectedWorkspace?.name ?? "—"}</dd></div>
+            <div><dt>Model</dt><dd>{selectedConversation?.model?.name ?? selectedConversation?.model?.id ?? "—"}</dd></div>
+            <div><dt>Context</dt><dd>{mobileContextLabel(selectedConversation)}</dd></div>
+            <div><dt>Security</dt><dd>{mobileSecurityLabel(selectedConversation)}</dd></div>
+            <div><dt>HTTP tools</dt><dd>{selectedConversation === undefined
+              ? "—"
+              : selectedConversation.effectiveHttpTools.join(", ") || "None"}</dd></div>
+            <div className="mobile-conversation-history-fact"><dt>Conversation history tools</dt><dd>{selectedConversation === undefined
+              ? "—"
+              : selectedConversation.effectiveConversationTools.join(", ") || "None"}</dd></div>
+          </dl>
+          {selectedConversation?.effectiveConversationTools.length ? (
+            <p className="workspace-form-help mobile-conversation-history-disclosure">{CONVERSATION_HISTORY_DISCLOSURE}</p>
+          ) : null}
+          <div className="mobile-conversation-actions">
+            {mobileOwner?.kind === "scheduled-job" && (
               <button
-                ref={mobileActionTrigger}
-                className="icon-button mobile-actions-trigger"
                 type="button"
-                aria-label="Open conversation actions"
-                aria-expanded={mobileActionsOpen}
-                onClick={() => {
-                  setMobileTitleDraft(mobileTitle);
-                  setMobileRenaming(false);
-                  setMobileActionsOpen((open) => !open);
-                }}
-              >
-                <span aria-hidden="true">⋮</span>
-              </button>
-            )}
-          </div>
-          {mobileActionsOpen && (
-            <>
-              <button
-                className="mobile-actions-backdrop"
-                type="button"
-                aria-label="Close conversation actions"
                 onClick={() => {
                   setMobileActionsOpen(false);
-                  setMobileRenaming(false);
-                  mobileActionTrigger.current?.focus();
+                  onOpenJobRun(mobileOwner.jobId, mobileOwner.runId);
                 }}
-              />
-              <section className="mobile-conversation-menu" aria-label="Conversation actions">
-                {mobileRenaming ? (
-                  <form className="mobile-title-form" onSubmit={(event) => void submitMobileTitle(event)}>
-                    <label htmlFor="mobile-conversation-title">Conversation title</label>
-                    <input
-                      ref={mobileTitleInput}
-                      id="mobile-conversation-title"
-                      value={mobileTitleDraft}
-                      maxLength={MAX_CONVERSATION_TITLE_LENGTH}
-                      disabled={!mobileRenameEnabled}
-                      onChange={(event) => setMobileTitleDraft(event.target.value)}
-                    />
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMobileRenaming(false);
-                          window.requestAnimationFrame(() => mobileActionTrigger.current?.focus());
-                        }}
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={!mobileRenameEnabled || mobileTitleDraft.trim().length === 0 || mobileTitleDraft.trim() === mobileTitle}
-                      >
-                        {pendingAction === "conversation.rename" ? "Saving…" : "Save"}
-                      </button>
-                    </div>
-                  </form>
-                ) : (
-                  <>
-                    <dl className="mobile-conversation-facts">
-                      <div><dt>Workspace</dt><dd>{selectedWorkspace?.name ?? "—"}</dd></div>
-                      <div><dt>Model</dt><dd>{selectedConversation?.model?.name ?? selectedConversation?.model?.id ?? "—"}</dd></div>
-                      <div><dt>Context</dt><dd>{mobileContextLabel(selectedConversation)}</dd></div>
-                      <div><dt>Security</dt><dd>{mobileSecurityLabel(selectedConversation)}</dd></div>
-                      <div><dt>HTTP tools</dt><dd>{selectedConversation === undefined
-                        ? "—"
-                        : selectedConversation.effectiveHttpTools.join(", ") || "None"}</dd></div>
-                      <div className="mobile-conversation-history-fact"><dt>Conversation history tools</dt><dd>{selectedConversation === undefined
-                        ? "—"
-                        : selectedConversation.effectiveConversationTools.join(", ") || "None"}</dd></div>
-                    </dl>
-                    {selectedConversation?.effectiveConversationTools.length ? (
-                      <p className="workspace-form-help mobile-conversation-history-disclosure">{CONVERSATION_HISTORY_DISCLOSURE}</p>
-                    ) : null}
-                    <div className="mobile-conversation-actions">
-                      {mobileOwner?.kind === "scheduled-job" && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMobileActionsOpen(false);
-                            onOpenJobRun(mobileOwner.jobId, mobileOwner.runId);
-                          }}
-                        >
-                          View scheduled run
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={!connected || pendingAction !== null || !mobileCreateEnabled}
-                        onClick={() => {
-                          setMobileActionsOpen(false);
-                          void createConversation();
-                        }}
-                      >
-                        {pendingAction === "conversation.create" ? "Creating…" : "New conversation"}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!mobileRenameEnabled}
-                        onClick={() => setMobileRenaming(true)}
-                      >
-                        Rename
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!connected || pendingAction !== null || !mobileCloseEnabled}
-                        onClick={() => {
-                          setMobileActionsOpen(false);
-                          void closeConversation();
-                        }}
-                      >
-                        {pendingAction === "conversation.close" ? "Closing…" : "Close"}
-                      </button>
-                      <button
-                        className="mobile-delete-action"
-                        type="button"
-                        disabled={!connected || pendingAction !== null || !mobileDeleteEnabled}
-                        onClick={() => {
-                          setMobileActionsOpen(false);
-                          void deleteConversation();
-                        }}
-                      >
-                        {pendingAction === "conversation.delete" ? "Deleting…" : "Delete"}
-                      </button>
-                    </div>
-                  </>
-                )}
-              </section>
-            </>
-          )}
-        </div>
+              >
+                View scheduled run
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={!connected || pendingAction !== null || !mobileCreateEnabled}
+              onClick={() => {
+                setMobileActionsOpen(false);
+                void createConversation();
+              }}
+            >
+              {pendingAction === "conversation.create" ? "Creating…" : "New conversation"}
+            </button>
+            <button
+              type="button"
+              disabled={!mobileRenameEnabled}
+              onClick={() => setMobileRenaming(true)}
+            >
+              Rename
+            </button>
+            <button
+              type="button"
+              disabled={!connected || pendingAction !== null || !mobileCloseEnabled}
+              onClick={() => {
+                setMobileActionsOpen(false);
+                void closeConversation();
+              }}
+            >
+              {pendingAction === "conversation.close" ? "Closing…" : "Close"}
+            </button>
+            <button
+              className="mobile-delete-action"
+              type="button"
+              disabled={!connected || pendingAction !== null || !mobileDeleteEnabled}
+              onClick={() => {
+                setMobileActionsOpen(false);
+                void deleteConversation();
+              }}
+            >
+              {pendingAction === "conversation.delete" ? "Deleting…" : "Delete"}
+            </button>
+          </div>
+        </>
+      )}
+    </>
+  );
+
+  return (
+    <main className="conversation-page">
+      <TopBar
+        title={selectedSummary !== undefined
+          ? mobileTitle
+          : selectedWorkspace?.name ?? "Conversations"}
+        {...(selectedSummary !== undefined && selectedWorkspace !== undefined ? {
+          crumb: {
+            label: selectedWorkspace.name,
+            onSelect: () => {
+              setConversationError(null);
+              client.selectConversation(null);
+            },
+          },
+        } : {})}
+        {...(mobileStatus === undefined ? {} : {
+          status: conversationRingState(mobileStatus, mobileOwner?.kind === "scheduled-job"),
+          mobileDetail: (
+            <span aria-label={`Conversation security: ${mobileSecurityLabel(selectedConversation)}`}>
+              {mobileSecurityLabel(selectedConversation)}
+            </span>
+          ),
+        })}
+        connected={connected}
+        {...(selectedWorkspace !== undefined && selectedSummary === undefined ? {
+          actions: (
+            <button
+              className="btn primary"
+              type="button"
+              disabled={!connected || pendingAction !== null || !mobileCreateEnabled ||
+                chat.historyError?.workspaceId === selectedWorkspace.id}
+              onClick={() => void createConversation()}
+            >
+              <Icon name="plus" />
+              {pendingAction === "conversation.create" ? "Creating…" : "New conversation"}
+            </button>
+          ),
+        } : {})}
+        {...(selectedSummary === undefined ? {} : {
+          sheet: {
+            open: mobileActionsOpen,
+            onOpenChange: (open: boolean) => {
+              if (open) setMobileTitleDraft(mobileTitle);
+              setMobileRenaming(false);
+              setMobileActionsOpen(open);
+            },
+            content: sheetContent,
+          },
+        })}
+      />
 
         {selectedWorkspace === undefined ? (
           <section className="welcome-panel">
@@ -750,7 +495,7 @@ export function ConversationsPage({ client, chat, server, onOpenJobs, onOpenSear
               className="primary-button welcome-create"
               type="button"
               disabled={!connected}
-              onClick={() => setSidebarOpen(true)}
+              onClick={(event) => openSidebar(event.currentTarget)}
             >
               Manage workspaces
             </button>
@@ -776,8 +521,10 @@ export function ConversationsPage({ client, chat, server, onOpenJobs, onOpenSear
               : null}
             actionPending={pendingAction !== null}
             error={visibleError ?? null}
-            onCreate={createConversation}
-            onSelect={selectConversation}
+            onSelect={(summary) => {
+              closeSidebar();
+              controller.selectConversation(summary);
+            }}
           />
         ) : (
           <>
@@ -880,7 +627,6 @@ export function ConversationsPage({ client, chat, server, onOpenJobs, onOpenSear
             </section>
           </>
         )}
-      </main>
-    </div>
+    </main>
   );
 }

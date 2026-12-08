@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { SearchResponse, SearchStatus } from "../../src/shared/search.js";
+import { appSection } from "./helpers.js";
 
 const now = 1_790_870_400_000;
 function status(overrides: Partial<SearchStatus> = {}): SearchStatus {
@@ -23,7 +24,7 @@ async function enable(page: Page, readStatus: () => SearchStatus = () => status(
 async function openSearch(page: Page): Promise<void> {
   await page.goto("/");
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Global Search", exact: true }).click();
+  await appSection(page, "Search").click();
   await expect(page.getByRole("heading", { name: "Global Search", exact: true })).toBeVisible();
 }
 async function submit(page: Page, query = "fixture query"): Promise<void> {
@@ -36,8 +37,8 @@ test("disabled configuration hides search without probing its endpoints", async 
   page.on("request", (request) => { if (request.url().includes("/api/search")) requests.push(request.url()); });
   await page.goto("/");
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Global Search", exact: true })).toHaveCount(0);
-  await page.getByRole("button", { name: "Jobs", exact: true }).click();
+  await expect(appSection(page, "Search")).toHaveCount(0);
+  await appSection(page, "Jobs").click();
   await expect(page.getByRole("heading", { name: "Scheduled jobs" })).toBeVisible();
   expect(requests).toEqual([]);
 });
@@ -87,15 +88,15 @@ test("reranking defaults on, honors opt-out, and retains only App-memory selecti
   await expect(results).toContainText("Pi reranking applied");
   await submit(page);
   await expect(results).toContainText("Local ordering — Pi reranking off");
-  await page.getByRole("button", { name: "Jobs", exact: true }).click();
-  await page.getByRole("button", { name: "Global Search", exact: true }).click();
+  await appSection(page, "Jobs").click();
+  await appSection(page, "Search").click();
   await expect(toggle).not.toBeChecked();
   await expect(results).toContainText("Local ordering — Pi reranking off");
   await submit(page);
   expect(flags).toEqual([true, false, false]);
   await page.reload();
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Global Search", exact: true }).click();
+  await appSection(page, "Search").click();
   await expect(toggle).toBeChecked();
   await expect(results).toHaveCount(0);
 });
@@ -157,8 +158,8 @@ test("scopes refresh/rebuild, confirms rebuild, and retains query/results across
   await page.getByRole("button", { name: "Rebuild index" }).click();
   await expect(page.getByText(/Rebuild queued/)).toBeVisible();
   expect(actions).toEqual([{ path: "/api/search/refresh", workspaceId: "browser-workspace" }, { path: "/api/search/rebuild", workspaceId: "browser-workspace" }]);
-  await page.getByRole("button", { name: "Jobs", exact: true }).click();
-  await page.getByRole("button", { name: "Global Search", exact: true }).click();
+  await appSection(page, "Jobs").click();
+  await appSection(page, "Search").click();
   await expect(page.getByLabel("Query", { exact: true })).toHaveValue("retained query");
   await expect(page.getByLabel("Workspace", { exact: true })).toHaveValue("browser-workspace");
   await expect(page.getByText("retained result", { exact: true })).toBeVisible();
@@ -185,9 +186,9 @@ test("superseded, cancelled, and navigated-away searches cannot overwrite retain
   await pending[1]!.fulfill({ json: response("cancelled result") }).catch(() => undefined);
   await submit(page, "leave me");
   await expect.poll(() => pending.length).toBe(3);
-  await page.getByRole("button", { name: "Conversations", exact: true }).click();
+  await appSection(page, "Conversations").click();
   await pending[2]!.fulfill({ json: response("navigated result") }).catch(() => undefined);
-  await page.getByRole("button", { name: "Global Search", exact: true }).click();
+  await appSection(page, "Search").click();
   await expect(page.getByText("latest result", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Results for “latest”" })).toBeVisible();
   await expect(page.getByText(/obsolete result|cancelled result|navigated result/)).toHaveCount(0);
@@ -225,15 +226,19 @@ test("mobile navigation reaches search from conversations and jobs without horiz
   await page.setViewportSize({ width: 390, height: 760 });
   await page.goto("/");
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Open workspaces and conversations" }).click();
-  await page.getByRole("navigation", { name: "Mobile application sections" }).getByRole("button", { name: "Global Search" }).click();
+  const openDrawer = page.getByRole("button", { name: "Open workspaces and conversations" });
+  await openDrawer.click();
+  await appSection(page, "Search").click();
   await expect(page.getByRole("heading", { name: "Global Search", exact: true })).toBeVisible();
+  await expect(page.locator(".top-bar .crumb-title strong")).toHaveText("Search");
   await submit(page);
   await expect(page.getByRole("heading", { name: "Synthetic search title" })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.getByRole("navigation", { name: "Mobile application sections" }).getByRole("button", { name: "Jobs" }).click();
-  await page.getByRole("button", { name: "Open application navigation" }).click();
-  await page.getByRole("navigation", { name: "Mobile application sections" }).getByRole("button", { name: "Global Search" }).click();
+  await openDrawer.click();
+  await appSection(page, "Jobs").click();
+  await expect(page.getByRole("heading", { name: "Scheduled jobs" })).toBeVisible();
+  await openDrawer.click();
+  await appSection(page, "Search").click();
   await expect(page.getByRole("heading", { name: "Global Search", exact: true })).toBeVisible();
 });
 
@@ -252,12 +257,13 @@ test("safe errors and status outages leave cached results and search admission u
   await expect(page.getByText("cached before outage", { exact: true })).toBeVisible();
   await expect(page.getByText("private provider diagnostic")).toHaveCount(0);
   await page.route("**/api/search/status", (route) => route.fulfill({ status: 503, json: { error: { code: "search_database_unavailable" } } }));
-  await page.getByRole("button", { name: "Jobs", exact: true }).click();
-  await page.getByRole("button", { name: "Global Search", exact: true }).click();
+  await appSection(page, "Jobs").click();
+  await appSection(page, "Search").click();
   await expect(page.getByText("Freshness status is unavailable. You can still try cached search.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Search", exact: true })).toBeEnabled();
+  const form = page.getByRole("form", { name: "Search conversations" });
+  await expect(form.getByRole("button", { name: "Search", exact: true })).toBeEnabled();
   await page.getByLabel("Query", { exact: true }).fill("x".repeat(2_049));
-  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await form.getByRole("button", { name: "Search", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("at most 2,048 characters");
 });
 

@@ -6,17 +6,19 @@ import {
   openConversationActions,
   submitAndWait,
   waitForConnected,
+  workspaceRow,
 } from "./helpers.js";
 
 test("creates, edits, selects, and removes a workspace with retention confirmation", async ({ page }) => {
   await waitForConnected(page);
-  await page.getByRole("button", { name: "Add", exact: true }).click();
-  await page.getByLabel("Name").fill("Temporary project");
-  await page.getByLabel("Directory path").fill("/tmp/chatwca-browser-temporary-project");
   await page.getByRole("button", { name: "Add workspace", exact: true }).click();
+  const addDialog = page.getByRole("dialog", { name: "Add workspace" });
+  await addDialog.getByLabel("Name").fill("Temporary project");
+  await addDialog.getByLabel("Directory path").fill("/tmp/chatwca-browser-temporary-project");
+  await addDialog.getByRole("button", { name: "Add workspace", exact: true }).click();
 
-  const workspaceRow = page.getByRole("button", { name: /Temporary project.*chatwca-browser-temporary-project/ });
-  await expect(workspaceRow).toBeVisible();
+  const temporaryRow = page.getByRole("button", { name: /Temporary project.*chatwca-browser-temporary-project/ });
+  await expect(temporaryRow).toBeVisible();
   await expect(page.getByRole("heading", { name: "Start in Temporary project" })).toBeVisible();
 
   await page.getByRole("button", { name: "Workspace actions for Temporary project" }).click();
@@ -33,7 +35,7 @@ test("creates, edits, selects, and removes a workspace with retention confirmati
   });
   // The menu remains open so focus can return to the exact Edit action after the modal closes.
   await page.getByRole("button", { name: "Remove workspace Renamed project" }).click();
-  await expect(page.getByRole("button", { name: /Renamed project/ })).toHaveCount(0);
+  await expect(workspaceRow(page, "Renamed project")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Select a workspace" })).toBeVisible();
 });
 
@@ -44,7 +46,8 @@ test("create, switch, close, reopen, and delete selected-workspace conversations
   await waitForConnected(page);
   await createConversation(page);
   await submitAndWait(page, alphaPrompt);
-  const sidebarConversations = page.locator(".conversation-list-panel");
+  // Recent lists the selected workspace's conversations (live and closed) in the sidebar.
+  const sidebarConversations = page.getByRole("region", { name: "Recent" });
   let alphaRow = sidebarConversations.getByRole("button", { name: new RegExp(alphaPrompt) });
   await expect(alphaRow).toContainText("Idle");
 

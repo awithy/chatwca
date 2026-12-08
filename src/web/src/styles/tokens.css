@@ -89,8 +89,6 @@
   --brand-outline: transparent;
   --brand-shadow: transparent;
   --inset-highlight: transparent;
-  --success-halo: transparent;
-  --warning-halo: transparent;
   --page-glow: transparent;
   --header-bg: var(--background);
   --attachment-bg: var(--surface-subtle);
@@ -99,14 +97,6 @@
   --composer-focus-halo: var(--focus-ring);
   --shadow-strong: var(--shadow);
   --shadow-soft: var(--shadow);
-  --navigation-bg-top: var(--surface);
-  --navigation-selected-border: transparent;
-  --navigation-selected-bg-start: var(--accent-subtle);
-  --navigation-selected-bg-end: var(--accent-subtle);
-  --navigation-icon-bg: var(--surface-raised);
-  --navigation-icon-text: var(--accent);
-  --navigation-icon-border: var(--input-border);
-  --navigation-icon-selected-bg: var(--accent-subtle);
   --accent-glow: transparent;
   --accent-halo: transparent;
   --inset-faint: transparent;
@@ -115,6 +105,4 @@
   --warning-halo-soft: transparent;
   --success-border-halo: transparent;
   --success-glow: transparent;
-  --sidebar-width: 17rem;
-  --account-bar-height: 2.75rem;
 }

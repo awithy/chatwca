@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import path from "node:path";
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 export function releaseBackgroundProvider(): void {
   const controls = process.env.CHATWCA_BROWSER_CONTROL_DIR;
@@ -10,17 +10,33 @@ export function releaseBackgroundProvider(): void {
 
 export const DEFAULT_WORKSPACE_PATH = "/tmp/chatwca-browser-workspace";
 
+/** The sidebar row that selects a workspace (its accessible name also carries the path). */
+export function workspaceRow(page: Page, name: string): Locator {
+  const exact = new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+  return page.locator("button.workspace-select-button").filter({ has: page.locator(".workspace-name", { hasText: exact }) });
+}
+
+/** A section button in the sidebar's `Application sections` nav. */
+export function appSection(page: Page, name: "Conversations" | "Jobs" | "Search"): Locator {
+  return page.getByRole("navigation", { name: "Application sections", exact: true }).getByRole("button", { name, exact: true });
+}
+
+/** At ≤720px the sidebar is an off-canvas drawer; open it if its trigger is showing. */
+export async function openSidebarIfCollapsed(page: Page): Promise<void> {
+  const mobileMenu = page.getByRole("button", { name: "Open workspaces and conversations" });
+  if (await mobileMenu.isVisible() && await mobileMenu.getAttribute("aria-expanded") !== "true") await mobileMenu.click();
+}
+
 export async function waitForConnected(page: Page): Promise<void> {
   await page.goto("/");
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
-  const mobileMenu = page.getByRole("button", { name: "Open workspaces and conversations" });
-  if (await mobileMenu.isVisible()) await mobileMenu.click();
-  await page.getByRole("button", { name: /Browser workspace/ }).first().click();
+  await openSidebarIfCollapsed(page);
+  await workspaceRow(page, "Browser workspace").click();
   await expect(page.getByRole("heading", { name: "Start in Browser workspace" })).toBeVisible();
 }
 
 export async function createConversation(page: Page): Promise<void> {
-  await page.getByRole("button", { name: /New conversation in Browser workspace/ }).click();
+  await page.getByRole("button", { name: "New conversation", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Message" })).toBeEnabled();
   await expect(page.locator(".conversation-workspace-path")).toContainText(
     DEFAULT_WORKSPACE_PATH,

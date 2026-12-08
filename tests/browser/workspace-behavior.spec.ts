@@ -1,6 +1,6 @@
 import { expect, test, type Page, type WebSocket as PlaywrightWebSocket } from "@playwright/test";
 
-import { openConversationActions, submitAndWait, waitForConnected } from "./helpers.js";
+import { openConversationActions, submitAndWait, waitForConnected, workspaceRow } from "./helpers.js";
 import { removeSyntheticWorkspaceDirectory } from "./legacy-storage.js";
 
 interface WireMessage {
@@ -32,14 +32,15 @@ async function addWorkspace(
   directoryPath: string,
   storeSessionsInWorkspace = false,
 ): Promise<void> {
-  await page.getByRole("button", { name: "Add", exact: true }).click();
-  await page.getByLabel("Name").fill(name);
-  await page.getByLabel("Directory path").fill(directoryPath);
-  if (storeSessionsInWorkspace) {
-    await page.getByLabel("Store sessions in this workspace").check();
-  }
   await page.getByRole("button", { name: "Add workspace", exact: true }).click();
-  await expect(page.locator("button.workspace-select-button").filter({ hasText: name })).toBeVisible();
+  const dialog = page.getByRole("dialog", { name: "Add workspace" });
+  await dialog.getByLabel("Name").fill(name);
+  await dialog.getByLabel("Directory path").fill(directoryPath);
+  if (storeSessionsInWorkspace) {
+    await dialog.getByLabel("Store sessions in this workspace").check();
+  }
+  await dialog.getByRole("button", { name: "Add workspace", exact: true }).click();
+  await expect(workspaceRow(page, name)).toBeVisible();
 }
 
 async function createSelectedConversation(
@@ -47,7 +48,11 @@ async function createSelectedConversation(
   workspaceName: string,
   workspacePath: string,
 ): Promise<void> {
-  await page.getByRole("button", { name: `New conversation in ${workspaceName}` }).click();
+  // "New conversation" lives in the workspace picker's top bar; leave an open conversation first.
+  const back = page.getByRole("button", { name: `Back to ${workspaceName}`, exact: true });
+  if (await back.isVisible()) await back.click();
+  await expect(page.getByRole("heading", { name: `Start in ${workspaceName}` })).toBeVisible();
+  await page.getByRole("button", { name: "New conversation", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Message" })).toBeEnabled();
   await expect(page.locator(".conversation-workspace-path")).toContainText(workspacePath);
 }
@@ -56,13 +61,13 @@ test("does not request Pi history before a workspace is selected", async ({ page
   const frames = captureFrames(page);
   await page.goto("/");
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: /Browser workspace/ }).first()).toBeVisible();
+  await expect(workspaceRow(page, "Browser workspace")).toBeVisible();
 
   await expect.poll(() => frames.sent.map(({ type }) => type)).toContain("workspace.list");
   expect(frames.sent.some(({ type }) => type === "history.list")).toBe(false);
-  await expect(page.getByText("Select a workspace to load its conversations.")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Select a workspace" })).toBeVisible();
 
-  await page.getByRole("button", { name: /Browser workspace/ }).first().click();
+  await workspaceRow(page, "Browser workspace").click();
   await expect.poll(() => frames.sent.filter(({ type }) => type === "history.list")).toHaveLength(1);
 });
 
@@ -75,8 +80,12 @@ test("workspace actions menu escapes the workspace panel clipping layer", async 
   await expect(menu).toHaveCSS("position", "fixed");
   expect(await menu.evaluate((element) => element.parentElement === document.body)).toBe(true);
 
+  // `.sidebar-scroll` clips its overflow; the portalled menu must live outside it and above the sidebar.
+  const scroller = page.locator(".app-sidebar .sidebar-scroll");
+  expect(await scroller.evaluate((element) => getComputedStyle(element).overflowY)).toBe("auto");
+  expect(await menu.evaluate((element) => element.closest(".sidebar-scroll") === null)).toBe(true);
   const menuZIndex = Number(await menu.evaluate((element) => getComputedStyle(element).zIndex));
-  const sidebarZIndex = Number(await page.locator(".conversation-sidebar").evaluate(
+  const sidebarZIndex = Number(await page.locator(".app-sidebar").evaluate(
     (element) => getComputedStyle(element).zIndex,
   ));
   expect(menuZIndex).toBeGreaterThan(sidebarZIndex);
@@ -117,7 +126,7 @@ test("shows workspace conversations in the main view without opening one", async
   await addWorkspace(page, "Workspace switch target", "/tmp/chatwca-switch-target");
   await expect(page.getByRole("heading", { name: "Start in Workspace switch target" })).toBeVisible();
 
-  await page.getByRole("button", { name: /Recent conversations.*chatwca-recent-conversations/ }).click();
+  await workspaceRow(page, "Recent conversations").click();
 
   await expect(page.getByRole("heading", { name: "Start in Recent conversations" })).toBeVisible();
   await expect(page.locator(".message-user")).toHaveCount(0);
@@ -152,14 +161,15 @@ test("creates immutable workspace-local storage and shows it in workspace info",
 test("enables and disables parent-owned HTTP tools per workspace", async ({ page }) => {
   const name = "HTTP tool workspace";
   await waitForConnected(page);
-  await page.getByRole("button", { name: "Add", exact: true }).click();
-  await page.getByLabel("Name").fill(name);
-  await page.getByLabel("Directory path").fill("/tmp/chatwca-http-tool-workspace");
+  await page.getByRole("button", { name: "Add workspace", exact: true }).click();
+  const addDialog = page.getByRole("dialog", { name: "Add workspace" });
+  await addDialog.getByLabel("Name").fill(name);
+  await addDialog.getByLabel("Directory path").fill("/tmp/chatwca-http-tool-workspace");
   const tool = page.getByRole("checkbox", { name: /Network Brain Search/ });
   await expect(tool).not.toBeChecked();
   await expect(page.getByText("POST http://127.0.0.1:53147/v1/search")).toBeVisible();
   await tool.check();
-  await page.getByRole("button", { name: "Add workspace", exact: true }).click();
+  await addDialog.getByRole("button", { name: "Add workspace", exact: true }).click();
 
   await page.getByRole("button", { name: `Workspace actions for ${name}` }).click();
   await page.getByRole("button", { name: `Workspace info ${name}` }).click();
@@ -169,7 +179,8 @@ test("enables and disables parent-owned HTTP tools per workspace", async ({ page
   await expect(info).toContainText("network_brain_search");
   await info.getByRole("button", { name: "Close" }).click();
 
-  await page.getByRole("button", { name: `New conversation in ${name}` }).click();
+  await expect(page.getByRole("heading", { name: `Start in ${name}` })).toBeVisible();
+  await page.getByRole("button", { name: "New conversation", exact: true }).click();
   await expect(page.getByLabel(/1 parent-owned HTTP tool: network_brain_search/)).toBeVisible();
   await page.getByRole("button", { name: `Workspace actions for ${name}` }).click();
   await page.getByRole("button", { name: `Edit workspace ${name}` }).click();
@@ -202,12 +213,12 @@ test("marks an unavailable workspace and disables path-dependent actions", async
   );
   removeSyntheticWorkspaceDirectory("/tmp/chatwca-browser-unavailable-project");
   await waitForConnected(page);
-  await page.locator("button.workspace-select-button").filter({ hasText: "Unavailable project" }).click();
+  await workspaceRow(page, "Unavailable project").click();
 
   const workspace = page.getByRole("button", { name: /Unavailable project.*Unavailable/ });
   await expect(workspace).toBeVisible();
   await expect(page.getByRole("heading", { name: "Workspace unavailable" })).toBeVisible();
-  await expect(page.getByRole("button", { name: /New conversation in Unavailable project/ })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "New conversation", exact: true })).toBeDisabled();
 
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Workspace actions for Unavailable project" }).click();
@@ -228,12 +239,13 @@ test("isolates workspace histories while a run continues in the background", asy
 
   await addWorkspace(page, "Isolated B", "/tmp/chatwca-isolated-b");
   await expect(page.getByRole("heading", { name: "Start in Isolated B" })).toBeVisible();
-  await expect(page.getByRole("button", { name: new RegExp(backgroundPrompt) })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "No conversations yet" })).toBeVisible();
+  await expect(page.locator(".workspace-picker-row").filter({ hasText: backgroundPrompt })).toHaveCount(0);
   await createSelectedConversation(page, "Isolated B", "/tmp/chatwca-isolated-b");
   await submitAndWait(page, foregroundPrompt);
 
-  await page.getByRole("button", { name: /Isolated A.*chatwca-isolated-a/ }).click();
-  await expect(page.getByRole("button", { name: new RegExp(foregroundPrompt) })).toHaveCount(0);
+  await workspaceRow(page, "Isolated A").click();
+  await expect(page.locator(".workspace-picker-row").filter({ hasText: foregroundPrompt })).toHaveCount(0);
   const backgroundPickerRow = page.locator(".workspace-picker-row").filter({ hasText: backgroundPrompt });
   await expect(backgroundPickerRow).toContainText("Idle", { timeout: 4_000 });
   await backgroundPickerRow.click();
@@ -282,16 +294,17 @@ test("rejects out-of-order history after rapid workspace switching", async ({ pa
   frames.received.splice(0);
   deliveredHistoryIds.splice(0);
   delayedWorkspaceId = sourceId;
-  await page.getByRole("button", { name: /History source.*out-of-order-source/ }).click();
+  await workspaceRow(page, "History source").click();
   await expect.poll(() => releaseHistory !== undefined).toBe(true);
-  await page.getByRole("button", { name: /History target.*out-of-order-target/ }).click();
+  await workspaceRow(page, "History target").click();
   await expect.poll(() => deliveredHistoryIds).toContain(targetId);
   releaseHistory!();
 
   await expect.poll(() => deliveredHistoryIds).toEqual([targetId, sourceId]);
 
   await expect(page.getByRole("heading", { name: "Start in History target" })).toBeVisible();
-  await expect(page.getByRole("button", { name: new RegExp(sourcePrompt) })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "No conversations yet" })).toBeVisible();
+  await expect(page.locator(".workspace-picker-row").filter({ hasText: sourcePrompt })).toHaveCount(0);
 });
 
 test("busy workspace mutation is rejected and removal retains closed sessions", async ({ page }) => {
@@ -323,7 +336,7 @@ test("busy workspace mutation is rejected and removal retains closed sessions", 
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: `Workspace actions for ${workspaceName}` }).click();
   await page.getByRole("button", { name: `Remove workspace ${workspaceName}` }).click();
-  await expect(page.locator("button.workspace-select-button").filter({ hasText: workspaceName })).toHaveCount(0);
+  await expect(workspaceRow(page, workspaceName)).toHaveCount(0);
 
   await addWorkspace(page, workspaceName, workspacePath);
   const retained = page.locator(".workspace-picker-row").filter({ hasText: prompt });

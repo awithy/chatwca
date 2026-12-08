@@ -29,10 +29,10 @@ test("typing does not re-render history and drafts survive conversation switches
     window as typeof window & { historyDateFormats: number }
   ).historyDateFormats)).toBe(0);
 
-  await page.locator("button.conversation-row").filter({ hasText: "Image behavior" }).click();
+  await page.locator("button.recent-row").filter({ hasText: "Image behavior" }).click();
   await expect(composer).toHaveValue("");
   await composer.fill("A different conversation's draft");
-  await page.locator("button.conversation-row").filter({ hasText: "Thinking and tools" }).click();
+  await page.locator("button.recent-row").filter({ hasText: "Thinking and tools" }).click();
   await expect(composer).toHaveValue(draft);
   // Ensure the render-work probe really observes ordinary page renders.
   expect(await page.evaluate(() => (

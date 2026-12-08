@@ -1,0 +1,423 @@
+/* Sidebar: brand, section nav, Recent, Workspaces, footer and workspace popovers (§6.2). */
+
+.app-sidebar {
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  padding: 10px 8px 8px;
+  overflow: hidden;
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.sidebar-brand-row {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 12px;
+}
+
+.sidebar-brand-row strong {
+  font-weight: 600;
+}
+
+.sidebar-brand-row .avatar {
+  margin-left: auto;
+}
+
+.brand-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  color: var(--on-brand);
+  background: linear-gradient(135deg, var(--pi-gradient-start), var(--pi-gradient-end));
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* Section nav */
+.sidebar-nav {
+  display: grid;
+  flex: none;
+  gap: 1px;
+}
+
+.sidebar-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--muted);
+  background: transparent;
+  text-align: left;
+}
+
+.sidebar-nav-item:hover,
+.sidebar-nav-item.is-current {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.sidebar-nav-count {
+  margin-left: auto;
+  color: var(--faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Recent and Workspaces share one scroll region; the footer stays pinned. */
+/* Positioned so visually hidden row text is clipped by this scroller. */
+.sidebar-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.sidebar-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 24px;
+  padding: 14px 8px 6px;
+}
+
+.sidebar-section-heading h2 {
+  margin: 0;
+  color: var(--faint);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.sidebar-section-add {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  color: var(--faint);
+  background: transparent;
+}
+
+.sidebar-section-add:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.sidebar-empty {
+  margin: 0;
+  padding: 4px 8px;
+  color: var(--faint);
+  font-size: 12px;
+}
+
+.recent-list,
+.workspace-list {
+  display: grid;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Recent rows: ring · title, then workspace · relative time. */
+.recent-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  align-items: center;
+  column-gap: 9px;
+  width: 100%;
+  height: 40px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--muted);
+  background: transparent;
+  text-align: left;
+}
+
+.recent-row:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.recent-row.is-selected {
+  color: var(--text);
+  background: var(--accent-subtle);
+}
+
+.recent-title {
+  overflow: hidden;
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recent-row small {
+  grid-column: 2;
+  overflow: hidden;
+  color: var(--faint);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recent-show-all {
+  display: block;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px 0 31px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 6px;
+  color: var(--faint);
+  background: transparent;
+  font-size: 12px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recent-show-all:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+/* Workspace rows */
+.workspace-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border-radius: 6px;
+}
+
+.workspace-item:hover,
+.workspace-item.has-open-menu {
+  background: var(--surface-hover);
+}
+
+.workspace-item.is-selected {
+  background: var(--surface-hover);
+}
+
+.workspace-select-button {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 4px 0 8px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--muted);
+  background: transparent;
+  text-align: left;
+}
+
+.workspace-item:hover .workspace-select-button,
+.workspace-item.is-selected .workspace-select-button {
+  color: var(--text);
+}
+
+.workspace-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-unavailable,
+.workspace-policy-blocked {
+  flex: none;
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.workspace-item-menu {
+  position: relative;
+  flex: none;
+}
+
+.workspace-menu-trigger {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-right: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  color: var(--faint);
+  background: transparent;
+  opacity: 0;
+}
+
+.workspace-item:hover .workspace-menu-trigger,
+.workspace-item.is-selected .workspace-menu-trigger,
+.workspace-menu-trigger:focus-visible,
+.workspace-menu-trigger[aria-expanded="true"] {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .workspace-menu-trigger {
+    opacity: 1;
+  }
+}
+
+.workspace-menu-trigger:hover:not(:disabled),
+.workspace-menu-trigger[aria-expanded="true"] {
+  color: var(--text);
+  background: var(--surface-raised);
+}
+
+.workspace-actions-menu:not([hidden]) {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 4px);
+  right: 0;
+  display: grid;
+  min-width: 140px;
+  padding: 4px;
+  border: 1px solid var(--input-border);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  box-shadow: 0 12px 32px var(--shadow);
+}
+
+.workspace-actions-menu.workspace-actions-menu-portal {
+  position: fixed;
+}
+
+.workspace-actions-menu button {
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 5px;
+  color: var(--text);
+  background: transparent;
+  font-size: 12px;
+  text-align: left;
+}
+
+.workspace-actions-menu button:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.workspace-actions-menu .workspace-remove-button {
+  color: var(--red);
+}
+
+.workspace-error {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 4px 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--red-border);
+  border-radius: 6px;
+  color: var(--red);
+  background: var(--red-subtle);
+  font-size: 12px;
+}
+
+.workspace-error span {
+  overflow-wrap: anywhere;
+}
+
+.workspace-error button {
+  flex: none;
+  padding: 0 4px;
+  border: 0;
+  color: inherit;
+  background: transparent;
+}
+
+.workspace-onboarding {
+  display: grid;
+  gap: 4px;
+  margin: 0 4px;
+  padding: 10px;
+  border: 1px dashed var(--input-border);
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.workspace-onboarding p {
+  margin: 0;
+  color: var(--faint);
+}
+
+/* Footer */
+.sidebar-footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px 0;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.sidebar-connection {
+  display: inline-flex;
+  align-items: center;
+}
+
+.sidebar-account {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-sign-out.btn {
+  padding: 3px 8px;
+  color: var(--faint);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+@media (max-width: 720px) {
+  .app-sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    width: min(280px, calc(100vw - 3rem));
+    transform: translateX(-102%);
+    transition: transform 180ms ease-out;
+    box-shadow: 16px 0 48px var(--shadow);
+  }
+
+  .app-sidebar.is-open {
+    transform: translateX(0);
+  }
+
+  .workspace-menu-trigger {
+    width: 32px;
+    height: 32px;
+  }
+}

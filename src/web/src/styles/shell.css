@@ -1,0 +1,287 @@
+/* App grid, top bar, breadcrumb and breakpoints (design doc §6.1, §6.3, §8). */
+
+.shell {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--background);
+}
+
+.shell-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.shell-main > * {
+  flex: 1;
+  min-height: 0;
+}
+
+.shell-backdrop {
+  display: none;
+}
+
+/* Section pages: a top bar above their own scroll region. */
+.section-page,
+.conversation-page {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--background);
+}
+
+.section-page > main {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+
+.conversation-page > :not(.top-bar, .conversation-header) {
+  flex: 1;
+  min-height: 0;
+}
+
+.conversation-page > .welcome-panel,
+.conversation-page > .workspace-conversation-picker {
+  overflow-y: auto;
+}
+
+/* Top bar */
+.top-bar {
+  position: relative;
+  z-index: 15;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  height: 46px;
+  min-height: 46px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+}
+
+.icon-only {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--muted);
+  background: transparent;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.icon-only:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.top-bar-menu,
+.top-bar-sheet-trigger,
+.top-bar .top-bar-connection,
+.top-bar-sheet,
+.top-bar-sheet-backdrop,
+.crumb-detail,
+.crumb-status {
+  display: none;
+}
+
+.crumb {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+}
+
+.crumb-back,
+.crumb-link {
+  flex: none;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 5px;
+  color: var(--muted);
+  background: transparent;
+}
+
+.crumb-link {
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.crumb-back:hover,
+.crumb-link:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.crumb-sep {
+  color: var(--faint);
+}
+
+.crumb-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.crumb-title strong {
+  overflow: hidden;
+  color: var(--text);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.top-bar-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.connection-dot {
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber);
+  box-shadow: 0 0 0 3px var(--amber-subtle);
+}
+
+.connection-dot.is-connected {
+  background: var(--green);
+  box-shadow: 0 0 0 3px var(--green-subtle);
+}
+
+.connection-dot.is-reconnecting {
+  animation: connection-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes connection-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* ⋮ sheet (≤720px) */
+.top-bar-sheet-backdrop {
+  position: fixed;
+  z-index: 24;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: var(--backdrop);
+}
+
+.top-bar-sheet {
+  position: absolute;
+  z-index: 25;
+  top: calc(100% + 6px);
+  right: 10px;
+  width: min(20rem, calc(100vw - 20px));
+  max-height: calc(100dvh - 5rem);
+  overflow-y: auto;
+  border: 1px solid var(--input-border);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  box-shadow: 0 16px 48px var(--shadow);
+}
+
+@media (max-width: 1050px) {
+  .shell {
+    grid-template-columns: 190px minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 720px) {
+  .shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .shell-backdrop {
+    position: fixed;
+    z-index: 29;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    background: var(--backdrop);
+  }
+
+  .top-bar {
+    gap: 8px;
+    padding: 0 8px;
+  }
+
+  .top-bar-menu,
+  .top-bar-sheet-trigger {
+    display: inline-grid;
+  }
+
+  .top-bar-sheet-backdrop,
+  .top-bar-sheet {
+    display: block;
+  }
+
+  .top-bar .top-bar-connection {
+    display: inline-block;
+  }
+
+  .top-bar.has-sheet .top-bar-actions,
+  .crumb-back,
+  .crumb-link,
+  .crumb-sep {
+    display: none;
+  }
+
+  .crumb {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0;
+  }
+
+  .crumb-status {
+    display: block;
+  }
+
+  .crumb-title {
+    gap: 6px;
+    max-width: 100%;
+  }
+
+  .crumb-detail {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    color: var(--faint);
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}

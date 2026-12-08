@@ -6,6 +6,7 @@ import {
   createConversation,
   deleteSelectedConversation,
   waitForConnected,
+  workspaceRow,
 } from "./helpers.js";
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -137,7 +138,7 @@ test("paste, drop, selection, removal, resizing, and image submission", async ({
   await expect(page.locator(".header-status")).toContainText("Idle");
   await page.reload();
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: /Browser workspace/ }).first().click();
+  await workspaceRow(page, "Browser workspace").click();
   await page.locator(".workspace-picker-row").filter({ hasText: "Describe this resized image" }).click();
   await expect(submittedMessage).toContainText("Describe this resized image");
   await expect(image).toBeVisible();

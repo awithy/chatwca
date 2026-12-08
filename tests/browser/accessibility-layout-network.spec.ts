@@ -23,7 +23,7 @@ function lanAddress(): string {
 
 test("keyboard focus and primary chat controls remain operable", async ({ page }) => {
   await waitForConnected(page);
-  const addButton = page.getByRole("button", { name: "Add", exact: true });
+  const addButton = page.getByRole("button", { name: "Add workspace", exact: true });
   await addButton.focus();
   await page.keyboard.press("Enter");
   const name = page.getByLabel("Name");
@@ -75,9 +75,11 @@ test("responsive layout prioritizes chat and moves navigation and actions into m
   await page.setViewportSize({ width: 390, height: 844 });
   await waitForConnected(page);
 
-  await expect(page.getByRole("button", { name: "Open workspaces and conversations" })).toBeVisible();
-  await expect(page.locator(".conversation-sidebar")).not.toBeInViewport();
-  await expect(page.getByRole("navigation", { name: "Application sections", exact: true })).toBeHidden();
+  const sidebar = page.locator(".app-sidebar");
+  const openSidebar = page.getByRole("button", { name: "Open workspaces and conversations" });
+  await expect(openSidebar).toBeVisible();
+  await expect(sidebar).not.toBeInViewport();
+  await expect(page.getByRole("navigation", { name: "Application sections", exact: true })).not.toBeInViewport();
   const palette = await page.evaluate(() => ({
     colorScheme: getComputedStyle(document.documentElement).colorScheme,
     background: getComputedStyle(document.body).backgroundColor,
@@ -89,16 +91,18 @@ test("responsive layout prioritizes chat and moves navigation and actions into m
     fits: true,
   });
 
-  await page.getByRole("button", { name: "Open workspaces and conversations" }).click();
-  await expect(page.locator(".conversation-sidebar")).toBeInViewport();
-  const mobileSections = page.getByRole("navigation", { name: "Mobile application sections" });
-  await expect(mobileSections.getByRole("button", { name: "Conversations" })).toHaveAttribute("aria-current", "page");
-  await mobileSections.getByRole("button", { name: "Jobs" }).click();
+  await openSidebar.click();
+  await expect(sidebar).toBeInViewport();
+  const sections = sidebar.getByRole("navigation", { name: "Application sections", exact: true });
+  await expect(sections.getByRole("button", { name: "Conversations" })).toHaveAttribute("aria-current", "page");
+  await sections.getByRole("button", { name: "Jobs" }).click();
   await expect(page.getByRole("heading", { name: "Scheduled jobs" })).toBeVisible();
-  await page.getByRole("button", { name: "Open application navigation" }).click();
-  await page.getByRole("navigation", { name: "Mobile application sections" }).getByRole("button", { name: "Conversations" }).click();
+  await expect(sidebar).not.toBeInViewport();
+  await openSidebar.click();
+  await expect(sidebar).toBeInViewport();
+  await sections.getByRole("button", { name: "Conversations" }).click();
   await expect(page.getByRole("heading", { name: "Start in Browser workspace" })).toBeVisible();
-  await expect(page.locator(".conversation-sidebar")).not.toBeInViewport();
+  await expect(sidebar).not.toBeInViewport();
 
   await page.getByRole("button", { name: "New conversation", exact: true }).click();
   await expect(page.locator(".conversation-header")).toBeHidden();
@@ -112,6 +116,7 @@ test("responsive layout prioritizes chat and moves navigation and actions into m
 
   await page.getByRole("button", { name: "Open conversation actions" }).click();
   const actions = page.getByRole("region", { name: "Conversation actions" });
+  await expect(actions).toHaveJSProperty("tagName", "SECTION");
   await expect(actions.getByRole("button", { name: "New conversation" })).toBeVisible();
   await expect(actions.getByRole("button", { name: "Rename" })).toBeVisible();
   await expect(actions.getByRole("button", { name: "Close", exact: true })).toBeEnabled();
@@ -119,7 +124,7 @@ test("responsive layout prioritizes chat and moves navigation and actions into m
   await actions.getByRole("button", { name: "Rename" }).click();
   await page.getByLabel("Conversation title", { exact: true }).fill("Mobile conversation");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(page.locator(".mobile-app-title strong")).toHaveText("Mobile conversation");
+  await expect(page.locator(".top-bar .crumb-title strong")).toHaveText("Mobile conversation");
 
   await page.getByRole("button", { name: "Open conversation actions" }).click();
   page.once("dialog", (dialog) => dialog.accept());
@@ -127,43 +132,58 @@ test("responsive layout prioritizes chat and moves navigation and actions into m
   await expect(page.getByRole("heading", { name: "Start in Browser workspace" })).toBeVisible();
 });
 
-test("compact desktop drawer stays beside the application rail", async ({ page }) => {
-  await page.setViewportSize({ width: 800, height: 720 });
-  await waitForConnected(page);
-
-  const applicationNavigation = page.getByRole("navigation", { name: "Application sections", exact: true });
-  await expect(applicationNavigation).toBeVisible();
-  await page.getByRole("button", { name: "Open workspaces and conversations" }).click();
-  const sidebar = page.locator(".conversation-sidebar");
-  await expect(sidebar).toHaveClass(/is-open/);
-  const navigationRight = await applicationNavigation.evaluate(
-    (element) => element.getBoundingClientRect().right,
-  );
-  await expect.poll(
-    () => sidebar.evaluate((element) => element.getBoundingClientRect().left),
-  ).toBeGreaterThanOrEqual(navigationRight);
-
-  const layout = await page.evaluate(() => {
-    const navigation = document.querySelector<HTMLElement>(".app-navigation");
-    const drawer = document.querySelector<HTMLElement>(".conversation-sidebar");
-    if (navigation === null || drawer === null) throw new Error("Expected compact desktop navigation");
-    const navigationRect = navigation.getBoundingClientRect();
-    const drawerRect = drawer.getBoundingClientRect();
+test("compact desktop keeps the narrow sidebar beside the content and drawers only at phone widths", async ({ page }) => {
+  const sidebar = page.locator(".app-sidebar");
+  const openSidebar = page.getByRole("button", { name: "Open workspaces and conversations" });
+  const measure = () => page.evaluate(() => {
+    const aside = document.querySelector<HTMLElement>(".app-sidebar");
+    const main = document.querySelector<HTMLElement>(".shell-main");
+    if (aside === null || main === null) throw new Error("Expected the application shell");
+    const asideRect = aside.getBoundingClientRect();
+    const mainRect = main.getBoundingClientRect();
     return {
-      navigationRight: navigationRect.right,
-      drawerLeft: drawerRect.left,
-      drawerRight: drawerRect.right,
+      sidebarLeft: asideRect.left,
+      sidebarRight: asideRect.right,
+      sidebarWidth: asideRect.width,
+      mainLeft: mainRect.left,
+      mainRight: mainRect.right,
       viewportWidth: window.innerWidth,
+      fits: document.documentElement.scrollWidth <= window.innerWidth,
     };
   });
-  expect(layout.drawerLeft).toBeGreaterThanOrEqual(layout.navigationRight);
-  expect(layout.drawerRight).toBeLessThanOrEqual(layout.viewportWidth);
 
-  await page.getByRole("button", { name: /Browser workspace/ }).first().click();
-  await expect(page.getByRole("heading", { name: "Start in Browser workspace" })).toBeVisible();
-  await page.getByRole("button", { name: "Open workspaces and conversations" }).click();
-  await page.getByRole("button", { name: "New conversation in Browser workspace" }).click();
+  await page.setViewportSize({ width: 800, height: 720 });
+  await waitForConnected(page);
+  for (const width of [800, 900]) {
+    await page.setViewportSize({ width, height: 720 });
+    await expect(sidebar).toBeInViewport();
+    await expect(page.getByRole("navigation", { name: "Application sections", exact: true })).toBeVisible();
+    await expect(openSidebar).toBeHidden();
+    await expect(page.locator(".shell-backdrop")).toHaveCount(0);
+    const layout = await measure();
+    expect(layout.sidebarLeft).toBe(0);
+    expect(layout.sidebarWidth).toBe(190);
+    expect(layout.mainLeft).toBeGreaterThanOrEqual(layout.sidebarRight);
+    expect(layout.mainRight).toBeLessThanOrEqual(layout.viewportWidth);
+    expect(layout.fits).toBe(true);
+  }
+
+  await page.getByRole("button", { name: "New conversation", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Message" })).toBeEnabled();
+  await expect(sidebar).toBeInViewport();
+
+  await page.setViewportSize({ width: 720, height: 720 });
+  await expect(openSidebar).toBeVisible();
+  await expect(sidebar).not.toBeInViewport();
+  const drawerLayout = await measure();
+  expect(drawerLayout.mainLeft).toBe(0);
+  expect(drawerLayout.fits).toBe(true);
+  await openSidebar.click();
+  await expect(sidebar).toHaveClass(/is-open/);
+  await expect(sidebar).toBeInViewport();
+  await page.keyboard.press("Escape");
+  await expect(sidebar).not.toHaveClass(/is-open/);
+  await expect(openSidebar).toBeFocused();
   await deleteSelectedConversation(page);
 });
 
@@ -214,16 +234,16 @@ test("long generated conversation titles do not push the chat workspace out of v
 test("long conversation history scrolls without pushing the sidebar footer below the viewport", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await waitForConnected(page);
-  await expect(page.locator(".conversation-row").first()).toBeVisible();
+  await expect(page.locator(".recent-row").first()).toBeVisible();
 
   const layout = await page.evaluate(() => {
-    const list = document.querySelector<HTMLElement>(".conversation-list");
-    const sidebar = document.querySelector<HTMLElement>(".conversation-sidebar");
-    const footer = document.querySelector<HTMLElement>(".connection-summary");
+    const list = document.querySelector<HTMLElement>(".sidebar-scroll");
+    const sidebar = document.querySelector<HTMLElement>(".app-sidebar");
+    const footer = document.querySelector<HTMLElement>(".sidebar-footer");
     if (list === null || sidebar === null || footer === null) {
       throw new Error("Expected the populated conversation sidebar");
     }
-    const listItems = list.querySelector("ul");
+    const listItems = list.querySelector<HTMLElement>(".recent-list");
     const firstRow = listItems?.querySelector("li");
     if (listItems === null || firstRow === null || firstRow === undefined) {
       throw new Error("Expected conversation history rows");

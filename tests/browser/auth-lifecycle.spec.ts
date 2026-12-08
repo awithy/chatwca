@@ -2,12 +2,19 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "./auth-fixtures.js";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { workspaceRow } from "./helpers.js";
+
+/** Admins see `name · admin` in the sidebar footer; users see `name · user` in `.user-account`. */
+function signedInAs(page: Page, username: string) {
+  const role = username === "admin" ? "admin" : "user";
+  return page.locator(".sidebar-footer .sidebar-account, .user-account > span").filter({ hasText: new RegExp(`^${username} · ${role}$`) });
+}
 
 async function login(page: Page, username: string): Promise<void> {
   await page.getByRole("textbox", { name: "Username", exact: true }).fill(username);
   await page.getByLabel("Password", { exact: true }).fill("test-password");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await expect(page.getByText(`Signed in as ${username}`)).toBeVisible();
+  await expect(signedInAs(page, username)).toBeVisible();
 }
 
 async function selectShared(page: Page): Promise<void> {
@@ -58,7 +65,7 @@ test("public session check precedes private HTTP/WS; generic credential errors a
 
 test("admin sees membership constraints; same-tab account switch evicts private role views and makes no admin requests", async ({ page }) => {
   await page.goto("/"); await login(page, "admin");
-  await page.getByRole("button", { name: /Private administrative workspace/ }).first().click();
+  await workspaceRow(page, "Private administrative workspace").click();
   await openMembers(page, "Private administrative workspace");
   await expect(page.getByText(/Unrestricted workspaces cannot have user members/)).toBeVisible();
   await expect(page.getByRole("checkbox", { name: "alice" })).toBeDisabled();
@@ -81,7 +88,7 @@ test("admin sees membership constraints; same-tab account switch evicts private 
 test("admin workspace creation keeps authoritative success and selects the new workspace across invalidation", async ({ page, authenticatedServer }) => {
   const directory = path.join(authenticatedServer.workspaceRoot, "created-by-admin"); mkdirSync(directory);
   await page.goto("/"); await login(page, "admin");
-  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await page.getByRole("button", { name: "Add workspace", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Add workspace" });
   await dialog.getByLabel("Name", { exact: true }).fill("Created administrative workspace");
   await dialog.getByLabel("Directory path", { exact: true }).fill(directory);
@@ -93,11 +100,12 @@ test("admin workspace creation keeps authoritative success and selects the new w
 
 test("admin membership controls preserve the compact keyboard-accessible conversation header", async ({ page }) => {
   await page.goto("/"); await login(page, "admin");
-  await page.getByRole("button", { name: /Private administrative workspace/ }).first().click();
-  await page.getByRole("button", { name: "New conversation in Private administrative workspace", exact: true }).first().click();
+  await workspaceRow(page, "Private administrative workspace").click();
+  await page.getByRole("button", { name: "New conversation", exact: true }).click();
   const header = page.locator(".conversation-header");
-  const workspaceCount = await page.locator(".workspace-item").count();
-  expect((await page.locator(".workspace-panel").boundingBox())?.height).toBeLessThanOrEqual(44 + workspaceCount * 44);
+  const workspaceRows = await page.locator(".app-sidebar .workspace-select-button").all();
+  expect(workspaceRows.length).toBeGreaterThan(0);
+  for (const row of workspaceRows) expect((await row.boundingBox())?.height).toBeLessThanOrEqual(29);
   for (const width of [1280, 900, 800]) {
     await page.setViewportSize({ width, height: 720 });
     expect((await header.boundingBox())?.height).toBeLessThanOrEqual(36);
@@ -111,12 +119,20 @@ test("admin membership controls preserve the compact keyboard-accessible convers
 test("mobile account controls retain chat height and do not obscure the timeline", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/"); await login(page, "admin");
-  await page.getByRole("button", { name: "Open workspaces and conversations", exact: true }).click();
-  await page.getByRole("button", { name: /Private administrative workspace/ }).first().click();
+  const openDrawer = page.getByRole("button", { name: "Open workspaces and conversations", exact: true });
+  await openDrawer.click();
+  await workspaceRow(page, "Private administrative workspace").click();
   await page.getByRole("button", { name: "New conversation", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Message", exact: true })).toBeEnabled();
+  // The 46px top bar is the only chrome above the conversation; account controls live in the drawer.
+  expect((await page.locator(".top-bar").boundingBox())?.height).toBeLessThanOrEqual(46);
   expect((await page.locator(".conversation-content").boundingBox())?.height).toBeGreaterThan(750);
   expect((await page.locator(".message-timeline").boundingBox())?.height).toBeGreaterThan(600);
-  await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeInViewport();
+  const signOut = page.getByRole("button", { name: "Sign out", exact: true });
+  await expect(signOut).not.toBeInViewport();
+  await openDrawer.click();
+  await expect(signOut).toBeInViewport();
+  await expect(signedInAs(page, "admin")).toBeInViewport();
 });
 
 test("mobile assigned-user chat keeps composer and shared author timeline inside the viewport", async ({ page }) => {
@@ -134,7 +150,7 @@ test("mobile assigned-user chat keeps composer and shared author timeline inside
 test("cookie-sharing tabs evict private state when another tab signs out", async ({ page, context }) => {
   await page.goto("/"); await login(page, "admin");
   const other = await context.newPage(); await other.goto("/");
-  await expect(other.getByText("Signed in as admin")).toBeVisible();
+  await expect(signedInAs(other, "admin")).toBeVisible();
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(other.getByRole("heading", { name: "Sign in to ChatWCA" })).toBeVisible();
   await expect(other.getByRole("button", { name: /Private administrative workspace/ })).toHaveCount(0);
@@ -205,7 +221,7 @@ test("admin atomically grants a configured account; active user gets read-only a
     await user.goto("/"); await login(user, "empty");
     await expect(user.getByText("No workspaces assigned; contact an administrator")).toBeVisible();
     await admin.goto("/"); await login(admin, "admin");
-    await admin.getByRole("button", { name: /Shared sandbox workspace/ }).first().click();
+    await workspaceRow(admin, "Shared sandbox workspace").click();
     await openMembers(admin);
     await admin.getByRole("checkbox", { name: "empty", exact: true }).check();
     await admin.getByRole("button", { name: "Save members", exact: true }).click();
@@ -215,7 +231,7 @@ test("admin atomically grants a configured account; active user gets read-only a
     await expect(user.getByText("Conversation content may be sent to the configured model provider.")).toBeVisible();
     await expect(user.getByRole("checkbox")).toHaveCount(0);
     await expect(user.getByRole("button", { name: /Jobs|Add|Save members|Edit workspace/ })).toHaveCount(0);
-    await admin.getByRole("button", { name: /Shared sandbox workspace/ }).first().click();
+    await workspaceRow(admin, "Shared sandbox workspace").click();
     await openMembers(admin);
     await admin.getByRole("checkbox", { name: "empty", exact: true }).uncheck();
     await admin.getByRole("button", { name: "Save members", exact: true }).click();
@@ -225,7 +241,7 @@ test("admin atomically grants a configured account; active user gets read-only a
 
 test("invalid atomic membership replacement refetches authoritative members instead of showing optimistic success", async ({ page }) => {
   await page.goto("/"); await login(page, "admin");
-  await page.getByRole("button", { name: /Shared sandbox workspace/ }).first().click();
+  await workspaceRow(page, "Shared sandbox workspace").click();
   await openMembers(page);
   await expect(page.getByRole("checkbox", { name: "alice", exact: true })).toBeChecked();
   await page.evaluate(() => {
@@ -280,7 +296,7 @@ test("revocation during admitted real-Pi provider IO evicts Alice and still deli
     await alice.locator('input[type="file"]').setInputFiles({ name: "private-preview.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==", "base64") });
     await expect(alice.locator(".image-preview")).toHaveCount(1);
     await admin.goto("/"); await login(admin, "admin");
-    await admin.getByRole("button", { name: /Shared sandbox workspace/ }).first().click();
+    await workspaceRow(admin, "Shared sandbox workspace").click();
     await openMembers(admin);
     await admin.getByRole("checkbox", { name: "alice", exact: true }).uncheck();
     await admin.getByRole("button", { name: "Save members", exact: true }).click();
@@ -298,7 +314,7 @@ test("revocation during admitted real-Pi provider IO evicts Alice and still deli
     await expect(bob.locator(".message-assistant")).toHaveCount(4);
     await expect(alice.locator(".message-user")).toHaveCount(0);
     // Restore the grant via the real atomic command, never a test HTTP endpoint.
-    await admin.getByRole("button", { name: /Shared sandbox workspace/ }).first().click();
+    await workspaceRow(admin, "Shared sandbox workspace").click();
     await openMembers(admin);
     await admin.getByRole("checkbox", { name: "alice", exact: true }).check();
     await admin.getByRole("button", { name: "Save members", exact: true }).click();
@@ -318,12 +334,12 @@ test("logout during actual native SDK input preparation stops requester recovery
   try {
     const requester = await requesterContext.newPage(); const peer = await peerContext.newPage();
     await requester.goto("/"); await login(requester, "admin");
-    await requester.getByRole("button", { name: /Private administrative workspace/ }).first().click();
-    await requester.getByRole("button", { name: "New conversation in Private administrative workspace", exact: true }).first().click();
+    await workspaceRow(requester, "Private administrative workspace").click();
+    await requester.getByRole("button", { name: "New conversation", exact: true }).click();
     await submit(requester, "Before native preparation");
     await peer.goto("/"); await login(peer, "admin");
-    await peer.getByRole("button", { name: /Private administrative workspace/ }).first().click();
-    await peer.locator(".conversation-row").filter({ hasText: "Before native preparation" }).first().click();
+    await workspaceRow(peer, "Private administrative workspace").click();
+    await peer.locator("button.workspace-picker-row").filter({ hasText: "Before native preparation" }).first().click();
     await requester.getByRole("textbox", { name: "Message", exact: true }).fill("Hold preparation before revoke");
     await requester.getByRole("button", { name: "Send", exact: true }).click();
     await expect.poll(() => existsSync(path.join(controls, "preparation-entered"))).toBe(true);
@@ -356,7 +372,7 @@ test("a delayed real config response cannot restore the prior account after same
     await login(page, "empty");
     await expect(page.getByText("No workspaces assigned; contact an administrator")).toBeVisible();
     release();
-    await expect(page.getByText("Signed in as empty")).toBeVisible();
+    await expect(signedInAs(page, "empty")).toBeVisible();
     await expect(page.getByRole("button", { name: /Private administrative workspace|Jobs|Add/ })).toHaveCount(0);
   } finally { release(); }
 });
@@ -375,7 +391,7 @@ test("server-side logout closes an idle socket and stops auth reconnect without 
 
 test("a real disposable server restart invalidates the cookie and clears the existing private shell", async ({ page, authenticatedServer }) => {
   await page.goto("/"); await login(page, "admin");
-  await expect(page.getByRole("button", { name: /Private administrative workspace/ }).first()).toBeVisible();
+  await expect(workspaceRow(page, "Private administrative workspace")).toBeVisible();
   await authenticatedServer.restart();
   const checked = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/auth/session");
   await page.evaluate(() => { window.dispatchEvent(new Event("focus")); });
@@ -386,14 +402,14 @@ test("a real disposable server restart invalidates the cookie and clears the exi
 
 test("failed logout stays locally signed out across focus and tabs until explicit retry", async ({ page, context }) => {
   await page.goto("/"); await login(page, "admin");
-  const other = await context.newPage(); await other.goto("/"); await expect(other.getByText("Signed in as admin")).toBeVisible();
+  const other = await context.newPage(); await other.goto("/"); await expect(signedInAs(other, "admin")).toBeVisible();
   let attempts = 0;
   await page.route("**/api/auth/logout", async (route) => { attempts += 1; if (attempts === 1) await route.abort("failed"); else await route.continue(); });
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("Sign out could not be confirmed");
   await expect(other.getByRole("heading", { name: "Sign in to ChatWCA" })).toBeVisible();
   await other.bringToFront();
-  await expect(other.getByText("Signed in as admin")).toHaveCount(0);
+  await expect(signedInAs(other, "admin")).toHaveCount(0);
   expect(attempts).toBe(1);
   await page.getByRole("button", { name: "Retry sign out", exact: true }).click();
   await expect(page.getByRole("alert")).toHaveCount(0);
@@ -406,5 +422,5 @@ test("absolute session expiry evicts the private shell without extending on acti
   await expect(page.getByText("No workspaces assigned; contact an administrator")).toBeVisible();
   await page.clock.fastForward(72 * 60 * 60 * 1000 + 60_000);
   await expect(page.getByRole("heading", { name: "Sign in to ChatWCA" })).toBeVisible();
-  await expect(page.getByText("Signed in as empty")).toHaveCount(0);
+  await expect(signedInAs(page, "empty")).toHaveCount(0);
 });

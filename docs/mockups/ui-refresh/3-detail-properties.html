@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ChatWCA · Mockup 3 · Detail with properties</title>
+<style>
+:root{
+  --bg:#0b0d12; --panel:#101319; --subtle:#0e1016; --raise:#151922; --hover:#1a1f2a; --line:#1f2430; --line-strong:#2a3140;
+  --text:#e8eaf0; --muted:#8a93a6; --faint:#5d6578;
+  --accent:#7c8cff; --accent-soft:#7c8cff1f; --ring:#7c8cff66;
+  --green:#4cc38a; --green-soft:#12261d; --amber:#f0b45a; --red:#f2777a; --red-soft:#f2777a14; --red-line:#f2777a55; --violet:#b48cff; --blue:#5fa8ff;
+  --mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+  font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  font-size:13px; color:var(--text); background:var(--bg); color-scheme:dark;
+}
+*{box-sizing:border-box} body{margin:0;height:100vh;display:grid;grid-template-columns:232px 1fr;overflow:hidden}
+button,input,select,textarea{font:inherit;color:inherit}
+a{color:inherit;text-decoration:none}
+kbd{display:inline-block;min-width:16px;font:500 10px/1 var(--mono);border:1px solid var(--line-strong);border-bottom-width:2px;border-radius:4px;padding:2px 4px;color:var(--muted);text-align:center}
+.btn{cursor:pointer;border:1px solid var(--line-strong);border-radius:7px;padding:5px 10px;background:var(--raise);font-weight:500;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:12px}
+.btn:hover{background:var(--hover)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#0b0d12;font-weight:600}
+.btn.primary kbd{border-color:#0b0d1240;color:#0b0d12aa}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--muted)}
+.btn.ghost:hover{background:var(--hover);color:var(--text)}
+.btn.danger{color:var(--red);border-color:transparent;background:transparent}
+.btn.danger:hover{background:var(--red-soft)}
+svg.i{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.st{width:14px;height:14px;flex:none}
+@keyframes spin{to{transform:rotate(360deg)}} .st.run{animation:spin 1.4s linear infinite}
+
+/* Sidebar: Recent across workspaces, then workspaces (issues orders projects by last change) */
+aside{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:10px 8px;min-height:0}
+.brand{display:flex;align-items:center;gap:8px;padding:6px 8px 12px;font-weight:600}
+.mark{width:20px;height:20px;border-radius:6px;background:linear-gradient(135deg,#8b9bff,#5b63e6);display:grid;place-items:center;font-size:11px;color:#fff}
+.avatar{margin-left:auto;width:22px;height:22px;border-radius:50%;background:var(--line-strong);display:grid;place-items:center;font-size:10px;font-weight:600;color:var(--muted)}
+.jump{display:flex;align-items:center;gap:8px;margin:0 4px 10px;padding:6px 8px;border:1px solid var(--line);border-radius:7px;color:var(--faint)}
+.jump span{flex:1}
+.newc{display:flex;align-items:center;gap:8px;margin:0 4px 12px;justify-content:center}
+.nav-item{display:flex;align-items:center;gap:9px;padding:6px 8px;border-radius:6px;color:var(--muted)}
+.nav-item:hover,.nav-item.on{background:var(--hover);color:var(--text)}
+.nav-item .n{margin-left:auto;font-size:11px;color:var(--faint)}
+.section{display:flex;justify-content:space-between;align-items:center;padding:14px 8px 6px;color:var(--faint);font-size:11px;font-weight:500}
+.section button{background:none;border:0;color:var(--faint);font-size:14px;cursor:pointer}
+.scroll{flex:1;overflow-y:auto;min-height:0}
+.rc{display:grid;grid-template-columns:14px minmax(0,1fr);column-gap:9px;padding:5px 8px;border-radius:6px;color:var(--muted)}
+.rc:hover{background:var(--hover);color:var(--text)}
+.rc.on{background:var(--accent-soft);color:var(--text)}
+.rc .st{margin-top:2px}
+.rc span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px}
+.rc small{grid-column:2;font-size:11px;color:var(--faint)}
+.ws{display:flex;align-items:center;gap:9px;padding:6px 8px;border-radius:6px;color:var(--muted)}
+.ws:hover{background:var(--hover);color:var(--text)}
+.ws .pi{width:16px;height:16px;border-radius:4px;font-size:8px;font-weight:700;display:grid;place-items:center;color:#0b0d12;flex:none}
+.ws strong{flex:1;font-weight:500}
+.ws small{font-size:11px;color:var(--faint)}
+.foot{margin-top:auto;padding:8px 8px 0;display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
+.foot .grow{flex:1}
+.online{width:6px;height:6px;border-radius:50%;background:var(--green);box-shadow:0 0 0 3px #4cc38a22}
+
+/* Main */
+main{display:flex;flex-direction:column;min-width:0;min-height:0}
+.top{min-height:46px;display:flex;align-items:center;gap:10px;padding:0 20px;border-bottom:1px solid var(--line)}
+.crumb{display:flex;align-items:center;gap:6px;color:var(--muted);min-width:0}
+.crumb .sep{color:var(--faint)}
+.crumb b{font-weight:500;color:var(--text);white-space:nowrap}
+.top .end{margin-left:auto;display:flex;gap:8px;align-items:center}
+.layout{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:0}
+.left{display:flex;flex-direction:column;min-height:0;min-width:0}
+.timeline{flex:1;overflow-y:auto;padding:24px 28px 8px 32px}
+.title{display:flex;align-items:center;gap:10px;margin:0 0 4px}
+.title h1{margin:0;font-size:19px;font-weight:650;letter-spacing:-.3px}
+.subtitle{color:var(--faint);font:12px var(--mono);margin-bottom:24px}
+
+/* Rail timeline: time gutter · rail · content */
+.log{position:relative;max-width:820px}
+.log::before{content:"";position:absolute;left:67px;top:6px;bottom:0;width:1px;background:var(--line)}
+.ev{display:grid;grid-template-columns:52px 32px minmax(0,1fr);align-items:start;margin-bottom:16px}
+.ev time{font-size:11px;color:var(--faint);text-align:right;padding-top:4px;font-variant-numeric:tabular-nums}
+.node{justify-self:center;position:relative;z-index:1;margin-top:1px;width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:10px;font-weight:700;color:#0b0d12;box-shadow:0 0 0 4px var(--bg)}
+.node.pi{border-radius:6px;background:linear-gradient(135deg,#8b9bff,#5b63e6);color:#fff;font-size:11px}
+.node.small{width:14px;height:14px;margin-top:5px;background:var(--bg)}
+.ev .c{min-width:0;line-height:1.65}
+.ev .h{display:flex;align-items:center;gap:8px;height:24px}
+.ev .h strong{font-weight:600}
+.ev .h .acts{margin-left:auto;display:flex;gap:2px}
+.ev .h .acts .btn{padding:1px 7px;font-size:11px;color:var(--faint)}
+.ev p{margin:2px 0 8px}
+code{font:12px var(--mono);background:var(--hover);padding:2px 5px;border-radius:4px}
+.tl{display:flex;align-items:center;gap:10px;height:24px;font-size:12px;color:var(--muted);cursor:pointer}
+.tl .name{font:500 12px var(--mono);color:var(--text)}
+.tl .arg{flex:1;min-width:0;font:12px var(--mono);color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tl .dur{font-size:11px;color:var(--faint)}
+.ev.tool{margin-bottom:4px}
+.ev.tool+.ev:not(.tool){margin-top:12px}
+.thinking{color:var(--faint);font-style:italic;font-size:12px}
+.out{margin:4px 0 4px;padding:8px 12px;border:1px solid var(--line);background:var(--subtle);border-radius:6px;font:11.5px/1.6 var(--mono);color:var(--muted);white-space:pre;overflow-x:auto}
+.out .bad{color:var(--red)}
+.code{margin:6px 0 10px;border:1px solid var(--line);border-radius:8px;background:var(--subtle);overflow:hidden}
+.code header{display:flex;justify-content:space-between;padding:5px 8px 5px 12px;border-bottom:1px solid var(--line);color:var(--faint);font-size:11px}
+.code pre{margin:0;padding:10px 12px;font:12px/1.65 var(--mono);color:#cfd3dd}
+.del{color:var(--red)} .add{color:var(--green)}
+.meta{display:flex;gap:12px;color:var(--faint);font-size:11px;font-variant-numeric:tabular-nums}
+.caret{display:inline-block;width:7px;height:14px;background:var(--accent);vertical-align:-2px;margin-left:2px;animation:blink 1s steps(2) infinite}
+@keyframes blink{50%{opacity:0}}
+.ev.queued .c{border:1px dashed var(--line-strong);border-radius:7px;padding:4px 10px;color:var(--muted);font-size:12px;display:flex;align-items:center;gap:8px}
+.ev.queued .c em{font-style:normal;color:var(--text);flex:1}
+
+.composer{margin:0 28px 16px 32px;max-width:820px;border:1px solid var(--line-strong);border-radius:8px;background:var(--subtle)}
+.composer:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--ring)}
+.composer textarea{display:block;width:100%;min-height:58px;border:0;background:transparent;resize:none;padding:10px 12px 4px;outline:none;line-height:1.6}
+.composer textarea::placeholder{color:var(--faint)}
+.composer .bar{display:flex;align-items:center;gap:8px;padding:4px 6px 6px}
+.tabs{display:flex;border:1px solid var(--line);border-radius:6px;padding:2px;background:var(--panel)}
+.tabs button{font-size:10.5px;padding:3px 9px;border:0;background:transparent;color:var(--muted);border-radius:4px;cursor:pointer}
+.tabs button.on{background:var(--accent-soft);color:var(--accent)}
+.composer .grow{flex:1}
+
+/* Properties panel — mirrors issue detail */
+.side{border-left:1px solid var(--line);overflow-y:auto;padding:20px 16px}
+.card{border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:14px;margin-bottom:12px}
+.card h3{margin:0 0 12px;font-size:12px;font-weight:600;color:var(--muted)}
+.prop{display:grid;grid-template-columns:88px minmax(0,1fr);align-items:center;column-gap:8px;min-height:28px;font-size:12px;color:var(--muted)}
+.prop .v{color:var(--text);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:flex;align-items:center;gap:6px}
+.select{display:flex;align-items:center;justify-content:space-between;padding:4px 8px;border:1px solid var(--line-strong);border-radius:6px;background:var(--subtle);font-size:12px;width:100%}
+.meterwrap{width:100%}
+.meterbar{height:6px;border-radius:3px;background:var(--line-strong);overflow:hidden;display:flex}
+.meterbar i{display:block;height:100%}
+.meterlegend{display:flex;justify-content:space-between;margin-top:5px;font-size:11px;color:var(--faint);font-variant-numeric:tabular-nums}
+.pill{display:inline-flex;align-items:center;gap:5px;padding:1px 8px;border:1px solid var(--line-strong);border-radius:99px;color:var(--muted);font-size:11px;line-height:16px;white-space:nowrap}
+.pill.safe{border-color:#4cc38a40;color:var(--green);background:#4cc38a0d}
+.pill i{width:6px;height:6px;border-radius:50%}
+.labels{display:flex;flex-wrap:wrap;gap:4px}
+.who{width:18px;height:18px;border-radius:50%;display:inline-grid;place-items:center;font-size:9px;font-weight:700;color:#0b0d12}
+.small{font-size:11px;color:var(--faint);line-height:1.5;margin:8px 0 0}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.stat{border:1px solid var(--line);border-radius:6px;padding:8px 10px;background:var(--subtle)}
+.stat b{display:block;font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
+.stat span{font-size:11px;color:var(--faint)}
+.danger-zone{border-top:1px solid var(--line);padding-top:12px;display:flex;gap:6px;flex-wrap:wrap}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="ic-chat" viewBox="0 0 24 24"><path d="M5.75 5.25h12.5a2.5 2.5 0 0 1 2.5 2.5v7a2.5 2.5 0 0 1-2.5 2.5H10l-4.75 3.5v-3.5a2 2 0 0 1-2-2v-7.5a2.5 2.5 0 0 1 2.5-2.5Z"/></symbol>
+  <symbol id="ic-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.75"/><path d="M12 7.25v5.15l3.4 2.1"/></symbol>
+  <symbol id="ic-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.75"/><path d="m15.5 15.5 5 5"/></symbol>
+  <symbol id="ic-fork" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2"/><circle cx="18" cy="5" r="2"/><circle cx="12" cy="19" r="2"/><path d="M6 7v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7M12 12v5"/></symbol>
+  <symbol id="ic-rewind" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></symbol>
+  <symbol id="ic-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-5-5-9 9"/></symbol>
+  <symbol id="ic-chevd" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="ic-pencil" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></symbol>
+  <symbol id="ic-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+  <symbol id="ic-queue" viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7M17 15l3 3-3 3"/></symbol>
+  <symbol id="ic-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="ic-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.6 3.1 8.2 7.5 9.5 4.4-1.3 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="s-run" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="#5fa8ff" stroke-width="1.6" stroke-opacity=".3"/><path d="M8 2a6 6 0 0 1 6 6" fill="none" stroke="#5fa8ff" stroke-width="1.6" stroke-linecap="round"/></symbol>
+  <symbol id="s-idle" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="#4cc38a" stroke-width="1.6"/><circle cx="8" cy="8" r="2.5" fill="#4cc38a"/></symbol>
+  <symbol id="s-closed" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="#5d6578"/><path d="m5.5 8 1.8 1.8L10.8 6.3" stroke="#0b0d12" stroke-width="1.6" fill="none"/></symbol>
+  <symbol id="s-error" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="#f2777a" stroke-width="1.6"/><path d="M8 5v3.5M8 11h.01" stroke="#f2777a" stroke-width="1.6" stroke-linecap="round"/></symbol>
+  <symbol id="s-job" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="#b48cff" stroke-width="1.6"/><path d="M8 5v3l2 1.3" stroke="#b48cff" stroke-width="1.6" fill="none" stroke-linecap="round"/></symbol>
+  <symbol id="s-ok" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="#4cc38a"/><path d="m5.5 8 1.8 1.8L10.8 6.3" stroke="#0b0d12" stroke-width="1.6" fill="none"/></symbol>
+  <symbol id="s-think" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="#5d6578" stroke-width="1.6" stroke-dasharray="2 2"/></symbol>
+</svg>
+
+<aside>
+  <div class="brand"><span class="mark">W</span>chatwca<span class="avatar">A</span></div>
+  <div class="jump"><svg class="i"><use href="#ic-search"/></svg><span>Jump to…</span><kbd>⌘K</kbd></div>
+  <a class="nav-item on" href="#"><svg class="i"><use href="#ic-chat"/></svg>Conversations</a>
+  <a class="nav-item" href="#"><svg class="i"><use href="#ic-clock"/></svg>Jobs<span class="n">4</span></a>
+  <a class="nav-item" href="#"><svg class="i"><use href="#ic-search"/></svg>Search</a>
+  <div class="scroll">
+    <div class="section"><span>Recent</span></div>
+    <a class="rc on" href="#"><svg class="st run"><use href="#s-run"/></svg><span>Fix systemd unit path</span><small>flashcards · now</small></a>
+    <a class="rc" href="#"><svg class="st"><use href="#s-idle"/></svg><span>Draft RBAC migration notes</span><small>chatwca · 1h</small></a>
+    <a class="rc" href="#"><svg class="st"><use href="#s-error"/></svg><span>Investigate deploy failure</span><small>flashcards · 2h</small></a>
+    <a class="rc" href="#"><svg class="st"><use href="#s-idle"/></svg><span>Add CSV export for decks</span><small>flashcards · 4h</small></a>
+    <a class="rc" href="#"><svg class="st"><use href="#s-job"/></svg><span>Nightly dependency audit</span><small>flashcards · 6h</small></a>
+    <a class="rc" href="#"><svg class="st"><use href="#s-closed"/></svg><span>Compare VNet peering options</span><small>azure-networking · Mon</small></a>
+    <div class="section"><span>Workspaces</span><button>+</button></div>
+    <a class="ws" href="#"><span class="pi" style="background:#4cc38a">F</span><strong>flashcards</strong><small>6</small></a>
+    <a class="ws" href="#"><span class="pi" style="background:#7c8cff">C</span><strong>chatwca</strong><small>12</small></a>
+    <a class="ws" href="#"><span class="pi" style="background:#f0b45a">FI</span><strong>fitness-tracker</strong><small>3</small></a>
+    <a class="ws" href="#"><span class="pi" style="background:#5fa8ff">W</span><strong>web-research</strong><small>8</small></a>
+    <a class="ws" href="#"><span class="pi" style="background:#b48cff">A</span><strong>azure-networking</strong><small>2</small></a>
+    <a class="ws" href="#"><span class="pi" style="background:#5fc8c0">R</span><strong>random</strong><small>21</small></a>
+  </div>
+  <div class="foot"><span class="online"></span><span class="grow">adrian · admin</span><span style="color:var(--faint);font-size:11px">Log out</span></div>
+</aside>
+
+<main>
+  <div class="top">
+    <div class="crumb"><span>←</span><a href="#">flashcards</a><span class="sep">/</span><b>Fix systemd unit path</b></div>
+    <div class="end">
+      <button class="btn"><svg class="i"><use href="#ic-plus"/></svg>New in flashcards</button>
+      <button class="btn danger">Delete</button>
+      <button class="btn">Close session</button>
+    </div>
+  </div>
+  <div class="layout">
+    <div class="left">
+      <div class="timeline">
+        <div class="title"><svg class="st run" style="width:16px;height:16px"><use href="#s-run"/></svg><h1>Fix systemd unit path</h1><svg class="i" style="color:var(--faint)"><use href="#ic-pencil"/></svg></div>
+        <div class="subtitle">~/projects/flashcards · started by adrian · 14 messages</div>
+
+        <div class="log">
+          <div class="ev"><time>9:18 PM</time><span class="node" style="background:#7c8cff">A</span>
+            <div class="c"><div class="h"><strong>adrian</strong><span class="acts"><button class="btn ghost"><svg class="i" style="width:12px"><use href="#ic-fork"/></svg>Fork</button><button class="btn ghost"><svg class="i" style="width:12px"><use href="#ic-rewind"/></svg>Rewind</button></span></div>
+              <p>The flashcards service won't start on <code>blue</code> after the last deploy. Can you check the unit file and tell me what's wrong?</p></div></div>
+
+          <div class="ev tool"><time></time><svg class="node small st"><use href="#s-think"/></svg><div class="c"><div class="tl"><span class="thinking">Thought for 4s</span></div></div></div>
+          <div class="ev tool"><time></time><svg class="node small st"><use href="#s-ok"/></svg><div class="c"><div class="tl"><span class="name">bash</span><span class="arg">ssh blue 'systemctl status flashcards --no-pager'</span><span class="dur">1.2s</span><svg class="i" style="width:12px;color:var(--faint)"><use href="#ic-chevd"/></svg></div>
+            <div class="out">Active: <span class="bad">failed</span> (Result: exit-code)
+Process: 48211 ExecStart=/user/bin/node server.js <span class="bad">(code=exited, status=203/EXEC)</span></div></div></div>
+          <div class="ev tool"><time></time><svg class="node small st"><use href="#s-ok"/></svg><div class="c"><div class="tl"><span class="name">read</span><span class="arg">deploy/systemd/flashcards.service</span><span class="dur">0.1s</span></div></div></div>
+
+          <div class="ev"><time>9:18 PM</time><span class="node pi">π</span>
+            <div class="c"><div class="h"><strong>Pi</strong></div>
+              <p>The unit points at a path that doesn't exist. Status <code>203/EXEC</code> means systemd couldn't find the executable:</p>
+              <div class="code"><header><span>deploy/systemd/flashcards.service</span><span>Copy</span></header><pre><span class="del">- ExecStart=/user/bin/node server.js</span>
+<span class="add">+ ExecStart=/usr/bin/node server.js</span></pre></div>
+              <p>I couldn't change the root-owned unit on <code>blue</code> because sudo needs a password there. Run the fix on the host, then restart the service.</p>
+              <div class="meta"><span style="color:var(--green)">● Completed</span><span>1,319 in · 147 out · 9,728 cached</span><span>$0.0159</span></div></div></div>
+
+          <div class="ev"><time>9:24 PM</time><span class="node" style="background:#f0b45a">S</span>
+            <div class="c"><div class="h"><strong>sam</strong></div>
+              <p>Fix it in the repo copy too please, and make the unit restart on failure so this doesn't take the site down for an hour again.</p></div></div>
+
+          <div class="ev tool"><time></time><svg class="node small st"><use href="#s-ok"/></svg><div class="c"><div class="tl"><span class="name">edit</span><span class="arg">deploy/systemd/flashcards.service</span><span class="dur" style="color:var(--green)">+3</span><span class="dur" style="color:var(--red)">−1</span></div></div></div>
+          <div class="ev tool"><time></time><svg class="node small st run"><use href="#s-run"/></svg><div class="c"><div class="tl"><span class="name">bash</span><span class="arg">systemd-analyze verify deploy/systemd/flashcards.service</span><span class="dur">3.4s</span></div></div></div>
+
+          <div class="ev"><time>9:24 PM</time><span class="node pi">π</span>
+            <div class="c"><div class="h"><strong>Pi</strong><span style="color:var(--blue);font-size:12px">Working…</span></div>
+              <p>Updated the unit with <code>Restart=on-failure</code> and a 5 second back-off. Verifying it parses cleanly<span class="caret"></span></p></div></div>
+
+          <div class="ev queued"><time>queued</time><svg class="node small i" style="color:var(--faint)"><use href="#ic-queue"/></svg>
+            <div class="c"><span class="who" style="background:#7c8cff">A</span><em>“Then open a PR against main.”</em><button class="btn ghost" style="padding:1px 6px;font-size:11px">Remove</button></div></div>
+        </div>
+      </div>
+
+      <div class="composer">
+        <textarea placeholder="Steer the current run or queue a follow-up…"></textarea>
+        <div class="bar">
+          <button class="btn ghost" style="padding:4px 6px"><svg class="i"><use href="#ic-image"/></svg></button>
+          <div class="tabs"><button class="on">Steer</button><button>Follow up</button></div>
+          <span class="grow"></span>
+          <span style="color:var(--faint);font-size:11px">↵ send · ⇧↵ newline</span>
+          <button class="btn" style="color:var(--red)"><svg class="i" style="width:12px"><use href="#ic-stop"/></svg>Abort</button>
+          <button class="btn primary">Steer <kbd>↵</kbd></button>
+        </div>
+      </div>
+    </div>
+
+    <div class="side">
+      <div class="card">
+        <h3>Properties</h3>
+        <div class="prop"><span>Status</span><span class="v" style="color:var(--blue)"><svg class="st run"><use href="#s-run"/></svg>Running · 41s</span></div>
+        <div class="prop"><span>Workspace</span><span class="v"><span style="width:14px;height:14px;border-radius:4px;background:#4cc38a;display:inline-grid;place-items:center;font-size:7px;font-weight:700;color:#0b0d12">F</span>flashcards</span></div>
+        <div class="prop"><span>Model</span><span class="v">Claude Opus 5.5</span></div>
+        <div class="prop" style="align-items:start;padding-top:6px"><span>Context</span>
+          <span class="meterwrap"><span class="meterbar"><i style="width:9%;background:var(--violet)"></i><i style="width:32%;background:var(--accent)"></i></span>
+          <span class="meterlegend"><span>82.4k / 200k</span><span>41%</span></span></span></div>
+        <div class="prop"><span>Participants</span><span class="v"><span class="who" style="background:#7c8cff">A</span><span class="who" style="background:#f0b45a">S</span>adrian, sam</span></div>
+      </div>
+
+      <div class="card">
+        <h3>Security</h3>
+        <div class="prop"><span>Profile</span><span class="v"><span class="pill safe"><svg class="i" style="width:11px;height:11px"><use href="#ic-shield"/></svg>Sandboxed</span></span></div>
+        <div class="prop"><span>Network</span><span class="v">Managed egress</span></div>
+        <div class="prop" style="align-items:start;padding-top:4px"><span>HTTP tools</span><span class="labels"><span class="pill"><i style="background:#5fa8ff"></i>github</span><span class="pill"><i style="background:#5fc8c0"></i>status-page</span></span></div>
+        <div class="prop" style="align-items:start;padding-top:4px"><span>History</span><span class="labels"><span class="pill">conversation_search</span><span class="pill">conversation_read</span></span></div>
+        <p class="small">HTTP tools run outside sandbox networking and may send readable workspace content to their fixed endpoints.</p>
+      </div>
+
+      <div class="card">
+        <h3>Usage</h3>
+        <div class="stats">
+          <div class="stat"><b>$0.21</b><span>Cost</span></div>
+          <div class="stat"><b>14</b><span>Messages</span></div>
+          <div class="stat"><b>38.2k</b><span>Input tokens</span></div>
+          <div class="stat"><b>4.1k</b><span>Output tokens</span></div>
+        </div>
+        <p class="small">Created Dec 8, 9:18 PM · Updated now</p>
+      </div>
+    </div>
+  </div>
+</main>
+<script>document.querySelector('.timeline').scrollTop=1e6</script>
+</body>
+</html>

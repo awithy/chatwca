@@ -107,7 +107,7 @@ Required startup variables:
 Use canonical lowercase host syntax and omit a scheme's default port (e.g.
 `https://chat.example.com`, not `https://CHAT.example.com:443`). Non-default ports
 must appear identically in the public origin and forwarded Host. For loopback
-production-build development, use public origin `http://127.0.0.1:8787`. For Vite use `http://127.0.0.1:5173` and preserve Host/Origin
+production-build development, use public origin `http://127.0.0.1:8787`. For Vite use `http://127.0.0.1:5391` and preserve Host/Origin
 through the Vite proxy. Do not switch between localhost and 127.0.0.1 or change
 ports without updating the configuration and restarting.
 

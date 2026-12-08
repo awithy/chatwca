@@ -86,8 +86,8 @@ These are the recommendations in design doc §4, all accepted by the user:
   `.tsx` files need `import * as React` because vitest compiles JSX with the classic runtime.
 - **P0.3** `scripts/ui-screenshot.mjs` captures the mockup and the app at 1440×900, 1024×768 and
   390×844 into `tmp/ui-shots/` (`/tmp/` and `/.scratchpad/` are gitignored). Options: `--url`,
-  `--only mockup|app`, `--path`, `--storage-state`, `--wait`. Port 5173 may be taken by the
-  Issues dev server; pass `--url`. To shoot against the browser fixture server: build the web
+  `--only mockup|app`, `--path`, `--storage-state`, `--wait`. The Vite dev server runs on port 5391
+  (`strictPort`), which is the script's default. To shoot against the browser fixture server: build the web
   app, run `tests/browser/fixture-server.ts` with `CHATWCA_BROWSER_CONTROL_DIR` and
   `CHATWCA_AUTH_BROWSER_CONTROL_DIR` set, log in as `admin`/`test-password` via
   `POST /api/auth/login` (with an `Origin` header) to save a storage state, then pass

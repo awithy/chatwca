@@ -62,13 +62,13 @@ Restart ChatWCA after changing the global default. See the [SDK integration note
 
 ```sh
 CHATWCA_USERS_FILE=/absolute/operator-controlled/auth/users.json \
-CHATWCA_PUBLIC_ORIGIN=http://127.0.0.1:5173 \
+CHATWCA_PUBLIC_ORIGIN=http://127.0.0.1:5391 \
 CHATWCA_HOST=127.0.0.1 npm run dev:server
 # In a second terminal:
 npm run dev:web -- --host 127.0.0.1
 ```
 
-Build the sandbox worker/native helper first with `npm run build:network-helper && npm run build:sandbox-worker` (the combined `npm run dev` normally does this). Open **http://127.0.0.1:5173** (not `localhost` if the configured origin uses `127.0.0.1`). The Vite proxy targets `127.0.0.1:8787` and must preserve browser-facing Host/Origin for auth. Vite's default host is `0.0.0.0`; isolate its listener or override it explicitly. Never expose the development server publicly.
+Build the sandbox worker/native helper first with `npm run build:network-helper && npm run build:sandbox-worker` (the combined `npm run dev` normally does this). Open **http://127.0.0.1:5391** (not `localhost` if the configured origin uses `127.0.0.1`). The Vite proxy targets `127.0.0.1:8787` and must preserve browser-facing Host/Origin for auth. Vite's default host is `0.0.0.0`; isolate its listener or override it explicitly. Never expose the development server publicly.
 
 ### systemd
 

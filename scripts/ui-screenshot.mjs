@@ -5,7 +5,7 @@
 // Usage:
 //   node scripts/ui-screenshot.mjs [--only mockup|app] [--url <url>] [--path <hash-or-path>]
 //                                  [--storage-state <file>] [--wait <ms>]
-// App URL defaults to $CHATWCA_UI_URL or http://localhost:5173/ (start it with `npm run dev`).
+// App URL defaults to $CHATWCA_UI_URL or http://127.0.0.1:5391/ (start it with `npm run dev`).
 // Writes mockup-<viewport>.png and app-<viewport>.png; exits 1 only if nothing was captured.
 
 import { mkdirSync } from "node:fs";
@@ -19,7 +19,7 @@ const OUT_DIR = resolve(ROOT, "tmp/ui-shots");
 const MOCKUP = resolve(ROOT, "docs/mockups/ui-refresh/3-detail-properties.html");
 
 function parseArgs(argv) {
-  const opts = { url: process.env.CHATWCA_UI_URL || "http://localhost:5173/", only: null, path: "", storageState: undefined, wait: 500 };
+  const opts = { url: process.env.CHATWCA_UI_URL || "http://127.0.0.1:5391/", only: null, path: "", storageState: undefined, wait: 500 };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = () => {

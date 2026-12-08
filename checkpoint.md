@@ -1,7 +1,8 @@
-# UI refresh checkpoint: P0, P1 and P2 DONE, READY FOR P3/P4/P6/P7/P8
+# UI refresh checkpoint: P0, P1, P2 and P3 DONE, READY FOR P4/P6/P7/P8
 
 Hand-off for implementation sessions. Planning was completed on 2026-12-08. P0 (foundations),
-P1 (shell and sidebar) and P2 (conversation page and properties panel) were completed on 2026-12-08.
+P1 (shell and sidebar), P2 (conversation page and properties panel) and P3 (rail timeline) were
+completed on 2026-12-08.
 
 > The earlier auth/RBAC release checkpoint is preserved in git. Recover it with
 > `git log -- checkpoint.md` and `git show <commit>:checkpoint.md`. That work is separate
@@ -192,11 +193,53 @@ These are the recommendations in design doc §4, all accepted by the user:
   Full run: 90 passed, 2 skipped. Sub-agents wrote `ConversationProperties`, `ContextMeter`, `properties.css` and
   both new unit test files; the lead wrote the rest and reviewed theirs.
 
+### P3: Rail timeline (2026-12-08)
+
+- **P3.1 rail items.** `rail-items.ts`: `buildRailItems(messages, notices, queue, streaming)` → `RailItem[]`
+  (`user`, `assistant-text`, `thinking`, `tool`, `error`, `run-meta`, `notice`, `working`, `queued`);
+  `groupRailItems(items)` → message groups (one `article` per message) and standalone items; `runStop(stopReason)`
+  (label + tone; `tool-use`/missing → `null`); `sumUsage(messages)`. Contiguous text/image blocks form one
+  `assistant-text` segment; only a run's first segment has `header` (Pi + gutter time). `run-meta` is owned by the
+  run's last assistant message (so a linked-result-only final message becomes visible), summed over the run, and
+  omitted for the streaming run. Two additions beyond §6.5: an `error` item per message error (rendered above the
+  meta line) and a `working` item ("Pi Working…" row with a caret) when the streaming run has no text yet.
+  `tool-summary.ts`: `toolArgsSummary(name, args)` → `{ text, complete }`, `toolBadges(call, result)`,
+  `lineCount`, `outputLines`, `compactJson`. HTTP tools have no label on the client, so they fall back to a
+  `query` string or compact JSON like any other tool. Tests: `web-rail-items` (29) and `web-tool-summary` (37).
+- **P3.2 timeline.** `MessageTimeline.tsx` renders `.rail-log` (`role="log"`, still `.message-list`) of
+  `.rail-event` rows (`.rail-time` · `.rail-node` · `.rail-content`) inside `article.chat-message.message-<role>`
+  (`data-entry-id`, `tabIndex=-1`, assistant articles `aria-label="Assistant message"`, `is-streaming` when the caret
+  is in it). The gutter uses `formatClock` (24h). Fork/Rewind (same classes and names, now with icons) appear on
+  hover/focus-within, always under `(hover: none)`. `ToolRow.tsx` (replaces `ToolCallCard`; keeps
+  `details.tool-call-card.tool-status-*`, its aria-label and `.tool-card-body`; `pre.tool-arguments` only when the
+  summary is incomplete; `pre.tool-output` with `.out-line.is-bad` tinting) and `ThinkingRow.tsx` (replaces
+  `ThinkingBlock`; keeps `details.thinking-block`/`.thinking-content`). `RunActivity.tsx` now only exports notice
+  helpers (`noticeLabel`, `retryDetails`, `noticeMark`, `noticeVariant`); notices render as
+  `.rail-event.run-notice.notice-<kind>.notice-<variant>` rows. Queued prompts are `.rail-queued` rows with an
+  avatar, a visible `.queued-author` (**auth-lifecycle now asserts `.rail-queued .queued-author`**, was
+  `.notice-queue small`), the quoted text and a `steering`/`follow-up` tag (visually hidden "Steering prompt
+  queued"/"Follow-up prompt queued"). The run metadata line is `footer.message-run-metadata` "Run metadata":
+  `● Completed · N in · N out · N cached · $x` with full precision in its title. The title block and the log share
+  an 820px centred column in a `.message-timeline` padded `0 28px` (12px at ≤720px, where the time gutter
+  collapses). `styles/timeline.css` is new; the legacy message, tool, thinking, run-activity, notice and
+  timeline-empty rules and the `pulse-cursor`/`tool-pulse` keyframes were pruned from `app.css`.
+- **P3.3 markdown.** `styles/markdown.css` holds the global `code`/`pre`/`samp`, token and diff colours (pruned
+  from `app.css`) and the restyled prose, tables, lists, blockquotes and code blocks. `CodeBlock.tsx` shows the
+  language (`.code-block-language`) in the header and splits `diff`/`patch` blocks into `.diff-line.diff-add|del|hunk`
+  spans (copied text unchanged); exports `codeLanguage` and `DiffLines`. Test: `web-code-block`.
+- **Tests.** `web-rich-messages` was rewritten for the rail (run totals, one Pi header per run, notices, queue,
+  streaming caret and Working row); `web-authors` checks queued authors through `MessageTimeline`;
+  `web-styles` now checks bounded `pre` in `markdown.css` and tool output in `timeline.css`. Browser: 90 passed,
+  2 skipped. Sub-agents wrote `tool-summary.ts`, the CodeBlock/markdown restyle and the three new unit test files;
+  the lead wrote `rail-items.ts`, the timeline components, `timeline.css` and reviewed theirs.
+
 ## Next step
 
-P3 (rail timeline), P4 (composer), P7 (Jump to…), P8 (secondary surfaces) and the server-side P6 can proceed in
-parallel. P5 (user-role page) follows P3 and P4 and should reuse `conversationFacts({ role: "user" })`,
-`ConversationTitle`, `ConversationProperties`, `PropertiesPanel` and a generalised `useConversationActions`. P9 is
+P4 (composer), P7 (Jump to…), P8 (secondary surfaces) and the server-side P6 can proceed in parallel. P4 should
+align the composer with the timeline's 820px centred column (`.message-timeline` pads `0 28px`), and remove
+`queue-summary` now that queued prompts are on the rail. P5 (user-role page) follows P4 and should reuse
+`conversationFacts({ role: "user" })`, `ConversationTitle`, `ConversationProperties`, `PropertiesPanel` and a
+generalised `useConversationActions`; its `user-main .message-timeline` legacy rules in `app.css` still apply. P9 is
 last.
 
 Every task runs `npm run typecheck`, `npm run test:unit` and `npm run test:browser`.

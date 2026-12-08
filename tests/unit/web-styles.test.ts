@@ -81,14 +81,9 @@ describe("dark-only web design system", () => {
     }
     expectContrast("diff-add-text", "diff-add-bg", 4.5);
     expectContrast("diff-remove-text", "diff-remove-bg", 4.5);
-    expect(legacyCss).toContain("pre {");
-    expect(legacyCss).toContain("overflow: auto;");
-    expect(legacyCss).toMatch(
-      /\.tool-output\s*\{[^}]*max-height:[^;}]+;[^}]*overflow: auto;/s,
-    );
-    expect(legacyCss).toMatch(
-      /\.run-activity\s*\{[^}]*max-height:[^;}]+;[^}]*overflow-y: auto;/s,
-    );
+    // Long code and tool output scroll inside a bounded box instead of stretching the timeline.
+    expect(styleSheets.get("styles/markdown.css")).toMatch(/\bpre\s*\{[^}]*max-height:[^;}]+;[^}]*overflow: auto;/s);
+    expect(styleSheets.get("styles/timeline.css")).toMatch(/\.tool-card-body pre\s*\{[^}]*max-height:[^;}]+;/s);
   });
 
   it("uses one palette, visible focus, and reduced motion without theme detection", () => {

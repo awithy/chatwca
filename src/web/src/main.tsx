@@ -8,6 +8,8 @@ import "./styles/shell.css";
 import "./styles/sidebar.css";
 import "./styles/conversation.css";
 import "./styles/properties.css";
+import "./styles/timeline.css";
+import "./styles/markdown.css";
 // Legacy styles, imported last; each area moves into styles/ and app.css is deleted in P9.
 import "./app.css";
 

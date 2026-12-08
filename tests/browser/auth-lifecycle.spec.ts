@@ -288,7 +288,7 @@ test("revocation during admitted real-Pi provider IO evicts Alice and still deli
     await alice.getByRole("button", { name: "Follow up", exact: true }).click();
     await bob.getByRole("textbox", { name: "Message", exact: true }).fill("Queued identical");
     await bob.getByRole("button", { name: "Steer", exact: true }).click();
-    await expect(bob.locator(".notice-queue small")).toHaveText(["bob", "alice"]);
+    await expect(bob.locator(".rail-queued .queued-author")).toHaveText(["bob", "alice"]);
     await alice.evaluate(() => {
       const target = window as Window & { revokedPreviewCount?: number }; target.revokedPreviewCount = 0;
       const revoke = URL.revokeObjectURL.bind(URL);
@@ -309,7 +309,7 @@ test("revocation during admitted real-Pi provider IO evicts Alice and still deli
     expect(await alice.evaluate(() => (window as Window & { revokedPreviewCount?: number }).revokedPreviewCount)).toBeGreaterThan(0);
     await selectShared(bob);
     await bob.getByRole("button", { name: /Before revoke.*streaming/ }).click();
-    await expect(bob.locator(".notice-queue small")).toHaveText(["bob", "alice"]);
+    await expect(bob.locator(".rail-queued .queued-author")).toHaveText(["bob", "alice"]);
     writeFileSync(path.join(controls, "preparation-release"), "release");
     await expect(bob.locator(".message-user .message-heading strong")).toHaveText(["alice", "alice", "bob", "alice"]);
     await expect(bob.locator(".message-user").nth(1)).toContainText("Hold provider before revoke");

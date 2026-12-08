@@ -1,0 +1,256 @@
+/* Markdown prose, inline code, code blocks and diffs (design doc §6.5, P3.3). */
+
+/* Global code: still used by tool output, hook output and settings pages. */
+code,
+pre,
+samp {
+  font-family: var(--mono);
+}
+
+:not(pre) > code {
+  padding: 2px 5px;
+  border-radius: 4px;
+  color: var(--text);
+  background: var(--surface-hover);
+  font-size: 12px;
+}
+
+pre {
+  max-width: 100%;
+  max-height: min(32rem, 65vh);
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--code-text);
+  background: var(--surface-subtle);
+  font-size: 12px;
+  line-height: 1.65;
+  scrollbar-color: var(--input-border) transparent;
+}
+
+/* Syntax and diff token colours. */
+.token.comment,
+.token.prolog,
+.token.doctype {
+  color: var(--code-muted);
+}
+
+.token.keyword,
+.token.boolean,
+.token.operator {
+  color: var(--code-keyword);
+}
+
+.token.string,
+.token.attr-value {
+  color: var(--code-string);
+}
+
+.token.number,
+.token.constant {
+  color: var(--code-number);
+}
+
+.token.inserted,
+.diff-addition {
+  color: var(--diff-add-text);
+  background: var(--diff-add-bg);
+}
+
+.token.deleted,
+.diff-deletion {
+  color: var(--diff-remove-text);
+  background: var(--diff-remove-bg);
+}
+
+/* Prose. */
+.message-markdown {
+  min-width: 0;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.message-markdown > :first-child {
+  margin-top: 0;
+}
+
+.message-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.message-markdown p {
+  margin: 2px 0 8px;
+}
+
+.message-markdown ul,
+.message-markdown ol,
+.message-markdown blockquote,
+.message-markdown table {
+  margin: 0 0 8px;
+}
+
+.message-markdown a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.message-markdown a:hover {
+  text-decoration: underline;
+}
+
+.message-markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin: 14px 0 6px;
+  color: var(--text);
+  font-weight: 650;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.message-markdown h1 { font-size: 16px; }
+.message-markdown h2 { font-size: 15px; }
+.message-markdown h3 { font-size: 14px; }
+.message-markdown h4 { font-size: 13.5px; }
+.message-markdown h5,
+.message-markdown h6 { font-size: 13px; }
+
+.message-markdown h6 {
+  color: var(--muted);
+}
+
+.message-markdown ul,
+.message-markdown ol {
+  padding-left: 22px;
+}
+
+.message-markdown li + li {
+  margin-top: 2px;
+}
+
+.message-markdown li > :is(ul, ol) {
+  margin: 2px 0 0;
+}
+
+.message-markdown li > input[type="checkbox"] {
+  margin: 0 6px 0 -18px;
+  vertical-align: -1px;
+  accent-color: var(--accent);
+}
+
+.message-markdown li:has(> input[type="checkbox"]) {
+  list-style: none;
+}
+
+.message-markdown blockquote {
+  padding: 0 0 0 12px;
+  border-left: 2px solid var(--input-border);
+  color: var(--muted);
+}
+
+.message-markdown blockquote > :first-child { margin-top: 0; }
+.message-markdown blockquote > :last-child { margin-bottom: 0; }
+
+.message-markdown hr {
+  margin: 14px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+.message-markdown img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+
+.message-markdown table {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+  border-spacing: 0;
+  border-collapse: collapse;
+  font-size: 12px;
+  scrollbar-color: var(--input-border) transparent;
+}
+
+.message-markdown th,
+.message-markdown td {
+  min-width: 80px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.message-markdown th {
+  color: var(--muted);
+  background: var(--surface-subtle);
+  font-weight: 600;
+}
+
+/* Code blocks (mockup .code). */
+.code-block {
+  min-width: 0;
+  margin: 6px 0 10px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+
+.message-markdown > .code-block:first-child { margin-top: 0; }
+.message-markdown > .code-block:last-child { margin-bottom: 0; }
+
+.code-block-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 28px;
+  padding: 5px 8px 5px 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.code-block-language {
+  font-family: var(--mono);
+  text-transform: lowercase;
+}
+
+.code-copy-status {
+  min-width: 0;
+  color: var(--muted);
+}
+
+.code-block .code-copy-button {
+  flex-shrink: 0;
+  margin-left: auto;
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+}
+
+.code-block pre {
+  margin: 0;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font: 12px/1.65 var(--mono);
+  white-space: pre;
+}
+
+.code-block pre > code {
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  font: inherit;
+}
+
+.diff-line.diff-add { color: var(--green); }
+.diff-line.diff-del { color: var(--red); }
+.diff-line.diff-hunk { color: var(--faint); }

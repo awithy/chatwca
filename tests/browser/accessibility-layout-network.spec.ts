@@ -53,7 +53,7 @@ test("keyboard focus and primary chat controls remain operable", async ({ page }
   await expect(page.locator(".message-user")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
   await expect(page.getByRole("button", { name: "Attach images" })).toBeEnabled();
-  await expect(page.locator(".composer")).toHaveCSS("border-color", "rgb(76, 120, 165)");
+  await expect(page.locator(".composer")).toHaveCSS("border-color", "rgb(124, 140, 255)");
 
   await page.keyboard.press("Enter");
   await expect(page.locator(".header-status")).toContainText("Running");
@@ -85,7 +85,7 @@ test("responsive layout prioritizes chat and moves navigation and actions into m
   }));
   expect(palette).toEqual({
     colorScheme: "dark",
-    background: "rgb(11, 15, 20)",
+    background: "rgb(11, 13, 18)",
     fits: true,
   });
 

@@ -11,3 +11,5 @@ native/network-helper/target/
 .env.*
 !.env.example
 /tool-catalog.json
+/tmp/
+/.scratchpad/

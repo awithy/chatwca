@@ -1,7 +1,7 @@
-# UI refresh checkpoint: PLANNED, READY FOR P0
+# UI refresh checkpoint: P0 DONE, READY FOR P1/P3/P4/P6/P8
 
-Hand-off for implementation sessions. Planning was completed on 2026-12-08. No application
-code has changed yet.
+Hand-off for implementation sessions. Planning was completed on 2026-12-08. P0 (foundations)
+was completed on 2026-12-08.
 
 > The earlier auth/RBAC release checkpoint is preserved in git. Recover it with
 > `git log -- checkpoint.md` and `git show <commit>:checkpoint.md`. That work is separate
@@ -54,18 +54,48 @@ These are the recommendations in design doc §4, all accepted by the user:
 - There is no command to remove a queued prompt, so queued rows have no Remove button.
 - Usage totals and participants are derived on the client from the loaded messages.
 
+## Done
+
+### P0: Foundations (2026-12-08)
+
+- **P0.1** `src/web/src/styles/tokens.css` holds the Issues tokens plus the legacy aliases
+  (the only file allowed colour literals), and `styles/base.css` holds the reset, focus outline,
+  `.btn` (`primary`/`ghost`/`danger`), `kbd`, `.pill` (`safe`/`warn`), `.card`, `.count`,
+  `.visually-hidden`, `svg.icon`, `.status-ring` (`.is-spinning`), `.avatar`, `.workspace-tile`
+  and the reduced-motion rules. `main.tsx` imports tokens → base → `app.css`; `app.css` lost its
+  `:root` block and global reset.
+  - Body text is 13px, but the root font size stays 16px, so legacy `rem` sizing is unchanged.
+  - Extra tokens beyond §5.1: `--on-accent`, `--accent-hover`, `--green-subtle`,
+    `--amber-subtle`, `--red-subtle`, `--red-border`, `--focus-ring` (translucent, for field
+    rings), `--focus-outline` (opaque accent, for keyboard outlines), `--pi-gradient-*`,
+    `--font-sans`.
+  - Legacy `--subtle` maps to `--muted`, not `--faint`, so unmigrated text stays AA. `--faint`
+    (3.2:1) is for secondary metadata only.
+  - Contrast trade-off: control borders now use Issues' `--input-border`, which is below 3:1. The
+    old border contrast assertion was dropped; text, accent, status colours and the focus outline
+    are still asserted in `tests/unit/web-styles.test.ts`, which now reads every stylesheet and
+    forbids colour literals outside `tokens.css`.
+  - `accessibility-layout-network.spec.ts` asserts the new composer focus border
+    (`rgb(124, 140, 255)`) and body background (`rgb(11, 13, 18)`).
+- **P0.2** `src/web/src/components/ui/`: `icons.tsx` (`<Icon name>` with `IconName`),
+  `StatusRing.tsx` (`StatusRing`, `RingState`, `conversationRingState`, `toolRingState`,
+  `ringLabel`), `Avatar.tsx` (`Avatar`, `WorkspaceTile`), `hues.ts` (`hues`, `stableHue`,
+  `authorHueKey`, `initials`) and `format.ts` (`formatTokens`, `formatCost`,
+  `formatRelativeTime`, `formatClock`, `formatElapsed`). `ConversationHeader` imports
+  `formatTokens` from there. Tests: `tests/unit/web-ui-{format,hues,primitives}.test.ts`.
+  `.tsx` files need `import * as React` because vitest compiles JSX with the classic runtime.
+- **P0.3** `scripts/ui-screenshot.mjs` captures the mockup and the app at 1440×900, 1024×768 and
+  390×844 into `tmp/ui-shots/` (`/tmp/` and `/.scratchpad/` are gitignored). Options: `--url`,
+  `--only mockup|app`, `--path`, `--storage-state`, `--wait`. Port 5173 may be taken by the
+  Issues dev server; pass `--url`. To shoot against the browser fixture server: build the web
+  app, run `tests/browser/fixture-server.ts` with `CHATWCA_BROWSER_CONTROL_DIR` and
+  `CHATWCA_AUTH_BROWSER_CONTROL_DIR` set, log in as `admin`/`test-password` via
+  `POST /api/auth/login` (with an `Origin` header) to save a storage state, then pass
+  `--url http://127.0.0.1:28787/ --storage-state <file>`.
+
 ## Next step
 
-Start **P0** (design doc §9):
-
-1. **P0.1:** add `styles/tokens.css` and `base.css` with legacy aliases, import them from
-   `main.tsx`, and update the composer border-colour assertion.
-2. **P0.2:** add the `components/ui/` primitives (icons, `StatusRing`, `Avatar`, `hues`,
-   `format`) with unit tests.
-3. **P0.3:** add `scripts/ui-screenshot.mjs`, which captures 1440×900, 1024×768 and
-   390×844 into `tmp/ui-shots/`.
-
-After P0:
+Start **P1** (shell and sidebar, design doc §6.1–6.3 and §9). In parallel:
 
 - P1, P3, P4, P8 and the server-side P6 can proceed in parallel.
 - P2 follows P1.

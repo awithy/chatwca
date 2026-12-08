@@ -2,6 +2,9 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { App } from "./App";
+import "./styles/tokens.css";
+import "./styles/base.css";
+// Legacy styles, imported last; each area moves into styles/ and app.css is deleted in P9.
 import "./app.css";
 
 const root = document.querySelector<HTMLDivElement>("#root");

@@ -1,0 +1,289 @@
+/* Reset, typography and shared controls, ported from the Issues app (design doc §5.2). */
+
+* {
+  box-sizing: border-box;
+}
+
+:root {
+  color: var(--text);
+  background: var(--background);
+  font-family: var(--font-sans);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+html,
+body,
+#root {
+  min-width: 20rem;
+  min-height: 100%;
+  margin: 0;
+}
+
+/* Rem units stay at the browser default while legacy areas still size with rem. */
+body {
+  min-height: 100vh;
+  overflow: hidden;
+  font-size: 13px;
+  background: var(--background);
+}
+
+button,
+input,
+select,
+textarea {
+  color: inherit;
+  font: inherit;
+}
+
+button,
+select {
+  cursor: pointer;
+}
+
+button:disabled,
+select:disabled,
+input:disabled,
+textarea:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+a {
+  color: var(--accent);
+  text-underline-offset: 0.16em;
+}
+
+a:hover {
+  text-decoration-thickness: 2px;
+}
+
+::selection {
+  color: var(--text);
+  background: var(--accent-subtle);
+}
+
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 3px solid var(--focus-outline);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 1px var(--background);
+}
+
+* {
+  scrollbar-color: var(--input-border) transparent;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Buttons */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--input-border);
+  border-radius: 7px;
+  color: var(--text);
+  background: var(--surface-raised);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.btn.primary {
+  border-color: var(--accent);
+  color: var(--on-accent);
+  background: var(--accent);
+  font-weight: 600;
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.btn.primary kbd {
+  border-color: color-mix(in srgb, var(--on-accent) 25%, transparent);
+  color: color-mix(in srgb, var(--on-accent) 67%, transparent);
+}
+
+.btn.ghost {
+  border-color: transparent;
+  color: var(--muted);
+  background: transparent;
+}
+
+.btn.ghost:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.btn.danger {
+  border-color: transparent;
+  color: var(--red);
+  background: transparent;
+}
+
+.btn.danger:hover:not(:disabled) {
+  background: var(--red-subtle);
+}
+
+kbd {
+  display: inline-block;
+  min-width: 16px;
+  padding: 2px 4px;
+  border: 1px solid var(--input-border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  color: var(--muted);
+  font: 500 10px/1 var(--mono);
+  text-align: center;
+}
+
+@media (pointer: coarse) {
+  .btn kbd {
+    display: none;
+  }
+}
+
+/* Pills, cards and counts */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  border: 1px solid var(--input-border);
+  border-radius: 99px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.pill.safe {
+  border-color: color-mix(in srgb, var(--green) 25%, transparent);
+  color: var(--green);
+  background: color-mix(in srgb, var(--green) 5%, transparent);
+}
+
+.pill.warn {
+  border-color: color-mix(in srgb, var(--amber) 25%, transparent);
+  color: var(--amber);
+  background: var(--amber-subtle);
+}
+
+.pill > i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.card {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--muted);
+  background: var(--surface-hover);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Icons, status rings and avatars (components/ui) */
+svg.icon {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+svg.icon:not([width]) {
+  width: 15px;
+  height: 15px;
+}
+
+/* Sized by its width and height attributes (StatusRing's size prop). */
+.status-ring {
+  display: block;
+  flex: none;
+}
+
+.status-ring.is-spinning {
+  animation: spin 1.4s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.avatar {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  color: var(--on-accent);
+  background: var(--input-border);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.workspace-tile {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  color: var(--on-accent);
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .status-ring.is-spinning {
+    animation: none;
+  }
+}

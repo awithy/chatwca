@@ -1,162 +1,11 @@
-:root {
-  color-scheme: dark;
-  color: var(--text);
-  background: var(--bg);
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-
-  /* The application has one intentionally dark, contrast-checked palette. */
-  --bg: #0b0f14;
-  --panel: #11171f;
-  --panel-raised: #171f29;
-  --panel-hover: #1b2531;
-  --field-bg: #0d131a;
-  --code-bg: #080c11;
-  --border: #283442;
-  --border-control: #586d84;
-  --border-strong: var(--border-control);
-  --text: #e7edf5;
-  --muted: #98a7b8;
-  --subtle: #718195;
-  --link: #7db7ff;
-  --accent: #65a9ff;
-  --accent-hover: #86bbff;
-  --accent-strong: #368eef;
-  --accent-soft: #172d47;
-  --accent-border: #4a9cf3;
-  --accent-text: #07111c;
-  --focus-ring: #8ac1ff;
-  --success: #55c783;
-  --sandbox-badge-text: #8ee7ac;
-  --sandbox-badge-bg: #123521;
-  --unrestricted-badge-text: #ffd17a;
-  --unrestricted-badge-bg: #3b2b0d;
-  --warning: #e6b450;
-  --warning-text: #f2c96e;
-  --warning-bg: #362b16;
-  --danger: #ff7b72;
-  --danger-text: #ffaaa4;
-  --danger-bg: #2a1717;
-  --danger-control-bg: #271617;
-  --danger-control-hover: #351b1c;
-  --danger-border: #a5524f;
-  --selection-border: #4f80b3;
-  --user-bg: #142943;
-  --user-border: #31577e;
-  --code-text: #dce7f3;
-  --code-muted: #8d9caf;
-  --code-keyword: #ff9cac;
-  --code-string: #9bd59b;
-  --code-number: #f4c27a;
-  --diff-add-text: #b8e6c8;
-  --diff-add-bg: #10291d;
-  --diff-remove-text: #ffb3ad;
-  --diff-remove-bg: #32191b;
-  --brand-outline: #88c3ff33;
-  --brand-shadow: #1d79d52b;
-  --inset-highlight: #ffffff29;
-  --success-halo: #55c78316;
-  --warning-halo: #e6b45016;
-  --page-glow: #17304c44;
-  --header-bg: #0d131ad9;
-  --attachment-bg: #0d141c;
-  --composer-bg: #101720;
-  --composer-focus: #4c78a5;
-  --composer-focus-halo: #4c78a555;
-  --shadow: #0005;
-  --shadow-strong: #0009;
-  --backdrop: #03070bab;
-  --navigation-bg-top: #0c1219;
-  --navigation-selected-border: #396b9f;
-  --navigation-selected-bg-start: #19334f;
-  --navigation-selected-bg-end: #12263b;
-  --navigation-icon-bg: #101821;
-  --navigation-icon-text: #a9d2ff;
-  --navigation-icon-border: #4d8dcb;
-  --navigation-icon-selected-bg: #1b3d60;
-  --shadow-soft: #0004;
-  --accent-glow: #65a9ff8c;
-  --accent-halo: #65a9ff12;
-  --inset-faint: #ffffff0a;
-  --inset-soft: #ffffff1f;
-  --warning-border-halo: #ffe3a859;
-  --warning-halo-soft: #e6b45012;
-  --success-border-halo: #a4f3bf66;
-  --success-glow: #55c78348;
-  --sidebar-width: 17rem;
-  --account-bar-height: 2.75rem;
-}
-
-* {
-  box-sizing: border-box;
-}
-
-html,
-body,
-#root {
-  min-width: 20rem;
-  min-height: 100%;
-  margin: 0;
-}
-
-body {
-  min-height: 100vh;
-  overflow: hidden;
-  background: var(--bg);
-}
-
-button,
-input,
-select,
-textarea {
-  color: inherit;
-  font: inherit;
-}
-
-button,
-select {
-  cursor: pointer;
-}
-
-button:disabled,
-select:disabled,
-input:disabled,
-textarea:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
-a {
-  color: var(--link);
-  text-underline-offset: 0.16em;
-}
-
-a:hover {
-  text-decoration-thickness: 2px;
-}
-
-::selection {
-  color: var(--text);
-  background: var(--selection-border);
-}
-
-:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
-  outline: 3px solid var(--focus-ring);
-  outline-offset: 2px;
-  box-shadow: 0 0 0 1px var(--bg);
-}
-
 /* Shared rich-text colors are defined here so code and diffs stay readable. */
 code,
 pre,
-kbd,
 samp {
   font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
 }
 
-:not(pre) > code,
-kbd {
+:not(pre) > code {
   padding: 0.08em 0.3em;
   border: 1px solid var(--border);
   border-radius: 0.25rem;
@@ -209,18 +58,6 @@ pre {
 .diff-deletion {
   color: var(--diff-remove-text);
   background: var(--diff-remove-bg);
-}
-
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
 }
 
 .app-shell {
@@ -3259,17 +3096,6 @@ pre {
 
   .attach-image-label {
     display: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    scroll-behavior: auto !important;
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
   }
 }
 

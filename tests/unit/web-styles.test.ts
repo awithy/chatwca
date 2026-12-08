@@ -1,16 +1,30 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-const css = readFileSync(
-  new URL("../../src/web/src/app.css", import.meta.url),
-  "utf8",
-);
+const stylesDirectory = new URL("../../src/web/src/styles/", import.meta.url);
+const read = (url: URL): string => readFileSync(url, "utf8");
+const tokens = read(new URL("tokens.css", stylesDirectory));
+const legacyCss = read(new URL("../../src/web/src/app.css", import.meta.url));
+const styleSheets = new Map<string, string>([
+  ...readdirSync(stylesDirectory)
+    .filter((name) => name.endsWith(".css"))
+    .map((name): [string, string] => [`styles/${name}`, read(new URL(name, stylesDirectory))]),
+  ["app.css", legacyCss],
+]);
+const allCss = [...styleSheets.values()].join("\n");
 
-function paletteColor(name: string): string {
-  const match = new RegExp(`--${name}:\\s*(#[0-9a-fA-F]{6});`).exec(css);
-  if (match?.[1] === undefined) throw new Error(`Missing opaque palette color --${name}`);
-  return match[1];
+/** Resolves a token to an opaque #rrggbb, following var() aliases. */
+function paletteColor(name: string, seen = new Set<string>()): string {
+  if (seen.has(name)) throw new Error(`Circular token --${name}`);
+  seen.add(name);
+  const match = new RegExp(`--${name}:\\s*([^;]+);`).exec(tokens);
+  const value = match?.[1]?.trim();
+  if (value === undefined) throw new Error(`Missing token --${name}`);
+  const alias = /^var\(--([a-z0-9-]+)\)$/.exec(value);
+  if (alias?.[1] !== undefined) return paletteColor(alias[1], seen);
+  if (!/^#[0-9a-fA-F]{6}$/.test(value)) throw new Error(`Token --${name} is not an opaque colour: ${value}`);
+  return value;
 }
 
 function relativeLuminance(hex: string): number {
@@ -44,14 +58,21 @@ function expectContrast(
 
 describe("dark-only web design system", () => {
   it("keeps primary text and interactive controls at WCAG AA contrast", () => {
-    expectContrast("text", "bg", 4.5);
-    expectContrast("muted", "panel", 4.5);
+    expectContrast("text", "background", 4.5);
+    expectContrast("text", "surface-hover", 4.5);
+    expectContrast("muted", "surface", 4.5);
+    expectContrast("muted", "surface-raised", 4.5);
+    expectContrast("faint", "surface", 3);
+    expectContrast("on-accent", "accent", 4.5);
+    expectContrast("accent", "background", 4.5);
+    for (const status of ["green", "amber", "red", "violet", "blue"]) {
+      expectContrast(status, "surface", 4.5);
+    }
+    expectContrast("focus-outline", "background", 3);
+    // Legacy aliases keep unmigrated areas readable.
     expectContrast("subtle", "panel", 4.5);
     expectContrast("accent-text", "accent", 4.5);
     expectContrast("link", "bg", 4.5);
-    expectContrast("border-control", "panel-raised", 3);
-    expectContrast("danger-border", "panel", 3);
-    expectContrast("focus-ring", "bg", 3);
   });
 
   it("provides readable code and diff colors", () => {
@@ -60,22 +81,25 @@ describe("dark-only web design system", () => {
     }
     expectContrast("diff-add-text", "diff-add-bg", 4.5);
     expectContrast("diff-remove-text", "diff-remove-bg", 4.5);
-    expect(css).toContain("pre {");
-    expect(css).toContain("overflow: auto;");
-    expect(css).toMatch(
+    expect(legacyCss).toContain("pre {");
+    expect(legacyCss).toContain("overflow: auto;");
+    expect(legacyCss).toMatch(
       /\.tool-output\s*\{[^}]*max-height:[^;}]+;[^}]*overflow: auto;/s,
     );
-    expect(css).toMatch(
+    expect(legacyCss).toMatch(
       /\.run-activity\s*\{[^}]*max-height:[^;}]+;[^}]*overflow-y: auto;/s,
     );
   });
 
   it("uses one palette, visible focus, and reduced motion without theme detection", () => {
-    const stylesAfterRoot = css.slice(css.indexOf("}\n") + 2);
-    expect(stylesAfterRoot).not.toMatch(/#[0-9a-fA-F]{3,8}/);
-    expect(css).toContain(":focus-visible");
-    expect(css).toContain("outline: 3px solid var(--focus-ring)");
-    expect(css).toContain("@media (prefers-reduced-motion: reduce)");
-    expect(css).not.toContain("prefers-color-scheme");
+    for (const [name, css] of styleSheets) {
+      if (name === "styles/tokens.css") continue;
+      expect(css, `${name} uses tokens, not colour literals`).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    }
+    expect(tokens).toContain("color-scheme: dark;");
+    expect(allCss).toContain(":focus-visible");
+    expect(allCss).toContain("outline: 3px solid var(--focus-outline)");
+    expect(allCss).toContain("@media (prefers-reduced-motion: reduce)");
+    expect(allCss).not.toContain("prefers-color-scheme");
   });
 });

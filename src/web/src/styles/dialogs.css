@@ -1,0 +1,399 @@
+/*
+ * Modal shell, form controls and the login card (design doc §8, P8.3, P8.4), ported from
+ * the Issues app's `dialog`, `.field`, `.tabs` and `.login-card` rules.
+ */
+
+/* Modal shell: `.modal > [form] > .modal-header + .modal-body + .modal-actions`. */
+.modal-backdrop {
+  position: fixed;
+  z-index: 100;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--backdrop);
+  backdrop-filter: blur(3px);
+}
+
+.modal {
+  display: flex;
+  flex-direction: column;
+  width: min(600px, 100%);
+  max-height: calc(100dvh - 48px);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: 0 20px 80px var(--shadow);
+}
+
+.modal:focus-visible {
+  outline: none;
+}
+
+/* A form (or other wrapper) that fills the modal keeps the header/body/actions layout. */
+.modal-frame {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.modal-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 20px 14px 24px;
+  border-bottom: 1px solid var(--border);
+}
+
+.modal-header h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.2px;
+}
+
+.modal-header p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.modal-body {
+  flex: 1;
+  min-height: 0;
+  padding: 18px 24px 8px;
+  overflow-y: auto;
+}
+
+.modal-actions {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 24px 18px;
+  border-top: 1px solid var(--border);
+}
+
+/* Form controls inside modals, section pages and the login card (Issues' input idiom). */
+:where(.modal, .page-scroll, .login-card)
+  :where(input:not([type="checkbox"], [type="radio"], [type="file"], [type="range"]), select, textarea) {
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--input-border);
+  border-radius: 6px;
+  outline: none;
+  color: var(--text);
+  background: var(--surface-subtle);
+  font-size: 13px;
+}
+
+:where(.modal, .page-scroll, .login-card)
+  :where(input:not([type="checkbox"], [type="radio"], [type="file"], [type="range"]), select, textarea):focus {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+:where(.modal, .page-scroll, .login-card) :where(input, textarea)::placeholder {
+  color: var(--faint);
+  opacity: 1;
+}
+
+:where(.modal, .page-scroll, .login-card) :where(input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="true"]) {
+  border-color: var(--red-border);
+}
+
+:where(.modal, .page-scroll, .login-card) :where(textarea) {
+  width: 100%;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+:where(.modal, .page-scroll, .login-card) :where(select) option {
+  color: var(--text);
+  background: var(--surface);
+}
+
+:where(.modal, .page-scroll, .login-card) :where(input[type="checkbox"], input[type="radio"]) {
+  accent-color: var(--accent);
+}
+
+/* A labelled field: label text, control, then help. */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 16px;
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.field > :where(input, select, textarea) {
+  width: 100%;
+  font-weight: 400;
+}
+
+.field-help {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* A bordered group of related fields. */
+.field-group {
+  min-width: 0;
+  margin: 0 0 16px;
+  padding: 12px 14px 14px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+.field-group > legend {
+  padding: 0 5px;
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.check-row > input {
+  flex: none;
+  margin: 2px 0 0;
+}
+
+/* Two or more mutually exclusive buttons with aria-pressed (Issues' `.tabs`). */
+.segmented-control {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-subtle);
+}
+
+.segmented-control > button {
+  padding: 4px 12px;
+  border: 0;
+  border-radius: 4px;
+  color: var(--muted);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.segmented-control > button:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.segmented-control > button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--accent-subtle);
+}
+
+/* Notes and warnings inside forms. */
+.callout {
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--muted);
+  background: var(--surface-subtle);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.callout strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.callout p {
+  margin: 4px 0 0;
+}
+
+.callout.warn {
+  border-color: color-mix(in srgb, var(--amber) 25%, transparent);
+  color: var(--amber);
+  background: var(--amber-subtle);
+}
+
+.callout.warn strong {
+  color: var(--amber);
+}
+
+.callout.danger {
+  border-color: var(--red-border);
+  color: var(--red);
+  background: var(--red-subtle);
+}
+
+.callout.danger strong {
+  color: var(--red);
+}
+
+/* Read-only key/value facts in a two-column grid (run facts, policy summaries). */
+.fact-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  margin: 0 0 16px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--border);
+}
+
+.fact-grid > div {
+  min-width: 0;
+  padding: 7px 10px;
+  background: var(--surface-subtle);
+}
+
+.fact-grid > .is-wide {
+  grid-column: 1 / -1;
+}
+
+.fact-grid dt {
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.fact-grid dd {
+  margin: 2px 0 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* Dialog footers outside .modal-actions (inline forms, Workspace info). */
+.form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* Login (Issues' `.login-page` and `.login-card`). */
+.login-page {
+  display: grid;
+  grid-template-columns: minmax(0, 420px);
+  place-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: 24px;
+  overflow-y: auto;
+  background: radial-gradient(ellipse at 15% 15%, var(--accent-subtle), transparent 55%), var(--background);
+}
+
+.login-card {
+  width: 100%;
+  padding: 42px;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  background: var(--surface);
+  box-shadow: 0 16px 55px var(--shadow);
+}
+
+.login-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 32px;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+}
+
+.login-brand .brand-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  font-size: 15px;
+}
+
+.login-card h1 {
+  margin: 0 0 6px;
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.4px;
+}
+
+.login-card > p {
+  margin: 0 0 30px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.login-card form {
+  display: grid;
+}
+
+.login-card form .error-box {
+  margin-bottom: 16px;
+}
+
+.login-card .btn {
+  width: 100%;
+  padding-top: 7px;
+  padding-bottom: 7px;
+}
+
+.login-card .btn + .btn {
+  margin-top: 8px;
+}
+
+.login-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+}
+
+@media (max-width: 720px) {
+  .modal-backdrop {
+    padding: 8px;
+  }
+
+  .modal {
+    max-height: calc(100dvh - 16px);
+  }
+
+  .modal-header {
+    padding: 14px 12px 12px 16px;
+  }
+
+  .modal-body {
+    padding: 14px 16px 6px;
+  }
+
+  .modal-actions {
+    padding: 12px 16px 14px;
+  }
+
+  .login-card {
+    padding: 30px;
+  }
+}
+
+@media (max-width: 420px) {
+  .fact-grid {
+    grid-template-columns: 1fr;
+  }
+}

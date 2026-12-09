@@ -4,7 +4,10 @@ import type {
   ConversationSummary,
   LiveConversationStatus,
 } from "../../../shared/protocol.js";
+import { Icon } from "./ui/icons.js";
 import { conversationTitle, orderConversations } from "./conversation-list.js";
+import { formatRelativeTime } from "./ui/format.js";
+import { conversationRingState, ringLabel, StatusRing, type RingState } from "./ui/StatusRing.js";
 
 type DisplayStatus = ConversationSummary["status"] | LiveConversationStatus;
 
@@ -41,14 +44,8 @@ export interface WorkspaceConversationPickerProps<S extends PickerConversation> 
   readonly onSelect: (conversation: S) => void;
 }
 
-function statusLabel(status: DisplayStatus): string {
-  switch (status) {
-    case "closed": return "Closed";
-    case "idle": return "Idle";
-    case "streaming": return "Running";
-    case "aborting": return "Stopping";
-    case "error": return "Error";
-  }
+function ringState(status: DisplayStatus): RingState {
+  return conversationRingState(status, false);
 }
 
 function formatModified(timestamp: number): string {
@@ -77,9 +74,8 @@ export function WorkspaceConversationPicker<S extends PickerConversation>({
 
   return (
     <section className="workspace-conversation-picker" aria-labelledby="workspace-picker-heading">
-      <header className="workspace-picker-header">
+      <header className="page-intro workspace-picker-header">
         <div>
-          <p className="eyebrow">Workspace</p>
           <h1 id="workspace-picker-heading">
             {!workspace.available
               ? "Workspace unavailable"
@@ -98,33 +94,38 @@ export function WorkspaceConversationPicker<S extends PickerConversation>({
       )}
 
       {error !== null && error !== historyError && (
-        <p className="page-error workspace-picker-error" role="alert">{error}</p>
+        <p className="error-box workspace-picker-error" role="alert">{error}</p>
       )}
 
       {historyPending ? (
-        <div className="workspace-picker-state" role="status">
+        <div className="empty-state workspace-picker-state" role="status">
           <span className="loading-spinner" aria-hidden="true" />
           <p>Loading conversations…</p>
         </div>
       ) : unavailable ? (
-        <div className="workspace-picker-state workspace-picker-state-error" role="status">
+        <div className="empty-state workspace-picker-state workspace-picker-state-error" role="status">
           <h2>{workspace.available ? "Unable to load conversations" : "Conversations unavailable"}</h2>
           <p>{historyError ?? "Restore the workspace directory to load its conversations."}</p>
         </div>
       ) : scopedConversations.length === 0 ? (
-        <div className="workspace-picker-state">
+        <div className="empty-state workspace-picker-state">
+          <span className="empty-icon" aria-hidden="true"><Icon name="chat" /></span>
           <h2>No conversations yet</h2>
           {workspace.usable && <p>Create a conversation to start working in this workspace.</p>}
         </div>
       ) : (
         <div className="workspace-picker-list-wrap">
-          <div className="workspace-picker-list-heading">
-            <h2>Conversations</h2>
-            <span>{scopedConversations.length}</span>
+          <h2 className="visually-hidden">Conversations</h2>
+          <div className="workspace-picker-columns" aria-hidden="true">
+            <span className="picker-status-cell" />
+            <span>Conversation <span className="count">{scopedConversations.length}</span></span>
+            <span className="picker-messages-cell">Messages</span>
+            <span className="picker-updated-cell">Updated</span>
           </div>
           <ul className="workspace-picker-list">
             {scopedConversations.map((conversation) => {
               const status = liveStatuses[conversation.id] ?? conversation.status;
+              const ring = ringState(status);
               return (
                 <li key={conversation.id}>
                   <button
@@ -138,21 +139,27 @@ export function WorkspaceConversationPicker<S extends PickerConversation>({
                         : undefined}
                     onClick={() => onSelect(conversation)}
                   >
-                    <span className="workspace-picker-row-heading">
+                    <span className="picker-status-cell">
+                      <StatusRing state={ring} />
+                    </span>
+                    <span className="picker-title-cell">
                       <strong>{conversationTitle(conversation)}</strong>
-                      <span className={`conversation-status status-${status}`}>
-                        <i aria-hidden="true" />{statusLabel(status)}
-                      </span>
+                      <span className="visually-hidden"> · {ringLabel(ring)} · </span>
+                      {!conversation.runnable && (
+                        <span className="unavailable-label">Conversation unavailable</span>
+                      )}
                     </span>
-                    <span className="workspace-picker-row-meta">
-                      <span>{conversation.messageCount} {conversation.messageCount === 1 ? "message" : "messages"}</span>
-                      <time dateTime={new Date(conversation.modifiedAt).toISOString()}>
-                        Updated {formatModified(conversation.modifiedAt)}
-                      </time>
+                    <span className="picker-messages-cell">
+                      {conversation.messageCount}
+                      <span className="visually-hidden">{conversation.messageCount === 1 ? " message" : " messages"} · </span>
                     </span>
-                    {!conversation.runnable && (
-                      <span className="unavailable-label">Conversation unavailable</span>
-                    )}
+                    <time
+                      className="picker-updated-cell"
+                      dateTime={new Date(conversation.modifiedAt).toISOString()}
+                      title={`Updated ${formatModified(conversation.modifiedAt)}`}
+                    >
+                      <span className="visually-hidden">Updated </span>{formatRelativeTime(conversation.modifiedAt)}
+                    </time>
                   </button>
                 </li>
               );

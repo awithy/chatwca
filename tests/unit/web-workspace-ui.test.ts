@@ -244,6 +244,79 @@ describe("workspace form", () => {
     expect(html).toContain('role="alert"');
   });
 
+  it("renders the modal frame: header h2, scrolling body, error box and footer actions", () => {
+    const html = renderForm(optionalConfig, { titleId: "workspace-title", error: "That workspace path is already registered." });
+
+    expect(html).toMatch(/^<form class="workspace-form modal-frame" aria-label="Create workspace" aria-describedby="[^"]+-error">/);
+    expect(html).toContain('<header class="modal-header"><h2 id="workspace-title">Add workspace</h2></header><div class="modal-body">');
+    expect(html).not.toContain("<h3");
+    expect(html).toMatch(/<div class="field"><label for="[^"]+-name">Name<\/label><input [^>]*data-initial-focus="true"[^>]*aria-invalid="true"/);
+    expect(html).toMatch(/<p class="field-help" id="[^"]+-path-help">The server must be able to read and search this directory\.<\/p>/);
+    expect(html).toMatch(/<\/fieldset><label class="check-row workspace-storage-option"[\s\S]*<\/label><\/div><p class="error-box/);
+    expect(html).toMatch(/<p class="error-box workspace-form-error" id="[^"]+-error" role="alert">That workspace path is already registered\.<\/p><footer class="modal-actions">/);
+    expect(html).toMatch(/<footer class="modal-actions"><button class="btn" type="button">Cancel<\/button><button class="btn primary" type="submit">Add workspace<\/button><\/footer><\/form>$/);
+    expect(html).toMatch(/<label class="check-row workspace-storage-option" for="[^"]+-storage"><input [^>]*type="checkbox"/);
+    expect(html).not.toContain("primary-button");
+    expect(html).not.toContain("eyebrow");
+  });
+
+  it("renders warnings as callouts, the destination disclosure as a fact grid and the edit summary with a wide issue row", () => {
+    const html = renderForm({ ...optionalConfig, mode: "disabled", selectableProfiles: ["unrestricted"] }, {
+      mode: "edit",
+      initialValues: {
+        ...workspace,
+        securityProfile: "workspace-sandboxed",
+        effectiveSecurityProfile: null,
+      },
+      securityControlsLocked: true,
+    });
+    expect(html).toContain('<p class="callout warn">Sandboxing is disabled.');
+    expect(html).toContain('<p class="callout warn">Close this workspace’s live conversations before changing HTTP tool access.</p>');
+    expect(html).toMatch(/<div class="workspace-fixed-value" aria-labelledby="[^"]+-security-label">Unrestricted<\/div>/);
+    expect(html).toContain('<dl class="fact-grid workspace-profile-summary">');
+    expect(html).toContain('<div class="is-wide"><dt>Network policy issue</dt>');
+    expect(html).toContain('<button class="btn primary" type="submit">Save changes</button>');
+
+    const managed = renderForm(optionalConfig, {
+      mode: "edit",
+      initialValues: {
+        ...workspace,
+        securityProfile: "workspace-sandboxed",
+        networkPolicy: "managed-egress",
+        networkPolicySetId: "web",
+        effectiveSecurityProfile: "workspace-sandboxed",
+        effectiveNetworkPolicy: "managed-egress",
+        effectiveNetworkPolicySetId: "web",
+      },
+    });
+    expect(managed).toContain('<section class="field destination-policy-control">');
+    expect(managed).toContain('<dl class="fact-grid destination-policy-disclosure"><div><dt>Allowed domains</dt><dd><code>**.example.com</code></dd></div>');
+    expect(managed).toContain('<fieldset class="field-group workspace-mounts-control">');
+    expect(managed).toContain('<div class="workspace-mounts-empty">No additional directories mounted.</div>');
+    expect(managed).toContain('<button type="button" class="btn workspace-mount-add">');
+  });
+
+  it("renders each mount as one compact row with labelled controls and its guest path", () => {
+    const html = renderForm(optionalConfig, {
+      mode: "edit",
+      initialValues: {
+        ...workspace,
+        securityProfile: "workspace-sandboxed",
+        effectiveSecurityProfile: "workspace-sandboxed",
+        effectiveNetworkPolicy: "isolated",
+        mounts: [{ name: "shared-data", source: "/srv/shared", access: "read-write" }],
+      },
+    });
+    expect(html).toContain('<div class="workspace-mounts-list"><div class="workspace-mount-columns" aria-hidden="true">');
+    expect(html).toMatch(/<label class="visually-hidden" for="[^"]+-mount-source-0">Server directory<\/label>/);
+    expect(html).toMatch(/<label class="visually-hidden" for="[^"]+-mount-name-0">Mount point name<\/label><div class="workspace-mount-name-input"><span aria-hidden="true">\/mounts\/<\/span><input [^>]*aria-describedby="([^"]+-mount-name-help)"/);
+    expect(html).toMatch(/<label class="visually-hidden" for="[^"]+-mount-access-0">Access<\/label>/);
+    expect(html).toContain('aria-label="Remove /mounts/shared-data"');
+    expect(html).toContain('<code class="workspace-mount-path">/mounts/shared-data</code>');
+    expect(html).toMatch(/<p class="field-help workspace-mount-name-help" id="[^"]+-mount-name-help">/);
+    expect(html).toContain('<p class="callout warn workspace-mount-warning">Read-write mounts');
+  });
+
   it("shows stored/effective values and locks path/profile while live", () => {
     const html = renderForm(optionalConfig, {
       mode: "edit",
@@ -398,7 +471,8 @@ describe("workspace form", () => {
     expect(html).toContain("Search indexed infrastructure documentation.");
     expect(html).toContain("POST http://127.0.0.1:53147/v1/search");
     expect(html).toContain("outside workspace sandbox networking");
-    expect(html).not.toMatch(/type="checkbox" checked=""[^>]*\/?>\s*<span><strong>Network Brain Search/);
+    expect(html).not.toMatch(/type="checkbox" checked=""[^>]*\/?>\s*<span[^>]*><strong>Network Brain Search/);
+    expect(html).toMatch(/<label class="check-row workspace-option"><input type="checkbox"\/><span class="workspace-option-text"><strong>Network Brain Search/);
   });
 
   it("plans changed HTTP tool authority but omits an unchanged selection", () => {
@@ -447,7 +521,7 @@ describe("workspace form", () => {
     expect(html).toContain("retired_search — unavailable");
     expect(html).toContain("Uncheck it to remove the selection");
     expect(html).toContain("Close this workspace’s live conversations before changing HTTP tool access");
-    expect(html).toMatch(/<fieldset[^>]*class="workspace-http-tools-control"[^>]*disabled=""/);
+    expect(html).toMatch(/<fieldset[^>]*class="field-group workspace-http-tools-control"[^>]*disabled=""/);
   });
 
   it("defaults history off and discloses global cached dialogue, parent execution and provider use", () => {
@@ -466,7 +540,7 @@ describe("workspace form", () => {
         effectiveConversationTools: ["conversation_search", "conversation_read"] },
       securityControlsLocked: true,
     });
-    expect(html).toMatch(/class="workspace-conversation-tools-control"[^>]*disabled=""/);
+    expect(html).toMatch(/class="field-group workspace-conversation-tools-control"[^>]*disabled=""/);
     expect(html).toContain('aria-label="Enable conversation history" checked=""');
     expect(html).toContain("before changing conversation history access");
     expect(html).toContain("Stored conversation history</dt><dd>Enabled");

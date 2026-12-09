@@ -1,3 +1,4 @@
+import * as React from "react";
 import { useId, type RefObject } from "react";
 
 import type { JobSummary, PublicJobsConfig } from "../../../../shared/jobs.js";

@@ -1,0 +1,400 @@
+/* Global Search page (P8.2): Issues filter bar, index status strip and a results table. */
+
+/* Toolbar. */
+.search-form {
+  flex: none;
+}
+
+.search-toolbar {
+  row-gap: 6px;
+}
+
+.search-query-chip {
+  flex: 1 1 280px;
+  max-width: 560px;
+}
+
+.search-query-chip .icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--faint);
+}
+
+.search-query-chip {
+  border-style: solid;
+}
+
+.search-query-chip input,
+.search-query-chip input:focus {
+  flex: 1;
+  width: auto;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  box-shadow: none;
+}
+
+.search-query-chip input::-webkit-search-cancel-button {
+  cursor: pointer;
+}
+
+.search-toolbar select.chip {
+  max-width: 220px;
+}
+
+.search-toolbar-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.search-toolbar-actions .btn {
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.search-rerank-toggle {
+  align-items: center;
+  margin-left: auto;
+  color: var(--text);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.search-rerank-toggle > input {
+  margin: 0;
+}
+
+.search-rerank-help {
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--border);
+  color: var(--faint);
+  font-size: 11px;
+}
+
+/* Index status strip. */
+.search-status {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-subtle);
+}
+
+.search-status-lines {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.search-status-lines p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.search-status-lines p.is-warning {
+  color: var(--amber);
+}
+
+.search-status-lines .search-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 2px;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.search-state strong {
+  font-weight: 550;
+}
+
+.search-status-lines .search-state ~ p {
+  padding-left: 22px;
+}
+
+.search-state-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  margin: 2px;
+  border-radius: 50%;
+  background: var(--amber);
+  box-shadow: 0 0 0 3px var(--amber-subtle);
+}
+
+.search-maintenance {
+  display: flex;
+  flex: none;
+  gap: 4px;
+}
+
+/* Alerts and transient notices. */
+.search-messages {
+  display: grid;
+  flex: none;
+  gap: 8px;
+  padding: 0 20px;
+}
+
+.search-messages:not(:empty) {
+  padding-top: 12px;
+}
+
+.search-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.search-notice .loading-spinner {
+  width: 12px;
+  height: 12px;
+}
+
+/* Results. */
+.search-results {
+  display: flex;
+  flex-direction: column;
+}
+
+.search-results-head {
+  display: grid;
+  gap: 2px;
+  padding: 18px 20px 12px;
+}
+
+.search-results-head h2 {
+  margin: 0 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.search-results-meta {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.search-results-meta.is-warning {
+  color: var(--amber);
+}
+
+.search-results-meta.is-faint {
+  color: var(--faint);
+}
+
+/* Table: one conversation row per result, its excerpts as indented sub-rows. */
+.search-table {
+  --search-columns: minmax(0, 1fr) minmax(0, 200px) 88px;
+}
+
+.search-table-columns,
+.search-result-row {
+  display: grid;
+  grid-template-columns: var(--search-columns);
+  align-items: center;
+  column-gap: 12px;
+  padding: 0 16px 0 20px;
+}
+
+.search-table-columns {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 32px;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  color: var(--faint);
+  background: var(--background);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.search-table-columns > :last-child,
+.search-result-modified {
+  text-align: right;
+}
+
+.search-result-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.search-result {
+  border-bottom: 1px solid var(--border);
+}
+
+.search-result-row {
+  min-height: 38px;
+}
+
+.search-result-title {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-result-workspace,
+.search-result-modified {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-excerpt {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 12px;
+  margin-left: 40px;
+  padding: 8px 16px 10px 12px;
+  border-top: 1px solid var(--border);
+  border-left: 2px solid var(--border);
+}
+
+.search-excerpt:hover {
+  background: var(--surface-subtle);
+}
+
+.search-excerpt:focus-within {
+  border-left-color: var(--accent);
+}
+
+.search-excerpt-body {
+  min-width: 0;
+}
+
+.search-excerpt-meta {
+  margin: 0 0 4px;
+  color: var(--faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.search-excerpt-text {
+  max-width: 90ch;
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.search-excerpt-text mark {
+  border-radius: 2px;
+  color: var(--text);
+  background: var(--accent-subtle);
+  box-shadow: 0 0 0 1px var(--accent-subtle);
+}
+
+.search-excerpt-text > span[aria-label] {
+  color: var(--faint);
+}
+
+/* The open action appears on row hover or keyboard focus; always visible on touch. */
+.search-open {
+  align-self: center;
+  padding: 3px 8px;
+  font-size: 12px;
+  white-space: nowrap;
+  opacity: 0;
+}
+
+.search-excerpt:hover .search-open,
+.search-excerpt:focus-within .search-open {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .search-open {
+    opacity: 1;
+  }
+}
+
+@media (max-width: 720px) {
+  .search-query-chip {
+    flex-basis: 100%;
+    max-width: none;
+  }
+
+  .search-toolbar select.chip {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .search-rerank-toggle {
+    margin-left: 0;
+  }
+
+  .search-rerank-help,
+  .search-status,
+  .search-messages,
+  .search-results-head {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+
+  .search-status {
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .search-maintenance {
+    margin-left: 14px;
+  }
+
+  .search-table-columns {
+    display: none;
+  }
+
+  .search-result-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 0;
+    padding: 8px 16px 6px;
+  }
+
+  .search-result-title {
+    grid-column: 1 / -1;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .search-excerpt {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 6px;
+    margin-left: 16px;
+    padding-right: 16px;
+  }
+
+  .search-open {
+    justify-self: start;
+    opacity: 1;
+  }
+}

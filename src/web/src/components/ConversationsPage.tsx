@@ -149,7 +149,7 @@ export function ConversationsPage({ client, chat, server, controller, onOpenSear
 
         {selectedWorkspace === undefined ? (
           <section className="welcome-panel">
-            <p className="eyebrow">Local agent platform</p>
+            <span className="empty-icon" aria-hidden="true"><Icon name="chat" /></span>
             <h1>{chat.workspaces.length === 0 ? "Add your first workspace" : "Select a workspace"}</h1>
             <p>
               {chat.workspaces.length === 0
@@ -157,7 +157,7 @@ export function ConversationsPage({ client, chat, server, controller, onOpenSear
                 : "Choose a workspace"}
             </p>
             <button
-              className="primary-button welcome-create"
+              className="btn primary welcome-create"
               type="button"
               disabled={!connected}
               onClick={(event) => openSidebar(event.currentTarget)}

@@ -483,8 +483,11 @@ src/web/src/styles/
   markdown.css      prose, inline code, code blocks, diffs, images
   composer.css
   properties.css    cards, prop grid, meter, stats, pills
-  tables.css        Issues table idioms (picker, jobs, search results)  — P8
-  dialogs.css       Modal, workspace/job forms, login                   — P8
+  tables.css        Issues table idioms (page intro, filter bar, data table, picker) — P8
+  dialogs.css       Modal shell, form controls and field helpers, login card      — P8
+  jobs.css          Jobs table columns, run history dialog, job form              — P8
+  search.css        Global Search toolbar, index status, results table            — P8
+  workspace-form.css Workspace dialog, membership editor, Workspace info          — P8
 ```
 
 - Import order is fixed in `main.tsx`: tokens → base → shell → area files → `app.css`

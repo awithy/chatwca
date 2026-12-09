@@ -1,4 +1,4 @@
-/* Jump to… switcher (design doc D9). `.modal` base rules still live in app.css, so overrides use `.modal.jump-switcher`. */
+/* Jump to… switcher (design doc D9). Overrides the `.modal` shell in dialogs.css. */
 
 .modal-backdrop.jump-backdrop {
   place-items: start center;

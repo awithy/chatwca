@@ -12,6 +12,11 @@ import "./styles/timeline.css";
 import "./styles/markdown.css";
 import "./styles/composer.css";
 import "./styles/jump.css";
+import "./styles/tables.css";
+import "./styles/dialogs.css";
+import "./styles/jobs.css";
+import "./styles/search.css";
+import "./styles/workspace-form.css";
 // Legacy styles, imported last; each area moves into styles/ and app.css is deleted in P9.
 import "./app.css";
 

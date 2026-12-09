@@ -638,6 +638,7 @@ export function WorkspaceList({
           </div>
           <div className="form-actions">
             <button
+              className="btn"
               type="button"
               onClick={() => {
                 setFormMode(null);

@@ -56,6 +56,47 @@
   overflow-y: auto;
 }
 
+/* No workspace selected: Issues' centred `.welcome` (§6.8). */
+.welcome-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 120px 20px 40px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.welcome-panel h1 {
+  margin: 25px 0 6px;
+  color: var(--text);
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.4px;
+}
+
+.welcome-panel > p {
+  max-width: 32em;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+/* The sidebar is always visible above 720px; below it, this button opens the drawer. */
+.welcome-create {
+  display: none;
+  margin-top: 22px;
+}
+
+.server-version {
+  margin-top: 26px;
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.welcome-panel .page-error {
+  margin-top: 14px;
+}
+
 /* Top bar */
 .top-bar {
   position: relative;
@@ -223,6 +264,14 @@
 }
 
 @media (max-width: 720px) {
+  .welcome-panel {
+    padding-top: 50px;
+  }
+
+  .welcome-create {
+    display: inline-flex;
+  }
+
   .shell {
     grid-template-columns: minmax(0, 1fr);
   }

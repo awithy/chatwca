@@ -1,9 +1,9 @@
-# UI refresh checkpoint: P0–P7 DONE, READY FOR P8
+# UI refresh checkpoint: P0–P8 DONE, READY FOR P9
 
 Hand-off for implementation sessions. Planning was completed on 2026-12-08. P0 (foundations),
 P1 (shell and sidebar), P2 (conversation page and properties panel), P3 (rail timeline), P4
 (composer), P5 (user-role page) and P6 (cross-workspace Recent) were completed on 2026-12-08, and P7
-(Jump to… ⌘K) on 2026-12-09.
+(Jump to… ⌘K) and P8 (secondary surfaces) on 2026-12-09.
 
 > The earlier auth/RBAC release checkpoint is preserved in git. Recover it with
 > `git log -- checkpoint.md` and `git show <commit>:checkpoint.md`. That work is separate
@@ -398,8 +398,67 @@ These are the recommendations in design doc §4, all accepted by the user:
   Meta+K toggle, mobile drawer). Full runs: 2816 unit tests; browser 98 passed, 2 skipped. Sub-agents wrote the three test
   files; the lead wrote the feature, reviewed theirs and fixed the case-folding range bug one of them reported.
 
+### P8: Secondary surfaces (2026-12-09)
+
+- **Shared CSS.** `styles/tables.css`: `.page-scroll` (a section page's scrolling `main`), `.page-intro` (h1 20px +
+  muted description + `.page-intro-actions`), `.filter-bar`, `.chip` / `select.chip` / `.chip.is-set`, `.search-chip`,
+  `.filter-meta`, `.table-wrap` + `table.data-table` (sticky 32px faint header, 38px line-separated rows, 20px first
+  cell, `tr.is-selected`), cell helpers (`.cell-shrink`, `.cell-grow` + `.cell-text`, `.cell-meta`, `.cell-sub`,
+  `.cell-status`), `.row-actions`, `.empty-state` + `.empty-icon`, and the picker. `styles/dialogs.css`: the modal
+  shell (`.modal` is a 600px flex column; `.modal-frame` > `.modal-header` / `.modal-body` (scrolls) /
+  `.modal-actions`), zero-specificity Issues field styling for every input/select/textarea inside `.modal`,
+  `.page-scroll` and `.login-card`, `.field`, `.field-help`, `.field-group`, `.check-row`, `.segmented-control`,
+  `.callout` (`.warn`, `.danger`), `.fact-grid` (`div.is-wide`), `.form-actions` and the login card. `base.css` gained
+  `.page-error`/`.form-error`, `.error-box` and `.loading-spinner`. Per-area files `jobs.css`, `search.css` and
+  `workspace-form.css` follow them in `main.tsx`.
+- **Jobs (P8.1).** `TopBar` actions hold **New job**; `main.page-scroll.jobs-page` has the intro, a `.filter-bar`
+  "Filter jobs" (Search chip, Workspace `select.chip` with `aria-label`, count) and `table.data-table.jobs-table`:
+  status ring column (`jobRingState`/`runRingState`/`jobStatusRun` in `JobsTable.tsx`; queued→pending,
+  interrupted/blocked→error, aborted/skipped→closed, config issue→error, never run→pending), name, workspace,
+  schedule (anchor as a title), compact last/next run (`ExactTime compact`), an Enabled `.pill`, and ghost
+  `.row-actions` (Abort/Delete `.btn.danger`). Below 1050px the table scrolls sideways (min 1000px).
+  `RunHistoryDialog` is a 1100px modal with a run list (`.run-row`, ring + status + `trigger · phase`) and a detail
+  pane (`.fact-grid.run-facts`, `.callout.danger` error, hook output `pre`s); the panes stack at ≤720px. `JobForm` is a
+  `.modal-frame` form with `.field`s, `.field-group` fieldsets, `.callout` disclosures and `.check-row`s.
+- **Search (P8.2).** `main.page-scroll.search-page`: intro, a filter-bar form (Query search chip, Workspace
+  `select.chip`, Search/Cancel, Pi reranking `.check-row` with its help on a line below), a status strip (ring per
+  state, Refresh/Rebuild ghost buttons), and results as table rows: an aria-hidden sticky column header, one
+  `article.search-result` per conversation (`h3` kept for the rerank spec), indented excerpt sub-rows with
+  `<mark>`ed terms and an "Open matching message" ghost button on hover/focus (always under `(hover: none)` and
+  ≤720px). `search-highlight.ts`: `searchTerms(query)` and `searchTermRanges(text, query)` (index-mapped case fold, so
+  ranges index the original text; expanded lower-case forms drop combining marks, so `İstanbul` matches `istanbul`),
+  rendered through `highlightParts` from `jump-items.ts`.
+- **Dialogs (P8.3).** `WorkspaceForm` is a `.modal-frame` form (title now an `h2`), with `.field`s, callouts and
+  `.fact-grid`s; mounts are a compact bordered list with a visible aria-hidden column header, visually hidden
+  per-row labels, the `/mounts/<name>` path as a caption and one shared name-format hint (`aria-describedby` from
+  every name input). `MembershipEditor` keeps `details.membership-editor` + fieldset, restyled with `.check-row`s and
+  `.btn`s. **Workspace info stays inline in the sidebar** (moving it into a modal would make the page inert and ripple
+  through five specs); its `.workspace-info*`/`.workspace-disclosures` rules moved from `app.css` to
+  `workspace-form.css`.
+- **Login (P8.4).** `AuthShell` renders `main.login-page > section.login-card` (brand mark, h1, `.field`s, full-width
+  `.btn.primary`) for sign-in, the session check and its failure; "Retry sign out" now follows "Sign in".
+- **Picker (P8.5).** `WorkspaceConversationPicker` has a `.page-intro` header (no eyebrow) and a table-styled list:
+  an aria-hidden sticky column row (`Conversation <count> · Messages · Updated`) and one `button.workspace-picker-row`
+  per conversation laid out on the same grid (ring, title, message count, `formatRelativeTime` with the full date as
+  a title). Visually hidden text keeps the status label, "N messages" and "Updated" in each row's text, so
+  `pickerRow(page, title, status)` still matches. Messages hide at ≤720px. Loading/empty/error states use
+  `.empty-state`; errors use `.error-box`.
+- **Welcome.** The no-workspace `welcome-panel` is Issues' centred `.welcome` (chat `.empty-icon`, 20px h1, no
+  eyebrow), styled in `shell.css`; its button is `.btn.primary`.
+- **app.css** is down to 147 lines: conversation workspace grid, network-blocked notices, `.content-empty`,
+  `.conversation-alert`, the search-message notice and a few breakpoints. `.primary-button`, `.secondary-button`,
+  `.danger-button`, `.icon-button` and `.eyebrow` are gone and unused. `scripts/prune-css.py` now splits selector
+  lists on top-level commas only (it used to split `:not(a, b)`).
+- **Tests.** Unit: `web-jobs-ui` (15), `web-search-highlight` (9), `web-global-search-page` (6), `web-workspace-ui`
+  (updated class regexes plus 3 new form cases). No browser spec needed a change. Full runs: 2848 unit tests; browser
+  98 passed, 2 skipped. Sub-agents wrote Jobs, Search and the workspace form/membership/info restyle with their tests;
+  the lead wrote the shared CSS, login, picker and welcome, and reviewed theirs. Their screenshot runs exhausted the
+  fixture's 20-session admin limit until `.scratchpad/p8/session.mjs` cached one session.
+
 ## Next step
 
-P8 (secondary surfaces: Jobs table, Global Search table, dialogs on base controls, login card, picker table). P9 is last.
+P9 (cleanup and verification): migrate what is left in `app.css` (conversation workspace grid, network notices,
+`.content-empty`, `.conversation-alert`, search-message notice) into `styles/`, delete `app.css` and the legacy aliases in
+`tokens.css`, then the screenshot comparison, the axe scan and `npm run test:release-gates` (design doc §9 P9).
 
 Every task runs `npm run typecheck`, `npm run test:unit` and `npm run test:browser`.

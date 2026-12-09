@@ -21,6 +21,7 @@ import type {
 } from "../../../shared/protocol.js";
 
 import { CONVERSATION_HISTORY_DISCLOSURE, conversationHistoryAvailability } from "./conversation-history.js";
+import { Icon } from "./ui/icons.js";
 
 export interface WorkspaceFormValues {
   readonly name: string;
@@ -212,195 +213,207 @@ export function WorkspaceForm({
 
   const sharedErrorDescription = visibleError === null ? undefined : errorId;
 
+  const mountNameHelpId = `${formId}-mount-name-help`;
+
   return (
     <form
-      className="workspace-form"
+      className="workspace-form modal-frame"
       aria-label={editing ? "Edit workspace" : "Create workspace"}
       aria-describedby={error === null ? undefined : errorId}
       onSubmit={(event) => void submit(event)}
     >
-      <h3 id={titleId}>{editing ? "Edit workspace" : "Add workspace"}</h3>
-      <label htmlFor={`${formId}-name`}>Name</label>
-      <input
-        ref={nameRef}
-        id={`${formId}-name`}
-        data-initial-focus
-        value={name}
-        disabled={submitting}
-        autoComplete="off"
-        aria-invalid={validationError?.field === "name" || (error !== null ? true : undefined)}
-        aria-describedby={validationError?.field === "name" || error !== null ? errorId : undefined}
-        onChange={(event) => {
-          setName(event.target.value);
-          setValidationError(null);
-        }}
-      />
-      <label htmlFor={`${formId}-path`}>Directory path</label>
-      <input
-        ref={pathRef}
-        id={`${formId}-path`}
-        value={path}
-        disabled={submitting || pathLocked}
-        spellCheck={false}
-        autoComplete="off"
-        placeholder="/full/path/to/project"
-        aria-invalid={validationError?.field === "path" || (error !== null ? true : undefined)}
-        aria-describedby={[pathHelpId, validationError?.field === "path" || error !== null ? errorId : null]
-          .filter(Boolean).join(" ")}
-        onChange={(event) => {
-          setPath(event.target.value);
-          setValidationError(null);
-        }}
-      />
-      <p className="workspace-form-help" id={pathHelpId}>
-        {pathLocked
-          ? "Close this workspace’s live conversations before changing its directory, filesystem mounts, security profile, network type, destination policy, or tool access."
-          : "The server must be able to read and search this directory."}
-      </p>
-
-      {profileSelectable ? (
-        <>
-          <label htmlFor={`${formId}-security`}>Security profile</label>
-          <select
-            id={`${formId}-security`}
-            value={securityProfile}
-            disabled={submitting || securityControlsLocked}
-            aria-describedby={sharedErrorDescription}
+      <header className="modal-header">
+        <h2 id={titleId}>{editing ? "Edit workspace" : "Add workspace"}</h2>
+      </header>
+      <div className="modal-body">
+        <div className="field">
+          <label htmlFor={`${formId}-name`}>Name</label>
+          <input
+            ref={nameRef}
+            id={`${formId}-name`}
+            data-initial-focus
+            value={name}
+            disabled={submitting}
+            autoComplete="off"
+            aria-invalid={validationError?.field === "name" || (error !== null ? true : undefined)}
+            aria-describedby={validationError?.field === "name" || error !== null ? errorId : undefined}
             onChange={(event) => {
-              const profile = event.target.value as WorkspaceSecurityProfile;
-              setSecurityProfile(profile);
-              if (!editing && profile !== "workspace-sandboxed") {
-                setNetworkPolicy("isolated");
-                setMounts([]);
-              }
+              setName(event.target.value);
               setValidationError(null);
             }}
-          >
-            {publicSandboxConfig.selectableProfiles.map((profile) => (
-              <option key={profile} value={profile}>{securityProfileLabel(profile)}</option>
-            ))}
-          </select>
-        </>
-      ) : (
-        <>
-          <span className="workspace-field-label" id={`${formId}-security-label`}>Security profile</span>
-          <div className="workspace-profile-fixed" aria-labelledby={`${formId}-security-label`}>
-            {securityProfileLabel(publicSandboxConfig.mode === "required" ? "workspace-sandboxed" : securityProfile)}
-          </div>
-        </>
-      )}
-      {sandboxNetworkRelevant && (
-        <>
-          <label htmlFor={`${formId}-network`}>Sandbox network</label>
-          {networkPolicySelectable ? (
+          />
+        </div>
+        <div className="field">
+          <label htmlFor={`${formId}-path`}>Directory path</label>
+          <input
+            ref={pathRef}
+            id={`${formId}-path`}
+            className="workspace-path-input"
+            value={path}
+            disabled={submitting || pathLocked}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="/full/path/to/project"
+            aria-invalid={validationError?.field === "path" || (error !== null ? true : undefined)}
+            aria-describedby={[pathHelpId, validationError?.field === "path" || error !== null ? errorId : null]
+              .filter(Boolean).join(" ")}
+            onChange={(event) => {
+              setPath(event.target.value);
+              setValidationError(null);
+            }}
+          />
+          <p className="field-help" id={pathHelpId}>
+            {pathLocked
+              ? "Close this workspace’s live conversations before changing its directory, filesystem mounts, security profile, network type, destination policy, or tool access."
+              : "The server must be able to read and search this directory."}
+          </p>
+        </div>
+
+        <div className={`workspace-form-row${sandboxNetworkRelevant ? "" : " is-single"}`}>
+          {profileSelectable ? (
+            <div className="field">
+              <label htmlFor={`${formId}-security`}>Security profile</label>
+              <select
+                id={`${formId}-security`}
+                value={securityProfile}
+                disabled={submitting || securityControlsLocked}
+                aria-describedby={sharedErrorDescription}
+                onChange={(event) => {
+                  const profile = event.target.value as WorkspaceSecurityProfile;
+                  setSecurityProfile(profile);
+                  if (!editing && profile !== "workspace-sandboxed") {
+                    setNetworkPolicy("isolated");
+                    setMounts([]);
+                  }
+                  setValidationError(null);
+                }}
+              >
+                {publicSandboxConfig.selectableProfiles.map((profile) => (
+                  <option key={profile} value={profile}>{securityProfileLabel(profile)}</option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <div className="field">
+              <span id={`${formId}-security-label`}>Security profile</span>
+              <div className="workspace-fixed-value" aria-labelledby={`${formId}-security-label`}>
+                {securityProfileLabel(publicSandboxConfig.mode === "required" ? "workspace-sandboxed" : securityProfile)}
+              </div>
+            </div>
+          )}
+          {sandboxNetworkRelevant && (
+            <div className="field">
+              <label htmlFor={`${formId}-network`}>Sandbox network</label>
+              {networkPolicySelectable ? (
+                <select
+                  id={`${formId}-network`}
+                  value={networkPolicy}
+                  disabled={submitting || securityControlsLocked}
+                  aria-describedby={`${networkHelpId}${sharedErrorDescription === undefined ? "" : ` ${sharedErrorDescription}`}`}
+                  onChange={(event) => {
+                    setNetworkPolicy(event.target.value as SandboxNetworkPolicy);
+                    setValidationError(null);
+                  }}
+                >
+                  {!publicManagedEgressConfig.selectablePolicies.includes(networkPolicy) && (
+                    <option value={networkPolicy} disabled>{networkPolicyLabel(networkPolicy)} — unavailable</option>
+                  )}
+                  {publicManagedEgressConfig.selectablePolicies.map((policy) => (
+                    <option key={policy} value={policy}>{networkPolicyLabel(policy)}</option>
+                  ))}
+                </select>
+              ) : (
+                <div id={`${formId}-network`} className="workspace-fixed-value" aria-label="Sandbox network">
+                  {networkPolicyLabel(networkPolicy)}
+                </div>
+              )}
+              <p className="field-help" id={networkHelpId}>
+                {networkPolicy === "managed-egress"
+                  ? "Tools may contact only destinations in the selected administrator-defined policy."
+                  : "Tools have no network access."}
+              </p>
+            </div>
+          )}
+        </div>
+        {publicSandboxConfig.mode === "required" && (
+          <p className="field-help workspace-form-note">The server requires Workspace sandbox for every runtime.</p>
+        )}
+        {publicSandboxConfig.mode === "disabled" && initialValues?.securityProfile === "workspace-sandboxed" && (
+          <p className="callout warn">Sandboxing is disabled. Saving changes the stored profile to Unrestricted after confirmation.</p>
+        )}
+
+        {destinationPolicyRelevant && (
+          <section className="field destination-policy-control">
+            <label id={`${formId}-set-label`} htmlFor={`${formId}-set`}>Destination policy</label>
             <select
-              id={`${formId}-network`}
-              value={networkPolicy}
+              id={`${formId}-set`}
+              value={networkPolicySetId}
               disabled={submitting || securityControlsLocked}
-              aria-describedby={`${networkHelpId}${sharedErrorDescription === undefined ? "" : ` ${sharedErrorDescription}`}`}
+              aria-describedby={`${setHelpId}${sharedErrorDescription === undefined ? "" : ` ${sharedErrorDescription}`}`}
               onChange={(event) => {
-                setNetworkPolicy(event.target.value as SandboxNetworkPolicy);
+                setNetworkPolicySetId(event.target.value);
                 setValidationError(null);
               }}
             >
-              {!publicManagedEgressConfig.selectablePolicies.includes(networkPolicy) && (
-                <option value={networkPolicy} disabled>{networkPolicyLabel(networkPolicy)} — unavailable</option>
+              {selectedSet === undefined && (
+                <option value={networkPolicySetId} disabled>{setLabel(undefined, networkPolicySetId)}</option>
               )}
-              {publicManagedEgressConfig.selectablePolicies.map((policy) => (
-                <option key={policy} value={policy}>{networkPolicyLabel(policy)}</option>
+              {publicManagedEgressConfig.policySets.map((set) => (
+                <option key={set.id} value={set.id}>{setLabel(set, set.id)}</option>
               ))}
             </select>
-          ) : (
-            <div id={`${formId}-network`} className="workspace-profile-fixed" aria-label="Sandbox network">
-              {networkPolicyLabel(networkPolicy)}
-            </div>
-          )}
-          <p className="workspace-form-help" id={networkHelpId}>
-            {networkPolicy === "managed-egress"
-              ? "Tools may contact only destinations in the selected administrator-defined policy."
-              : "Tools have no network access."}
-          </p>
-        </>
-      )}
-      {destinationPolicyRelevant && (
-        <section className="destination-policy-control">
-          <label id={`${formId}-set-label`} htmlFor={`${formId}-set`}>Destination policy</label>
-          <select
-            id={`${formId}-set`}
-            value={networkPolicySetId}
-            disabled={submitting || securityControlsLocked}
-            aria-describedby={`${setHelpId}${sharedErrorDescription === undefined ? "" : ` ${sharedErrorDescription}`}`}
-            onChange={(event) => {
-              setNetworkPolicySetId(event.target.value);
-              setValidationError(null);
-            }}
-          >
-            {selectedSet === undefined && (
-              <option value={networkPolicySetId} disabled>{setLabel(undefined, networkPolicySetId)}</option>
-            )}
-            {publicManagedEgressConfig.policySets.map((set) => (
-              <option key={set.id} value={set.id}>{setLabel(set, set.id)}</option>
-            ))}
-          </select>
-          <p className="workspace-form-help" id={setHelpId}>
-            Policies are administrator-defined. Destinations are disclosed below and cannot be edited here.
-          </p>
-          {selectedSet === undefined ? (
-            <p className="workspace-form-warning" role="status">
-              The stored destination policy “{networkPolicySetId}” is unavailable. Select a replacement or switch to Isolated.
+            <p className="field-help" id={setHelpId}>
+              Policies are administrator-defined. Destinations are disclosed below and cannot be edited here.
             </p>
-          ) : (
-            <dl className="destination-policy-disclosure">
-              <div>
-                <dt>Allowed domains</dt>
-                <dd>{selectedSet.allowedDomainPatterns.map((pattern) => <code key={pattern}>{pattern}</code>)}</dd>
-              </div>
-              <div>
-                <dt>Allowed TCP ports</dt>
-                <dd>{selectedSet.allowedPorts.join(", ") || "None"}</dd>
-              </div>
-            </dl>
-          )}
-        </section>
-      )}
-      {sandboxNetworkRelevant && (
-        <fieldset
-          className="workspace-mounts-control"
-          disabled={submitting || securityControlsLocked}
-          aria-describedby={validationError?.field === "mounts" ? errorId : undefined}
-        >
-          <legend>Additional filesystem mounts</legend>
-          <p className="workspace-form-help workspace-mounts-help">
-            Expose existing server directories to sandboxed tools. Each directory gets a memorable path under <code>/mounts</code>.
-          </p>
-          {mounts.length === 0 ? (
-            <div className="workspace-mounts-empty">No additional directories mounted.</div>
-          ) : (
-            <div className="workspace-mounts-list">
-              {mounts.map((mount, index) => {
-                const mountLabel = mount.name.length === 0
-                  ? `Mount ${String(index + 1)}`
-                  : workspaceMountGuestPath(mount.name);
-                const nameHelpId = `${formId}-mount-name-help-${String(index)}`;
-                return (
-                  <div className="workspace-mount-row" key={index}>
-                    <div className="workspace-mount-row-heading">
-                      <div>
-                        <span className="workspace-mount-number">Mount {String(index + 1)}</span>
-                        <code>{mountLabel}</code>
-                      </div>
-                      <button
-                        type="button"
-                        className="workspace-mount-remove"
-                        aria-label={`Remove ${mountLabel}`}
-                        onClick={() => setMounts((current) => current.filter((_, itemIndex) => itemIndex !== index))}
-                      >
-                        Remove
-                      </button>
-                    </div>
-                    <div className="workspace-mount-fields">
-                      <div className="workspace-mount-field workspace-mount-source-field">
-                        <label htmlFor={`${formId}-mount-source-${String(index)}`}>Server directory</label>
+            {selectedSet === undefined ? (
+              <p className="callout warn" role="status">
+                The stored destination policy “{networkPolicySetId}” is unavailable. Select a replacement or switch to Isolated.
+              </p>
+            ) : (
+              <dl className="fact-grid destination-policy-disclosure">
+                <div>
+                  <dt>Allowed domains</dt>
+                  <dd>{selectedSet.allowedDomainPatterns.map((pattern) => <code key={pattern}>{pattern}</code>)}</dd>
+                </div>
+                <div>
+                  <dt>Allowed TCP ports</dt>
+                  <dd>{selectedSet.allowedPorts.join(", ") || "None"}</dd>
+                </div>
+              </dl>
+            )}
+          </section>
+        )}
+
+        {sandboxNetworkRelevant && (
+          <fieldset
+            className="field-group workspace-mounts-control"
+            disabled={submitting || securityControlsLocked}
+            aria-describedby={validationError?.field === "mounts" ? errorId : undefined}
+          >
+            <legend>Additional filesystem mounts</legend>
+            <p className="field-help">
+              Expose existing server directories to sandboxed tools. Each directory gets a memorable path under <code>/mounts</code>.
+            </p>
+            {mounts.length === 0 ? (
+              <div className="workspace-mounts-empty">No additional directories mounted.</div>
+            ) : (
+              <div className="workspace-mounts-list">
+                <div className="workspace-mount-columns" aria-hidden="true">
+                  <span>#</span>
+                  <span>Server directory</span>
+                  <span>Mount point name</span>
+                  <span>Access</span>
+                  <span />
+                </div>
+                {mounts.map((mount, index) => {
+                  const mountLabel = mount.name.length === 0
+                    ? `Mount ${String(index + 1)}`
+                    : workspaceMountGuestPath(mount.name);
+                  return (
+                    <div className="workspace-mount-row" key={index}>
+                      <span className="workspace-mount-number">{String(index + 1)}</span>
+                      <div className="workspace-mount-source">
+                        <label className="visually-hidden" htmlFor={`${formId}-mount-source-${String(index)}`}>Server directory</label>
                         <input
                           id={`${formId}-mount-source-${String(index)}`}
                           value={mount.source}
@@ -416,8 +429,8 @@ export function WorkspaceForm({
                           }}
                         />
                       </div>
-                      <div className="workspace-mount-field workspace-mount-name-field">
-                        <label htmlFor={`${formId}-mount-name-${String(index)}`}>Mount point name</label>
+                      <div className="workspace-mount-name">
+                        <label className="visually-hidden" htmlFor={`${formId}-mount-name-${String(index)}`}>Mount point name</label>
                         <div className="workspace-mount-name-input">
                           <span aria-hidden="true">/mounts/</span>
                           <input
@@ -426,7 +439,7 @@ export function WorkspaceForm({
                             spellCheck={false}
                             autoComplete="off"
                             placeholder="shared-data"
-                            aria-describedby={nameHelpId}
+                            aria-describedby={mountNameHelpId}
                             onChange={(event) => {
                               const name = event.target.value;
                               setMounts((current) => current.map((item, itemIndex) =>
@@ -436,12 +449,9 @@ export function WorkspaceForm({
                             }}
                           />
                         </div>
-                        <span className="workspace-mount-name-help" id={nameHelpId}>
-                          Lowercase letters and numbers; internal hyphens or underscores are allowed.
-                        </span>
                       </div>
-                      <div className="workspace-mount-field workspace-mount-access-field">
-                        <label htmlFor={`${formId}-mount-access-${String(index)}`}>Access</label>
+                      <div className="workspace-mount-access">
+                        <label className="visually-hidden" htmlFor={`${formId}-mount-access-${String(index)}`}>Access</label>
                         <select
                           id={`${formId}-mount-access-${String(index)}`}
                           value={mount.access}
@@ -457,157 +467,171 @@ export function WorkspaceForm({
                           <option value="read-write">Read-write</option>
                         </select>
                       </div>
+                      <button
+                        type="button"
+                        className="icon-only workspace-mount-remove"
+                        aria-label={`Remove ${mountLabel}`}
+                        title="Remove mount"
+                        onClick={() => setMounts((current) => current.filter((_, itemIndex) => itemIndex !== index))}
+                      >
+                        <span aria-hidden="true">×</span>
+                      </button>
+                      <code className="workspace-mount-path">{mountLabel}</code>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
+            )}
+            <div className="workspace-mounts-toolbar">
+              <button
+                type="button"
+                className="btn workspace-mount-add"
+                disabled={submitting || securityControlsLocked || mounts.length >= MAX_WORKSPACE_MOUNTS}
+                onClick={() => setMounts((current) => [...current, {
+                  name: "",
+                  source: "",
+                  access: "read-only",
+                }])}
+              >
+                <Icon name="plus" size={13} /> Add mount
+              </button>
+              <span>{String(mounts.length)} of {String(MAX_WORKSPACE_MOUNTS)} configured</span>
+            </div>
+            {mounts.length > 0 && (
+              <p className="field-help workspace-mount-name-help" id={mountNameHelpId}>
+                Mount point names: lowercase letters and numbers; internal hyphens or underscores are allowed.
+              </p>
+            )}
+            {mounts.some(({ access }) => access === "read-write") && (
+              <p className="callout warn workspace-mount-warning">
+                Read-write mounts let sandboxed tools modify files outside the workspace.
+              </p>
+            )}
+          </fieldset>
+        )}
+
+        <fieldset
+          className="field-group workspace-http-tools-control"
+          disabled={submitting || securityControlsLocked}
+          aria-describedby={httpToolsHelpId}
+        >
+          <legend>Parent-owned HTTP tools</legend>
+          <p className="field-help" id={httpToolsHelpId}>
+            Calls run in the ChatWCA server outside workspace sandbox networking. Tool arguments may send content read from this workspace or its mounts to the fixed endpoint.
+          </p>
+          {publicHttpTools.length === 0 && unavailableHttpTools.length === 0 ? (
+            <div className="workspace-option-empty">No HTTP tools configured.</div>
+          ) : (
+            <div className="workspace-option-list">
+              {publicHttpTools.map((tool) => (
+                <label className="check-row workspace-option" key={tool.name}>
+                  <input
+                    type="checkbox"
+                    checked={enabledHttpTools.includes(tool.name)}
+                    onChange={(event) => {
+                      setEnabledHttpTools((current) => event.target.checked
+                        ? [...current, tool.name]
+                        : current.filter((name) => name !== tool.name));
+                      setValidationError(null);
+                    }}
+                  />
+                  <span className="workspace-option-text">
+                    <strong>{tool.label}</strong>
+                    <small>{tool.description}</small>
+                    <code>{tool.method} {tool.url}</code>
+                  </span>
+                </label>
+              ))}
+              {unavailableHttpTools.map((name) => (
+                <label className="check-row workspace-option is-unavailable" key={name}>
+                  <input
+                    type="checkbox"
+                    checked
+                    onChange={() => {
+                      setEnabledHttpTools((current) => current.filter((item) => item !== name));
+                      setValidationError(null);
+                    }}
+                  />
+                  <span className="workspace-option-text">
+                    <strong>{name} — unavailable</strong>
+                    <small>This stored selection has no definition in the current server catalog. Uncheck it to remove the selection.</small>
+                  </span>
+                </label>
+              ))}
             </div>
           )}
-          <div className="workspace-mounts-toolbar">
-            <button
-              type="button"
-              className="workspace-mount-add"
-              disabled={submitting || securityControlsLocked || mounts.length >= MAX_WORKSPACE_MOUNTS}
-              onClick={() => setMounts((current) => [...current, {
-                name: "",
-                source: "",
-                access: "read-only",
-              }])}
-            >
-              <span aria-hidden="true">＋</span> Add mount
-            </button>
-            <span>{String(mounts.length)} of {String(MAX_WORKSPACE_MOUNTS)} configured</span>
-          </div>
-          {mounts.some(({ access }) => access === "read-write") && (
-            <p className="workspace-form-warning workspace-mount-warning">
-              Read-write mounts let sandboxed tools modify files outside the workspace.
-            </p>
+          {securityControlsLocked && (
+            <p className="callout warn">Close this workspace’s live conversations before changing HTTP tool access.</p>
           )}
         </fieldset>
-      )}
-      <fieldset
-        className="workspace-http-tools-control"
-        disabled={submitting || securityControlsLocked}
-        aria-describedby={httpToolsHelpId}
-      >
-        <legend>Parent-owned HTTP tools</legend>
-        <p className="workspace-form-help" id={httpToolsHelpId}>
-          Calls run in the ChatWCA server outside workspace sandbox networking. Tool arguments may send content read from this workspace or its mounts to the fixed endpoint.
-        </p>
-        {publicHttpTools.length === 0 && unavailableHttpTools.length === 0 ? (
-          <div className="workspace-http-tools-empty">No HTTP tools configured.</div>
-        ) : (
-          <div className="workspace-http-tools-list">
-            {publicHttpTools.map((tool) => (
-              <label className="workspace-http-tool-option" key={tool.name}>
-                <input
-                  type="checkbox"
-                  checked={enabledHttpTools.includes(tool.name)}
-                  onChange={(event) => {
-                    setEnabledHttpTools((current) => event.target.checked
-                      ? [...current, tool.name]
-                      : current.filter((name) => name !== tool.name));
-                    setValidationError(null);
-                  }}
-                />
-                <span>
-                  <strong>{tool.label}</strong>
-                  <small>{tool.description}</small>
-                  <code>{tool.method} {tool.url}</code>
-                </span>
-              </label>
-            ))}
-            {unavailableHttpTools.map((name) => (
-              <label className="workspace-http-tool-option is-unavailable" key={name}>
-                <input
-                  type="checkbox"
-                  checked
-                  onChange={() => {
-                    setEnabledHttpTools((current) => current.filter((item) => item !== name));
-                    setValidationError(null);
-                  }}
-                />
-                <span>
-                  <strong>{name} — unavailable</strong>
-                  <small>This stored selection has no definition in the current server catalog. Uncheck it to remove the selection.</small>
-                </span>
-              </label>
-            ))}
+
+        <fieldset
+          className="field-group workspace-conversation-tools-control"
+          disabled={submitting || securityControlsLocked}
+          aria-describedby={historyHelpId}
+        >
+          <legend>Conversation history</legend>
+          <p className="field-help" id={historyHelpId}>{CONVERSATION_HISTORY_DISCLOSURE}</p>
+          <div className="workspace-option-list">
+            <label className={`check-row workspace-option${historySelectable ? "" : " is-unavailable"}`}>
+              <input
+                type="checkbox"
+                aria-label="Enable conversation history"
+                checked={conversationToolsEnabled}
+                disabled={!historySelectable && !conversationToolsEnabled}
+                onChange={(event) => setConversationToolsEnabled(event.target.checked)}
+              />
+              <span className="workspace-option-text">
+                <strong>Enable conversation history{historySelectable ? "" : " — unavailable"}</strong>
+                <small><code>conversation_search</code> and <code>conversation_read</code></small>
+              </span>
+            </label>
           </div>
+          <p className="field-help" role="status">{conversationHistoryAvailability(publicSearchConfig)}</p>
+          {!historySelectable && conversationToolsEnabled && (
+            <p className="field-help">Uncheck to remove the stored selection. It cannot be enabled while search is unavailable.</p>
+          )}
+          {securityControlsLocked && (
+            <p className="callout warn">Close this workspace’s live conversations before changing conversation history access.</p>
+          )}
+        </fieldset>
+
+        {editing && initialValues !== undefined && (
+          <dl className="fact-grid workspace-profile-summary">
+            <div><dt>Stored profile</dt><dd>{securityProfileLabel(initialValues.securityProfile)}</dd></div>
+            <div><dt>Effective profile</dt><dd>{initialValues.effectiveSecurityProfile === null ? "None — policy blocked" : securityProfileLabel(initialValues.effectiveSecurityProfile)}</dd></div>
+            <div><dt>Stored network type</dt><dd>{networkPolicyLabel(initialValues.networkPolicy)}</dd></div>
+            <div><dt>Effective network type</dt><dd>{initialValues.effectiveNetworkPolicy === null ? "None" : networkPolicyLabel(initialValues.effectiveNetworkPolicy)}</dd></div>
+            <div><dt>Stored destination policy</dt><dd>{setLabel(storedSet, initialValues.networkPolicySetId)}</dd></div>
+            <div><dt>Effective destination policy</dt><dd>{initialValues.effectiveNetworkPolicySetId === null ? "None" : setLabel(publicManagedEgressConfig.policySets.find(({ id }) => id === initialValues.effectiveNetworkPolicySetId), initialValues.effectiveNetworkPolicySetId)}</dd></div>
+            <div className="is-wide"><dt>Network policy issue</dt><dd>{networkPolicyIssueText(initialValues.networkPolicyIssue)}</dd></div>
+            <div><dt>Stored HTTP tools</dt><dd>{initialValues.enabledHttpTools?.join(", ") || "None"}</dd></div>
+            <div><dt>Effective HTTP tools</dt><dd>{initialValues.effectiveHttpTools?.join(", ") || "None"}</dd></div>
+            <div><dt>Stored conversation history</dt><dd>{initialValues.conversationToolsEnabled ? "Enabled" : "Disabled"}</dd></div>
+            <div><dt>Effective conversation tools</dt><dd>{initialValues.effectiveConversationTools?.join(", ") || "None"}</dd></div>
+          </dl>
         )}
-        {securityControlsLocked && (
-          <p className="workspace-form-warning">Close this workspace’s live conversations before changing HTTP tool access.</p>
+        {!editing && (
+          <label className="check-row workspace-storage-option" htmlFor={`${formId}-storage`}>
+            <input
+              id={`${formId}-storage`}
+              type="checkbox"
+              checked={sessionStorage === "workspace"}
+              disabled={submitting}
+              aria-describedby={sharedErrorDescription}
+              onChange={(event) => setSessionStorage(event.target.checked ? "workspace" : "pi-default")}
+            />
+            <span>Store sessions in this workspace</span>
+          </label>
         )}
-      </fieldset>
-      <fieldset
-        className="workspace-conversation-tools-control"
-        disabled={submitting || securityControlsLocked}
-        aria-describedby={historyHelpId}
-      >
-        <legend>Conversation history</legend>
-        <p className="workspace-form-help" id={historyHelpId}>{CONVERSATION_HISTORY_DISCLOSURE}</p>
-        <label className={`workspace-http-tool-option${historySelectable ? "" : " is-unavailable"}`}>
-          <input
-            type="checkbox"
-            aria-label="Enable conversation history"
-            checked={conversationToolsEnabled}
-            disabled={!historySelectable && !conversationToolsEnabled}
-            onChange={(event) => setConversationToolsEnabled(event.target.checked)}
-          />
-          <span>
-            <strong>Enable conversation history{historySelectable ? "" : " — unavailable"}</strong>
-            <small><code>conversation_search</code> and <code>conversation_read</code></small>
-          </span>
-        </label>
-        <p className="workspace-form-help" role="status">{conversationHistoryAvailability(publicSearchConfig)}</p>
-        {!historySelectable && conversationToolsEnabled && (
-          <p className="workspace-form-help">Uncheck to remove the stored selection. It cannot be enabled while search is unavailable.</p>
-        )}
-        {securityControlsLocked && (
-          <p className="workspace-form-warning">Close this workspace’s live conversations before changing conversation history access.</p>
-        )}
-      </fieldset>
-      {editing && initialValues !== undefined && (
-        <dl className="workspace-profile-summary">
-          <div><dt>Stored profile</dt><dd>{securityProfileLabel(initialValues.securityProfile)}</dd></div>
-          <div><dt>Effective profile</dt><dd>{initialValues.effectiveSecurityProfile === null ? "None — policy blocked" : securityProfileLabel(initialValues.effectiveSecurityProfile)}</dd></div>
-          <div><dt>Stored network type</dt><dd>{networkPolicyLabel(initialValues.networkPolicy)}</dd></div>
-          <div><dt>Effective network type</dt><dd>{initialValues.effectiveNetworkPolicy === null ? "None" : networkPolicyLabel(initialValues.effectiveNetworkPolicy)}</dd></div>
-          <div><dt>Stored destination policy</dt><dd>{setLabel(storedSet, initialValues.networkPolicySetId)}</dd></div>
-          <div><dt>Effective destination policy</dt><dd>{initialValues.effectiveNetworkPolicySetId === null ? "None" : setLabel(publicManagedEgressConfig.policySets.find(({ id }) => id === initialValues.effectiveNetworkPolicySetId), initialValues.effectiveNetworkPolicySetId)}</dd></div>
-          <div className="workspace-profile-summary-wide"><dt>Network policy issue</dt><dd>{networkPolicyIssueText(initialValues.networkPolicyIssue)}</dd></div>
-          <div><dt>Stored HTTP tools</dt><dd>{initialValues.enabledHttpTools?.join(", ") || "None"}</dd></div>
-          <div><dt>Effective HTTP tools</dt><dd>{initialValues.effectiveHttpTools?.join(", ") || "None"}</dd></div>
-          <div><dt>Stored conversation history</dt><dd>{initialValues.conversationToolsEnabled ? "Enabled" : "Disabled"}</dd></div>
-          <div><dt>Effective conversation tools</dt><dd>{initialValues.effectiveConversationTools?.join(", ") || "None"}</dd></div>
-        </dl>
-      )}
-      {publicSandboxConfig.mode === "required" && (
-        <p className="workspace-form-help">The server requires Workspace sandbox for every runtime.</p>
-      )}
-      {publicSandboxConfig.mode === "disabled" && initialValues?.securityProfile === "workspace-sandboxed" && (
-        <p className="workspace-form-warning">Sandboxing is disabled. Saving changes the stored profile to Unrestricted after confirmation.</p>
-      )}
-      {!editing && (
-        <label className="workspace-storage-option" htmlFor={`${formId}-storage`}>
-          <input
-            id={`${formId}-storage`}
-            type="checkbox"
-            checked={sessionStorage === "workspace"}
-            disabled={submitting}
-            aria-describedby={sharedErrorDescription}
-            onChange={(event) => setSessionStorage(event.target.checked ? "workspace" : "pi-default")}
-          />
-          <span>Store sessions in this workspace</span>
-        </label>
-      )}
-      {visibleError !== null && <p className="form-error" id={errorId} role="alert">{visibleError}</p>}
-      <div className="form-actions">
-        <button type="button" disabled={submitting} onClick={onCancel}>Cancel</button>
-        <button className="primary-button" type="submit" disabled={submitting}>
+      </div>
+      {visibleError !== null && <p className="error-box workspace-form-error" id={errorId} role="alert">{visibleError}</p>}
+      <footer className="modal-actions">
+        <button className="btn" type="button" disabled={submitting} onClick={onCancel}>Cancel</button>
+        <button className="btn primary" type="submit" disabled={submitting}>
           {submitting ? (editing ? "Saving…" : "Adding…") : (editing ? "Save changes" : "Add workspace")}
         </button>
-      </div>
+      </footer>
     </form>
   );
 }

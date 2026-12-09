@@ -1,3 +1,4 @@
+import * as React from "react";
 import { Value } from "@sinclair/typebox/value";
 import { useEffect, useState } from "react";
 import { AccountDirectoryResponseSchema, type AccountSummary } from "../../../shared/auth.js";
@@ -41,15 +42,21 @@ export function MembershipEditor({ client, workspace }: { readonly client: ChatS
     } finally { setPending(false); }
   }
   return <details className="membership-editor"><summary>Workspace members</summary>
-    <p>Administrators already have access. Select configured user accounts; saving replaces all memberships atomically.</p>
-    {!canAdd && <p>{workspace.securityProfile === "unrestricted" ? "Unrestricted workspaces cannot have user members. Select a usable workspace sandbox before assigning users." : "Sandbox access is unavailable. Existing members can be removed, but new grants cannot be added."}</p>}
-    {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
-    <form onSubmit={(event) => { event.preventDefault(); void save(selected); }}>
-      <fieldset disabled={pending || !loaded}><legend>Configured users</legend>{accounts.map((account) => <label key={account.id}>
-        <input type="checkbox" checked={selected.includes(account.id)} disabled={!canAdd && !original.includes(account.id)} onChange={(event) => setSelected(event.target.checked ? [...selected, account.id] : selected.filter((id) => id !== account.id))} />{account.username}
-      </label>)}</fieldset>
-      <button type="submit" disabled={pending || !loaded}>{pending ? "Loading…" : "Save members"}</button>
-      <button type="button" disabled={pending || !loaded} onClick={() => void save([])}>Remove all members</button>
-    </form>
+    <div className="membership-editor-body">
+      <p className="field-help">Administrators already have access. Select configured user accounts; saving replaces all memberships atomically.</p>
+      {!canAdd && <p className="callout warn">{workspace.securityProfile === "unrestricted" ? "Unrestricted workspaces cannot have user members. Select a usable workspace sandbox before assigning users." : "Sandbox access is unavailable. Existing members can be removed, but new grants cannot be added."}</p>}
+      {error && <p className="error-box" role="alert">{error}</p>}{notice && <p className="callout" role="status">{notice}</p>}
+      <form onSubmit={(event) => { event.preventDefault(); void save(selected); }}>
+        <fieldset className="field-group" disabled={pending || !loaded}><legend>Configured users</legend>
+          {accounts.map((account) => <label className="check-row" key={account.id}>
+            <input type="checkbox" checked={selected.includes(account.id)} disabled={!canAdd && !original.includes(account.id)} onChange={(event) => setSelected(event.target.checked ? [...selected, account.id] : selected.filter((id) => id !== account.id))} />{account.username}
+          </label>)}
+        </fieldset>
+        <div className="form-actions">
+          <button className="btn primary" type="submit" disabled={pending || !loaded}>{pending ? "Loading…" : "Save members"}</button>
+          <button className="btn danger" type="button" disabled={pending || !loaded} onClick={() => void save([])}>Remove all members</button>
+        </div>
+      </form>
+    </div>
   </details>;
 }

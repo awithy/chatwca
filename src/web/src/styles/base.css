@@ -215,6 +215,38 @@ kbd {
   font-variant-numeric: tabular-nums;
 }
 
+/* Messages and loading */
+.page-error,
+.form-error {
+  margin: 0;
+  color: var(--red);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* A boxed error, as in Issues' `.error`. */
+.error-box {
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--red-border);
+  border-radius: 7px;
+  color: var(--red);
+  background: var(--red-subtle);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.loading-spinner {
+  display: inline-block;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--input-border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
 /* Icons, status rings and avatars (components/ui) */
 svg.icon {
   flex: none;

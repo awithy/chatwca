@@ -8,6 +8,21 @@ import re
 import sys
 
 
+def split_selectors(text):
+    """Split a selector list on top-level commas (not those inside :not(), :is() and so on)."""
+    parts, depth, start = [], 0, 0
+    for i, c in enumerate(text):
+        if c in "([":
+            depth += 1
+        elif c in ")]":
+            depth -= 1
+        elif c == "," and depth == 0:
+            parts.append(text[start:i])
+            start = i + 1
+    parts.append(text[start:])
+    return parts
+
+
 def split_blocks(text):
     """Yield (prelude, body, raw) for top-level blocks, and (None, None, raw) for interstitial text."""
     i = 0
@@ -64,7 +79,7 @@ def prune(text, patterns):
         if stripped.startswith("@"):
             pieces.append(raw)
             continue
-        selectors = [s.strip() for s in stripped.split(",")]
+        selectors = [s.strip() for s in split_selectors(stripped)]
         kept = [s for s in selectors if not any(re.search(p, s) for p in patterns)]
         if not kept:
             pieces.append("")

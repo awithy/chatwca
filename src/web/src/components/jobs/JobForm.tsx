@@ -1,3 +1,4 @@
+import * as React from "react";
 import { useId, useMemo, useRef, useState, type FormEvent } from "react";
 
 import {
@@ -123,30 +124,36 @@ export function JobForm({ job, workspaces, config, managedEgressConfig, submitti
   }
 
   return (
-    <form className="job-form" aria-label={editing ? "Edit job" : "Create job"} aria-describedby={validationError !== null || error !== null ? errorId : undefined} onSubmit={(event) => void submit(event)}>
+    <form className="job-form modal-frame" aria-label={editing ? "Edit job" : "Create job"} aria-describedby={validationError !== null || error !== null ? errorId : undefined} onSubmit={(event) => void submit(event)}>
       <header className="modal-header">
-        <div><p className="eyebrow">Scheduled automation</p><h2 id={titleId}>{editing ? "Edit job" : "Create job"}</h2></div>
-        <button type="button" className="icon-button" aria-label="Close job editor" disabled={submitting} onClick={onCancel}>×</button>
+        <h2 id={titleId}>{editing ? "Edit job" : "Create job"}</h2>
+        <button type="button" className="icon-only" aria-label="Close job editor" disabled={submitting} onClick={onCancel}>×</button>
       </header>
-      <div className="job-form-body">
-        {(validationError ?? error) !== null && <p id={errorId} className="form-error" role="alert">{validationError ?? error}</p>}
-        <label htmlFor={`${id}-name`}>Name</label>
-        <input ref={nameRef} data-initial-focus id={`${id}-name`} value={name} maxLength={JOB_NAME_MAX_LENGTH} disabled={submitting} onChange={(event) => { setName(event.target.value); setValidationError(null); }} />
-        <label htmlFor={`${id}-workspace`}>Workspace</label>
-        <select id={`${id}-workspace`} value={workspaceId} disabled={submitting} onChange={(event) => { setWorkspaceId(event.target.value); setAcknowledged(false); }}>
-          {workspaces.map((item) => <option key={item.id} value={item.id}>{item.name}{!item.available ? " — unavailable" : !item.usable ? " — blocked" : ""}</option>)}
-        </select>
+      <div className="modal-body">
+        {(validationError ?? error) !== null && <p id={errorId} className="error-box job-form-error" role="alert">{validationError ?? error}</p>}
+        <div className="field">
+          <label htmlFor={`${id}-name`}>Name</label>
+          <input ref={nameRef} data-initial-focus id={`${id}-name`} value={name} maxLength={JOB_NAME_MAX_LENGTH} disabled={submitting} onChange={(event) => { setName(event.target.value); setValidationError(null); }} />
+        </div>
+        <div className="field">
+          <label htmlFor={`${id}-workspace`}>Workspace</label>
+          <select id={`${id}-workspace`} value={workspaceId} disabled={submitting} onChange={(event) => { setWorkspaceId(event.target.value); setAcknowledged(false); }}>
+            {workspaces.map((item) => <option key={item.id} value={item.id}>{item.name}{!item.available ? " — unavailable" : !item.usable ? " — blocked" : ""}</option>)}
+          </select>
+        </div>
         {workspace !== undefined && (
-          <dl className="job-policy-summary" aria-label="Effective workspace policy">
+          <dl className="fact-grid job-policy-summary" aria-label="Effective workspace policy">
             <div><dt>Availability</dt><dd>{workspace.available ? workspace.usable ? "Usable" : "Blocked by policy" : "Directory unavailable"}</dd></div>
             <div><dt>Security</dt><dd>{effective === null || effective === undefined ? "Unavailable" : securityProfileLabel(effective)}</dd></div>
             <div><dt>Network</dt><dd>{workspace.effectiveNetworkPolicy === null ? "Host network (unrestricted profile)" : networkPolicyLabel(workspace.effectiveNetworkPolicy)}</dd></div>
             <div><dt>Destination policy</dt><dd>{destinationSet === undefined ? workspace.effectiveNetworkPolicySetId ?? "Not applicable" : `${destinationSet.label} · ${destinationSet.allowedDomainPatterns.join(", ")} · ports ${destinationSet.allowedPorts.join(", ")}`}</dd></div>
           </dl>
         )}
-        <label htmlFor={`${id}-prompt`}>Saved prompt</label>
-        <textarea id={`${id}-prompt`} rows={3} value={prompt} maxLength={JOB_PROMPT_MAX_LENGTH} disabled={submitting} onChange={(event) => setPrompt(event.target.value)} />
-        <fieldset className="schedule-fields"><legend>Schedule</legend>
+        <div className="field">
+          <label htmlFor={`${id}-prompt`}>Saved prompt</label>
+          <textarea id={`${id}-prompt`} rows={3} value={prompt} maxLength={JOB_PROMPT_MAX_LENGTH} disabled={submitting} onChange={(event) => setPrompt(event.target.value)} />
+        </div>
+        <fieldset className="field-group schedule-fields"><legend>Schedule</legend>
           <div className="segmented-control" role="group" aria-label="Schedule type">
             <button type="button" aria-pressed={scheduleKind === "interval"} disabled={submitting} onClick={() => {
               const value = Number(intervalMinutes);
@@ -159,24 +166,24 @@ export function JobForm({ job, workspaces, config, managedEgressConfig, submitti
               setScheduleKind("daily");
             }}>Daily</button>
           </div>
-          {scheduleKind === "interval" ? <>
+          {scheduleKind === "interval" ? <div className="field schedule-field">
             <label htmlFor={`${id}-interval`}>Interval minutes</label>
             <input id={`${id}-interval`} type="number" min={JOB_INTERVAL_MINUTES_MIN} max={JOB_INTERVAL_MINUTES_MAX} value={intervalMinutes} disabled={submitting} onChange={(event) => setIntervalMinutes(event.target.value)} />
-          </> : <div className="daily-fields">
-            <div><label htmlFor={`${id}-time`}>Local time</label><input id={`${id}-time`} type="time" step="60" value={localTime} disabled={submitting} onChange={(event) => setLocalTime(event.target.value)} /></div>
-            <div><label htmlFor={`${id}-zone`}>Timezone</label><select id={`${id}-zone`} value={timeZone} disabled={submitting} onChange={(event) => setTimeZone(event.target.value)}>{zoneOptions.map((zone) => <option key={zone} value={zone}>{zone}</option>)}</select></div>
+          </div> : <div className="daily-fields">
+            <div className="field schedule-field"><label htmlFor={`${id}-time`}>Local time</label><input id={`${id}-time`} type="time" step="60" value={localTime} disabled={submitting} onChange={(event) => setLocalTime(event.target.value)} /></div>
+            <div className="field schedule-field"><label htmlFor={`${id}-zone`}>Timezone</label><select id={`${id}-zone`} value={timeZone} disabled={submitting} onChange={(event) => setTimeZone(event.target.value)}>{zoneOptions.map((zone) => <option key={zone} value={zone}>{zone}</option>)}</select></div>
           </div>}
         </fieldset>
-        <fieldset className="hook-fields" disabled={submitting}><legend>Trusted host hooks (optional)</legend>
-          {!config.hooksAvailable ? <p>Hooks are disabled by the administrator.</p> : <p>Accepted roots: {config.scriptRoots.join(", ")}</p>}
-          <label htmlFor={`${id}-pre`}>Pre-run script</label><input id={`${id}-pre`} value={preRunScript} maxLength={JOB_SCRIPT_PATH_MAX_LENGTH} placeholder="/absolute/path/script.sh" spellCheck={false} onChange={(event) => { setPreRunScript(event.target.value); setAcknowledged(false); }} />
-          <label htmlFor={`${id}-post`}>Post-run script</label><input id={`${id}-post`} value={postRunScript} maxLength={JOB_SCRIPT_PATH_MAX_LENGTH} placeholder="/absolute/path/script.sh" spellCheck={false} onChange={(event) => { setPostRunScript(event.target.value); setAcknowledged(false); }} />
-          {(hooksPresent || hooksChanged) && <div className="job-disclosure"><strong>Host authority</strong><p>{config.hostAuthorityWarning}</p>{hooksChanged && <label className="checkbox-row"><input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} /> I understand and trust this hook configuration.</label>}</div>}
+        <fieldset className="field-group hook-fields" disabled={submitting}><legend>Trusted host hooks (optional)</legend>
+          {!config.hooksAvailable ? <p className="field-help">Hooks are disabled by the administrator.</p> : <p className="field-help">Accepted roots: {config.scriptRoots.join(", ")}</p>}
+          <div className="field"><label htmlFor={`${id}-pre`}>Pre-run script</label><input id={`${id}-pre`} value={preRunScript} maxLength={JOB_SCRIPT_PATH_MAX_LENGTH} placeholder="/absolute/path/script.sh" spellCheck={false} onChange={(event) => { setPreRunScript(event.target.value); setAcknowledged(false); }} /></div>
+          <div className="field"><label htmlFor={`${id}-post`}>Post-run script</label><input id={`${id}-post`} value={postRunScript} maxLength={JOB_SCRIPT_PATH_MAX_LENGTH} placeholder="/absolute/path/script.sh" spellCheck={false} onChange={(event) => { setPostRunScript(event.target.value); setAcknowledged(false); }} /></div>
+          {(hooksPresent || hooksChanged) && <div className="callout warn job-disclosure"><strong>Host authority</strong><p>{config.hostAuthorityWarning}</p>{hooksChanged && <label className="check-row"><input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} /> I understand and trust this hook configuration.</label>}</div>}
         </fieldset>
-        <div className="job-disclosure unattended"><strong>Unattended usage</strong><p>{config.unattendedUsageWarning}</p></div>
-        <label className="checkbox-row"><input type="checkbox" checked={enabled} disabled={submitting} onChange={(event) => setEnabled(event.target.checked)} /> Enabled (will run without a connected browser)</label>
+        <div className="callout job-disclosure"><strong>Unattended usage</strong><p>{config.unattendedUsageWarning}</p></div>
+        <label className="check-row job-enabled-row"><input type="checkbox" checked={enabled} disabled={submitting} onChange={(event) => setEnabled(event.target.checked)} /> Enabled (will run without a connected browser)</label>
       </div>
-      <footer className="modal-actions"><button type="button" className="secondary-button" disabled={submitting} onClick={onCancel}>Cancel</button><button type="submit" className="primary-button" disabled={submitting || workspaces.length === 0}>{submitting ? "Saving…" : editing ? "Save changes" : "Create job"}</button></footer>
+      <footer className="modal-actions"><button type="button" className="btn" disabled={submitting} onClick={onCancel}>Cancel</button><button type="submit" className="btn primary" disabled={submitting || workspaces.length === 0}>{submitting ? "Saving…" : editing ? "Save changes" : "Create job"}</button></footer>
     </form>
   );
 }

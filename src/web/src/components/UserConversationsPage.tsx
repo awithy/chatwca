@@ -241,7 +241,7 @@ function UserConversationMain({ client, chat, config, error, controller }: {
 
       {workspace === undefined ? (
         <section className="welcome-panel">
-          <p className="eyebrow">Shared workspaces</p>
+          <span className="empty-icon" aria-hidden="true"><Icon name="chat" /></span>
           <h1>{chat.userWorkspaces.length === 0 ? "Nothing to show yet" : "Select a workspace"}</h1>
           <p>
             {chat.userWorkspaces.length === 0
@@ -249,7 +249,7 @@ function UserConversationMain({ client, chat, config, error, controller }: {
               : "Select an assigned workspace."}
           </p>
           {chat.userWorkspaces.length > 0 && (
-            <button className="primary-button welcome-create" type="button" onClick={(event) => openSidebar(event.currentTarget)}>
+            <button className="btn primary welcome-create" type="button" onClick={(event) => openSidebar(event.currentTarget)}>
               Choose a workspace
             </button>
           )}

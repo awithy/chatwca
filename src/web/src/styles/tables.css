@@ -1,0 +1,466 @@
+/*
+ * Issues table idioms shared by the Jobs and Global Search pages and the workspace
+ * conversation picker (design doc §6.8, §8, P8). Ported from Issues `issueTable.css`
+ * and `style.css`.
+ */
+
+/* Section page body: scrolls under the top bar; tables run edge to edge. */
+.page-scroll {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Page heading block under the top bar: h1, a one-line description and optional actions. */
+.page-intro {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 22px 20px 16px;
+}
+
+.page-intro h1 {
+  margin: 0 0 6px;
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.4px;
+}
+
+.page-intro p {
+  max-width: 64em;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.page-intro-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
+/* Filter bar above a table. */
+.filter-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 40px;
+  padding: 6px 20px;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px dashed var(--input-border);
+  border-radius: 6px;
+  color: var(--muted);
+  background: transparent;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.chip:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.chip.is-set {
+  border-style: solid;
+  color: var(--text);
+  background: var(--surface-raised);
+}
+
+select.chip {
+  padding-right: 4px;
+}
+
+select.chip:focus,
+.search-chip:focus-within {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+select.chip option {
+  color: var(--text);
+  background: var(--surface);
+}
+
+.search-chip {
+  cursor: text;
+}
+
+.search-chip > span {
+  color: var(--faint);
+}
+
+.search-chip input {
+  width: 180px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  color: var(--text);
+  background: transparent;
+  font-size: 12px;
+}
+
+.search-chip input::placeholder {
+  color: var(--faint);
+  opacity: 1;
+}
+
+.filter-meta {
+  margin-left: auto;
+  color: var(--faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Data table. Rows are separated by lines only; the header sticks to the scroll container. */
+.table-wrap {
+  overflow-x: auto;
+}
+
+/* The header only sticks when the wrapper isn't its own scroll container. */
+@media (min-width: 721px) {
+  .table-wrap:has(> .data-table) {
+    overflow: visible;
+  }
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  text-align: left;
+}
+
+.data-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 32px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+  color: var(--faint);
+  background: var(--background);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.data-table td,
+.data-table tbody th {
+  height: 38px;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--border);
+  font-weight: 400;
+  vertical-align: middle;
+}
+
+.data-table thead th:first-child,
+.data-table tbody > tr > :first-child {
+  padding-left: 20px;
+}
+
+.data-table thead th:last-child,
+.data-table tbody > tr > :last-child {
+  padding-right: 16px;
+}
+
+.data-table tbody tr:hover {
+  background: var(--surface-subtle);
+}
+
+.data-table tbody tr.is-selected {
+  background: var(--accent-subtle);
+  box-shadow: inset 2px 0 var(--accent);
+}
+
+/* Cell helpers. */
+.data-table .cell-shrink {
+  width: 1%;
+  white-space: nowrap;
+}
+
+/* Takes the remaining width and ellipsizes; put the text in `.cell-text`. */
+.data-table .cell-grow {
+  width: 100%;
+  max-width: 0;
+}
+
+.cell-text {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cell-meta {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cell-sub {
+  display: block;
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.cell-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.row-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+.row-actions .btn {
+  padding: 3px 7px;
+}
+
+/* Empty and loading states. */
+.empty-state {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 56px 24px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.empty-state h2,
+.empty-state h3 {
+  margin: 8px 0 0;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 550;
+}
+
+.empty-state p {
+  max-width: 40em;
+  margin: 0;
+  font-size: 12px;
+}
+
+.empty-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--faint);
+  background: var(--surface);
+}
+
+/* Workspace conversation picker (§6.8): `status ring · title · messages · updated`. */
+.workspace-conversation-picker {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.page-intro .workspace-picker-path {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.workspace-picker-notice {
+  margin: 0 20px 12px;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--amber) 25%, transparent);
+  border-radius: 7px;
+  color: var(--amber);
+  background: var(--amber-subtle);
+  font-size: 12px;
+}
+
+.workspace-picker-error {
+  margin: 0 20px 12px;
+}
+
+/* Rows are buttons (one per conversation) laid out on the table grid. */
+.workspace-picker-list-wrap {
+  --picker-columns: 16px minmax(0, 1fr) 72px 88px;
+}
+
+.workspace-picker-columns,
+.workspace-picker-row {
+  display: grid;
+  grid-template-columns: var(--picker-columns);
+  align-items: center;
+  column-gap: 12px;
+  padding: 0 16px 0 20px;
+}
+
+.workspace-picker-columns {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 32px;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  color: var(--faint);
+  background: var(--background);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.workspace-picker-columns .count {
+  margin-left: 4px;
+  font-size: 10px;
+}
+
+.workspace-picker-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.workspace-picker-row {
+  width: 100%;
+  min-height: 38px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  color: var(--text);
+  background: transparent;
+  font-size: 13px;
+  text-align: left;
+}
+
+.workspace-picker-row:hover:not(:disabled) {
+  background: var(--surface-subtle);
+}
+
+.workspace-picker-row:focus-visible {
+  outline-offset: -3px;
+}
+
+.workspace-picker-row:disabled {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.picker-status-cell {
+  display: flex;
+}
+
+.picker-title-cell {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.picker-title-cell strong {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.picker-messages-cell,
+.picker-updated-cell {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.workspace-picker-columns .picker-messages-cell,
+.workspace-picker-columns .picker-updated-cell {
+  color: inherit;
+  font-size: inherit;
+}
+
+.unavailable-label {
+  margin-left: 8px;
+  color: var(--red);
+  font-size: 11px;
+}
+
+@media (max-width: 720px) {
+  .page-intro {
+    padding: 16px 16px 12px;
+  }
+
+  .filter-bar {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+
+  .search-chip {
+    flex: 1;
+  }
+
+  .search-chip input {
+    width: 100%;
+  }
+
+  .filter-meta {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .data-table thead th {
+    position: static;
+  }
+
+  .data-table thead th:first-child,
+  .data-table tbody > tr > :first-child {
+    padding-left: 16px;
+  }
+
+  .workspace-picker-notice,
+  .workspace-picker-error {
+    margin-right: 16px;
+    margin-left: 16px;
+  }
+
+  .workspace-picker-list-wrap {
+    --picker-columns: 16px minmax(0, 1fr) 64px;
+  }
+
+  .workspace-picker-columns,
+  .workspace-picker-row {
+    padding-left: 16px;
+  }
+
+  .workspace-picker-columns {
+    position: static;
+  }
+
+  .picker-messages-cell {
+    display: none !important;
+  }
+}

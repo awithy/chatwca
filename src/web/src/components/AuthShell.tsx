@@ -52,20 +52,40 @@ export function AuthShell({ children }: { readonly children: (auth: Authenticate
     channel?.postMessage({ type: "logout" });
     try { await operation; } catch (cause) { setLogoutFailed(true); setError(cause instanceof Error ? cause.message : "Sign out failed."); }
   }
-  if (state.status === "checking") return <main className="auth-shell"><p role="status">Checking session…</p></main>;
-  if (state.status === "unavailable") return <main className="auth-shell"><h1>Unable to check your session</h1><p>No private data has been loaded.</p><button onClick={() => void browserAuth.check()}>Retry session check</button></main>;
+  if (state.status === "checking") return <LoginPage><p className="login-status" role="status"><span className="loading-spinner" aria-hidden="true" />Checking session…</p></LoginPage>;
+  if (state.status === "unavailable") return (
+    <LoginPage>
+      <h1>Unable to check your session</h1>
+      <p>No private data has been loaded.</p>
+      <button className="btn primary" type="button" onClick={() => void browserAuth.check()}>Retry session check</button>
+    </LoginPage>
+  );
   if (state.status !== "authenticated" || !state.session) return (
-    <main className="auth-shell"><h1>Sign in to ChatWCA</h1>
+    <LoginPage>
+      <h1>Sign in to ChatWCA</h1>
+      <p>Use your ChatWCA account to continue.</p>
       <form onSubmit={(event) => void login(event)}>
-        <label>Username<input name="username" autoComplete="username" required maxLength={64} value={username} onChange={(event) => setUsername(event.target.value)} /></label>
-        <label>Password<input name="password" type="password" autoComplete="current-password" required maxLength={1024} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
-        {error && <p role="alert">{error}</p>}
-        {logoutFailed && <button type="button" onClick={() => void logout()}>Retry sign out</button>}
-        <button type="submit" disabled={pending}>{pending ? "Signing in…" : "Sign in"}</button>
+        <label className="field">Username<input name="username" autoComplete="username" required maxLength={64} value={username} onChange={(event) => setUsername(event.target.value)} /></label>
+        <label className="field">Password<input name="password" type="password" autoComplete="current-password" required maxLength={1024} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+        {error && <p className="error-box" role="alert">{error}</p>}
+        <button className="btn primary" type="submit" disabled={pending}>{pending ? "Signing in…" : "Sign in"}</button>
+        {logoutFailed && <button className="btn" type="button" onClick={() => void logout()}>Retry sign out</button>}
       </form>
-    </main>
+    </LoginPage>
   );
   return <Fragment key={state.epoch}>
     {children({ session: state.session, signOut: () => void logout() })}
   </Fragment>;
+}
+
+/** Issues-style login card; also hosts the session check and its failure. */
+function LoginPage({ children }: { readonly children: ReactNode }) {
+  return (
+    <main className="login-page">
+      <section className="login-card">
+        <div className="login-brand"><span className="brand-mark" aria-hidden="true">W</span>ChatWCA</div>
+        {children}
+      </section>
+    </main>
+  );
 }

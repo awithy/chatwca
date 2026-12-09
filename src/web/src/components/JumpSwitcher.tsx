@@ -207,8 +207,6 @@ export function JumpSwitcher<S>({
                   index += 1;
                   const position = index;
                   const id = optionId(option);
-                  const labelId = `${id}-label`;
-                  const detailId = `${id}-detail`;
                   let leading: React.ReactNode;
                   let detail: React.ReactNode = null;
                   if (option.kind === "conversation") {
@@ -216,14 +214,13 @@ export function JumpSwitcher<S>({
                     const ring = conversationRingState(conversation.status, conversation.scheduledJob);
                     leading = <StatusRing state={ring} />;
                     detail = (
-                      <small id={detailId}>
+                      <small>
                         <span className="visually-hidden">{ringLabel(ring)} · </span>
                         {workspaceNames.get(conversation.workspaceId) ?? "Unknown workspace"} · {formatRelativeTime(conversation.modifiedAt, now)}
                       </small>
                     );
                   } else if (option.kind === "workspace") {
                     leading = <WorkspaceTile name={option.workspace.name} id={option.workspace.id} />;
-                    detail = <small id={detailId}>Workspace</small>;
                   } else if (option.kind === "section") {
                     leading = <Icon name={SECTION_ICONS[option.section] ?? "chat"} />;
                   } else {
@@ -236,14 +233,15 @@ export function JumpSwitcher<S>({
                       className={`jump-option jump-option-${option.kind}${position === active ? " is-active" : ""}`}
                       role="option"
                       aria-selected={position === active}
-                      aria-labelledby={labelId}
-                      aria-describedby={detail === null ? undefined : detailId}
                       onMouseDown={(event) => event.preventDefault()}
                       onMouseMove={() => { if (position !== active) setActiveIndex(position); }}
                       onClick={() => choose(option)}
                     >
                       {leading}
-                      <span className="jump-option-label" id={labelId}><Highlighted text={option.label} ranges={option.ranges} /></span>
+                      {/* Named by its content: the label, then any detail, so the name holds all visible text
+                          (WCAG 2.5.3 label in name); the leading ring or tile is aria-hidden. */}
+                      <span className="jump-option-label"><Highlighted text={option.label} ranges={option.ranges} /></span>
+                      {detail !== null && " "}
                       {detail}
                     </div>
                   );

@@ -1,17 +1,15 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
 const stylesDirectory = new URL("../../src/web/src/styles/", import.meta.url);
 const read = (url: URL): string => readFileSync(url, "utf8");
 const tokens = read(new URL("tokens.css", stylesDirectory));
-const legacyCss = read(new URL("../../src/web/src/app.css", import.meta.url));
-const styleSheets = new Map<string, string>([
-  ...readdirSync(stylesDirectory)
+const styleSheets = new Map<string, string>(
+  readdirSync(stylesDirectory)
     .filter((name) => name.endsWith(".css"))
     .map((name): [string, string] => [`styles/${name}`, read(new URL(name, stylesDirectory))]),
-  ["app.css", legacyCss],
-]);
+);
 const allCss = [...styleSheets.values()].join("\n");
 
 /** Resolves a token to an opaque #rrggbb, following var() aliases. */
@@ -25,6 +23,20 @@ function paletteColor(name: string, seen = new Set<string>()): string {
   if (alias?.[1] !== undefined) return paletteColor(alias[1], seen);
   if (!/^#[0-9a-fA-F]{6}$/.test(value)) throw new Error(`Token --${name} is not an opaque colour: ${value}`);
   return value;
+}
+
+/** Composites a translucent #rrggbbaa token over an opaque one. */
+function overlay(name: string, under: string): string {
+  const value = new RegExp(`--${name}:\\s*(#[0-9a-fA-F]{8});`).exec(tokens)?.[1];
+  if (value === undefined) throw new Error(`Token --${name} is not a translucent colour`);
+  const alpha = Number.parseInt(value.slice(7, 9), 16) / 255;
+  const base = paletteColor(under);
+  const channel = (offset: number): string => {
+    const top = Number.parseInt(value.slice(offset, offset + 2), 16);
+    const bottom = Number.parseInt(base.slice(offset, offset + 2), 16);
+    return Math.round((top * alpha) + (bottom * (1 - alpha))).toString(16).padStart(2, "0");
+  };
+  return `#${channel(1)}${channel(3)}${channel(5)}`;
 }
 
 function relativeLuminance(hex: string): number {
@@ -62,17 +74,18 @@ describe("dark-only web design system", () => {
     expectContrast("text", "surface-hover", 4.5);
     expectContrast("muted", "surface", 4.5);
     expectContrast("muted", "surface-raised", 4.5);
-    expectContrast("faint", "surface", 3);
+    expectContrast("faint", "surface-hover", 4.5);
+    // Selected rows sit on translucent --accent-subtle; their metadata uses --muted.
+    for (const surface of ["surface", "surface-raised"]) {
+      expect(contrast(paletteColor("muted"), overlay("accent-subtle", surface)), `muted on accent-subtle over ${surface}`)
+        .toBeGreaterThanOrEqual(4.5);
+    }
     expectContrast("on-accent", "accent", 4.5);
     expectContrast("accent", "background", 4.5);
     for (const status of ["green", "amber", "red", "violet", "blue"]) {
       expectContrast(status, "surface", 4.5);
     }
     expectContrast("focus-outline", "background", 3);
-    // Legacy aliases keep unmigrated areas readable.
-    expectContrast("subtle", "panel", 4.5);
-    expectContrast("accent-text", "accent", 4.5);
-    expectContrast("link", "bg", 4.5);
   });
 
   it("provides readable code and diff colors", () => {
@@ -96,5 +109,15 @@ describe("dark-only web design system", () => {
     expect(allCss).toContain("outline: 3px solid var(--focus-outline)");
     expect(allCss).toContain("@media (prefers-reduced-motion: reduce)");
     expect(allCss).not.toContain("prefers-color-scheme");
+  });
+
+  it("has no legacy stylesheet and resolves every custom property", () => {
+    expect(existsSync(new URL("../../src/web/src/app.css", import.meta.url))).toBe(false);
+    const defined = new Set([...allCss.matchAll(/(--[a-z0-9-]+)\s*:/g)].map((match) => match[1]));
+    for (const [name, css] of styleSheets) {
+      for (const [, property] of css.matchAll(/var\((--[a-z0-9-]+)/g)) {
+        expect(defined.has(property), `${name} uses undefined ${property}`).toBe(true);
+      }
+    }
   });
 });

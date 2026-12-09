@@ -29,7 +29,7 @@ describe("blocked network notices", () => {
     expect(html).toContain("https-connect");
     expect(html).toContain("explicit_deny");
     expect(html).toContain("3 occurrences");
-    expect(html).toContain('<button type="button" aria-label="Dismiss blocked network notices">Dismiss</button>');
+    expect(html).toContain('<button type="button" class="btn" aria-label="Dismiss blocked network notices">Dismiss</button>');
     expect(html).not.toContain("Approve");
   });
 });

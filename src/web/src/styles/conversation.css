@@ -384,3 +384,151 @@
     padding: 0 12px;
   }
 }
+
+/* Live conversation column: optional notice strips above the timeline, then the composer. */
+.conversation-content {
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.conversation-workspace {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  width: 100%;
+  height: 100%;
+}
+
+.conversation-workspace.has-network-notices,
+.conversation-workspace.has-search-notice {
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+.conversation-workspace.has-search-notice.has-network-notices {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+
+/* Opened from a search result. */
+.search-message-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 28px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  background: var(--surface-subtle);
+  font-size: 12px;
+}
+
+/* Browser-safe network policy denials; dismissal is local. */
+.network-blocked-notices {
+  display: grid;
+  gap: 6px;
+  max-height: 9rem;
+  padding: 8px 28px;
+  overflow-y: auto;
+  border-bottom: 1px solid color-mix(in srgb, var(--amber) 25%, transparent);
+  color: var(--amber);
+  background: var(--amber-subtle);
+}
+
+.network-blocked-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.network-blocked-heading strong {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.network-blocked-heading .btn {
+  flex: none;
+  padding: 2px 8px;
+  border-color: color-mix(in srgb, var(--amber) 35%, transparent);
+  color: var(--amber);
+  background: transparent;
+  font-size: 11px;
+}
+
+.network-blocked-heading .btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--amber) 10%, transparent);
+}
+
+.network-blocked-notices ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.network-blocked-notices li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  font-size: 11.5px;
+}
+
+.network-blocked-notices code {
+  color: inherit;
+  background: transparent;
+}
+
+/* Opening, closed and unavailable states. */
+.content-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 100%;
+  padding: 32px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.content-empty h2 {
+  margin: 0;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.2px;
+}
+
+.content-empty p {
+  max-width: 34rem;
+  margin: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+/* Action failures float over the conversation column. */
+.conversation-alert {
+  position: absolute;
+  z-index: 2;
+  top: 12px;
+  left: 50%;
+  width: min(40rem, calc(100% - 32px));
+  padding: 10px 14px;
+  border: 1px solid var(--red-border);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--red) 12%, var(--surface));
+  box-shadow: 0 8px 24px var(--shadow);
+  transform: translateX(-50%);
+}
+
+@media (max-width: 720px) {
+  .search-message-notice,
+  .network-blocked-notices {
+    padding-inline: 12px;
+  }
+
+  .content-empty {
+    padding: 20px;
+  }
+}

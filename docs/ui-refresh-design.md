@@ -80,7 +80,7 @@ These are the planning decisions for the open questions in `checkpoint.md`.
 --background #0b0d12   --surface #101319        --surface-subtle #0e1016
 --surface-raised #151922 --surface-hover #1a1f2a --border #1f2430
 --input-border #2a3140 --text #e8eaf0           --muted #8a93a6
---faint #5d6578        --accent #7c8cff         --accent-subtle #7c8cff1f
+--faint #7d8699 (P9)   --accent #7c8cff         --accent-subtle #7c8cff1f
 --green #4cc38a        --amber #f0b45a          --red #f2777a
 --violet #b48cff       --blue #5fa8ff           --mono ui-monospace,…
 ```
@@ -92,6 +92,10 @@ palette, for example `--bg: var(--background)`, `--panel: var(--surface)`,
 `--panel-raised: var(--surface-raised)`, `--accent: #7c8cff` and
 `--danger: var(--red)`. Areas that have not migrated yet (Jobs, Search, dialogs) then
 take on the new colours from P0. P9 deletes the legacy aliases.
+
+P9 lightened `--faint` from Issues' `#5d6578` (3.2:1) to `#7d8699`, which keeps 4.5:1 on every
+surface up to `--surface-hover`, because the axe scan flagged faint metadata text as a serious
+contrast failure. Metadata on selected rows (`--accent-subtle`) switches to `--muted`.
 
 Code colouring tokens (`--code-*`, `--diff-*`) stay, retuned to the new background.
 Additions are green and removals are red, as in the mockup.
@@ -490,9 +494,9 @@ src/web/src/styles/
   workspace-form.css Workspace dialog, membership editor, Workspace info          — P8
 ```
 
-- Import order is fixed in `main.tsx`: tokens → base → shell → area files → `app.css`
-  (legacy, last so it loses specificity ties to nothing new). New rules use new class
-  names where the structure changes, so legacy rules cannot leak in.
+- Import order is fixed in `main.tsx`: tokens → base → shell → area files. During migration
+  `app.css` (legacy) came last; P9 deleted it, and `tests/unit/web-styles.test.ts` checks that
+  every `var()` resolves to a defined custom property.
 - Breakpoints are 1050px and 720px only. The legacy 860/680/600/480/420 breakpoints are
   removed area by area.
 - No CSS framework or preprocessor is added. The project uses plain CSS like Issues.

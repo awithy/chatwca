@@ -83,7 +83,7 @@ function renderRecent(overrides: Partial<Parameters<typeof RecentConversations>[
 }
 
 function row(html: string, id: string): string {
-  const match = new RegExp(`<button class="recent-row[^"]*"[^>]*aria-labelledby="recent-title-${id}"[\\s\\S]*?</button>`)
+  const match = new RegExp(`<li class="recent-item[^"]*"><button class="recent-row[^"]*"[^>]*aria-labelledby="recent-title-${id}"[\\s\\S]*?</li>`)
     .exec(html);
   expect(match).not.toBeNull();
   return match?.[0] ?? "";
@@ -134,7 +134,8 @@ describe("recent conversations", () => {
       conversations: [recent("here"), recent("elsewhere", { workspaceId: "workspace-gone" })],
     });
     expect(row(html, "here")).toContain('aria-describedby="recent-meta-here"');
-    expect(row(html, "here")).toMatch(/<small id="recent-meta-here">.*One · <time dateTime="[^"]+">2h<\/time><\/small>/);
+    // The meta line is a sibling of the button, so the button's name holds all of its visible text.
+    expect(row(html, "here")).toMatch(/<\/button><small class="recent-meta" id="recent-meta-here">.*One · <time dateTime="[^"]+">2h<\/time><\/small><\/li>$/);
     expect(row(html, "elsewhere")).toContain("Unknown workspace · <time");
   });
 

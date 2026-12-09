@@ -186,16 +186,19 @@ describe("JumpSwitcher markup", () => {
     expect(markup).not.toContain("Search messages");
   });
 
-  it("names options by their label and describes conversations and workspaces", () => {
+  it("names options by their content: the label, then any visible detail", () => {
     const markup = renderSwitcher();
     const [first, second, workspace, , section] = options(markup);
-    const labelId = attribute(first!, "aria-labelledby")!;
-    expect(markup).toContain(`<span class="jump-option-label" id="${labelId}">Deploy plan</span>`);
-    const detailId = attribute(first!, "aria-describedby")!;
-    expect(markup).toContain(`<small id="${detailId}"><span class="visually-hidden">Idle · </span>Alpha · 2h</small>`);
-    expect(markup).toContain(`<small id="${attribute(second!, "aria-describedby")}"><span class="visually-hidden">Scheduled run · </span>Beta · 2h</small>`);
-    expect(markup).toContain(`<small id="${attribute(workspace!, "aria-describedby")}">Workspace</small>`);
-    expect(section).not.toContain("aria-describedby");
+    // The name holds all visible text (WCAG 2.5.3 label in name), so there is no label or description.
+    for (const option of options(markup)) {
+      expect(option).not.toContain("aria-labelledby");
+      expect(option).not.toContain("aria-describedby");
+    }
+    expect(first).toContain('<span class="jump-option-label">Deploy plan</span> <small><span class="visually-hidden">Idle · </span>Alpha · 2h</small>');
+    expect(second).toContain('<small><span class="visually-hidden">Scheduled run · </span>Beta · 2h</small>');
+    // Workspaces and sections show their label alone; the group heading says what they are.
+    expect(workspace).not.toContain("<small");
+    expect(section).not.toContain("<small");
   });
 
   it("falls back to Unknown workspace for an unlisted workspace", () => {

@@ -86,7 +86,7 @@ export function ConversationProperties({ facts, onOpenJobRun }: ConversationProp
   return (
     <>
       <section className="card properties-card" aria-labelledby={`${id}-properties`}>
-        <h3 id={`${id}-properties`}>Properties</h3>
+        <h2 id={`${id}-properties`}>Properties</h2>
         <dl className="props">
           <Prop label="Status" className={`prop-status prop-status-${status.ring}`}>
             <StatusRing state={status.ring} size={14} />
@@ -133,7 +133,7 @@ export function ConversationProperties({ facts, onOpenJobRun }: ConversationProp
           ? { "aria-labelledby": `${id}-security` }
           : { "aria-label": `Conversation security: ${security.label}` })}
       >
-        <h3 id={`${id}-security`}>Security</h3>
+        <h2 id={`${id}-security`}>Security</h2>
         <dl className="props">
           <Prop label="Profile">
             {security === null ? "—" : security.profile === "sandboxed"
@@ -154,7 +154,7 @@ export function ConversationProperties({ facts, onOpenJobRun }: ConversationProp
       </section>
 
       <section className="card properties-card usage-card" aria-labelledby={`${id}-usage`}>
-        <h3 id={`${id}-usage`}>Usage</h3>
+        <h2 id={`${id}-usage`}>Usage</h2>
         {usage === null ? (
           <p className="card-empty">Conversation closed — select it again to reopen.</p>
         ) : (

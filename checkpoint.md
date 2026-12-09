@@ -1,9 +1,9 @@
-# UI refresh checkpoint: P0–P8 DONE, READY FOR P9
+# UI refresh checkpoint: P0–P9 DONE (UI refresh complete)
 
 Hand-off for implementation sessions. Planning was completed on 2026-12-08. P0 (foundations),
 P1 (shell and sidebar), P2 (conversation page and properties panel), P3 (rail timeline), P4
 (composer), P5 (user-role page) and P6 (cross-workspace Recent) were completed on 2026-12-08, and P7
-(Jump to… ⌘K) and P8 (secondary surfaces) on 2026-12-09.
+(Jump to… ⌘K), P8 (secondary surfaces) and P9 (cleanup and verification) on 2026-12-09.
 
 > The earlier auth/RBAC release checkpoint is preserved in git. Recover it with
 > `git log -- checkpoint.md` and `git show <commit>:checkpoint.md`. That work is separate
@@ -455,10 +455,51 @@ These are the recommendations in design doc §4, all accepted by the user:
   the lead wrote the shared CSS, login, picker and welcome, and reviewed theirs. Their screenshot runs exhausted the
   fixture's 20-session admin limit until `.scratchpad/p8/session.mjs` cached one session.
 
+### P9: Cleanup and verification (2026-12-09)
+
+- **P9.1 cleanup.** `app.css` is deleted, along with its import in `main.tsx` and the legacy alias block in `tokens.css`
+  (`rg "app.css|--panel-raised|primary-button" src/web` is empty). Its last rules moved to the end of
+  `styles/conversation.css` and were restyled on the new tokens: `.conversation-content`, the `.conversation-workspace`
+  grid (`has-network-notices`/`has-search-notice`), `.search-message-notice` (its "Back to search results" button is now a
+  `.btn`), `.network-blocked-notices` (amber strip; Dismiss is a `.btn`), `.content-empty` and `.conversation-alert`; the
+  480px breakpoint became 720px. The duplicate `spin` keyframes went (base.css has them). `web-styles.test.ts` no
+  longer reads `app.css` or asserts alias contrast; a new case checks that `app.css` is gone and that every `var(--x)` in
+  `styles/` is defined somewhere.
+- **P9.2 axe.** A one-off scan (axe-core 4 injected with Playwright from `.scratchpad/p9/axe-scan.mjs`; not a project
+  dependency) covered login, the no-workspace home, the picker, a conversation with open thinking/tool rows, the 1024px
+  details drawer, the 390px `⋮` sheet, Jump to…, Jobs, the job form and Global Search (search routes mocked as in
+  `global-search.spec.ts`), at 1440, 1024 and 390 where relevant. It first found two serious rules, now fixed (**0
+  violations** on every page):
+  - **color-contrast**: `--faint` (#5d6578, 3.2:1) text everywhere. `--faint` is now **#7d8699** (≥4.5:1 up to
+    `--surface-hover`); metadata on `--accent-subtle` rows (`.recent-item.is-selected .recent-meta`,
+    `.jump-option.is-active small`) uses `--muted`. `web-styles` asserts faint on `surface-hover` ≥4.5 and muted on
+    accent-subtle composited over surface/surface-raised ≥4.5 (`overlay()` helper). Design doc §5.1 records the change.
+  - **label-content-name-mismatch** (WCAG 2.5.3): buttons/options named by `aria-labelledby` with more visible text.
+    **Recent rows** are now `li.recent-item` (the visual row: height, hover via `:has`, `is-selected`) holding
+    `button.recent-row` (ring + title only; still named by the title and described by the meta) and a sibling
+    `small.recent-meta`. The button's `::after` covers the whole row, so the meta line is clickable, and the focus outline
+    is drawn on the `::after`. **Jump options** have no `aria-labelledby`/`aria-describedby` any more: they are named by
+    content, `"<title> <status> · <workspace> · <time>"` (a `" "` text node separates label and detail), and workspace
+    options lost their redundant "Workspace" detail. Specs: `jumpOption()` in `jump-switcher.spec.ts` matches
+    `^<label>( |$)`; the workspace option has an empty description; `conversation-lifecycle` asserts Recent row status via
+    `toHaveAccessibleDescription(/^Idle · /)` (it used to read the text); `sidebar-layout` measures `.recent-item`.
+  - Moderate `heading-order`: the properties card headings are now `h2` (were `h3` under the page `h1`).
+- **P9.2 visual and keyboard.** Side-by-side shots of mockup 3 and the app at 1440 and 390 (`.scratchpad/p9/cmp-*.png`,
+  page shots in `.scratchpad/p9/shots/`; `tmp/ui-shots/` has the mockup) match the mockup's layout. A Tab walk
+  (`.scratchpad/p9/keywalk.mjs`) goes top bar → title pencil → thinking/tool summaries → Copy → composer → Attach → Jump
+  to… → nav → Recent rows → workspaces → Sign out with a visible outline on each stop (the textarea's focus shows on the
+  composer box). There is no PR, so the screenshots are only in `.scratchpad/` (gitignored).
+- **P9.3 release gates.** `npm run test:release-gates`: typecheck, build, unit (2849), integration (139 passed, 153
+  skipped), browser (98 passed, 2 skipped), native, native architectures and sandbox-real (43 passed, 1 skipped) pass.
+  **`test:sdk-smoke` fails 2 of 28 on this machine only**: `dependency-overrides.test.mjs` sees the user-level skills
+  in `~/.agents/skills` (docx, pdf, …) besides its fixture. It passes 28/28 with `HOME` set to an empty temp dir, and
+  nothing in this change touches it; it needs an isolated home in the test (follow-up).
+
 ## Next step
 
-P9 (cleanup and verification): migrate what is left in `app.css` (conversation workspace grid, network notices,
-`.content-empty`, `.conversation-alert`, search-message notice) into `styles/`, delete `app.css` and the legacy aliases in
-`tokens.css`, then the screenshot comparison, the axe scan and `npm run test:release-gates` (design doc §9 P9).
+The UI refresh plan (design doc §9) is complete. Open follow-ups: isolate `HOME` in
+`tests/smoke/dependency-overrides.test.mjs`; optionally add axe-core as a dev dependency and turn the P9 scan into a browser
+spec; the out-of-scope items in design doc §12 (tool/thinking durations, removing queued prompts, server-side usage totals,
+a segmented context meter).
 
 Every task runs `npm run typecheck`, `npm run test:unit` and `npm run test:browser`.

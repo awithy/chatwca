@@ -82,6 +82,10 @@
   background: var(--accent-subtle);
 }
 
+.jump-option.is-active small {
+  color: var(--muted);
+}
+
 .jump-option .status-ring,
 .jump-option .workspace-tile,
 .jump-option svg.icon {

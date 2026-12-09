@@ -60,7 +60,9 @@ export function RecentConversations<S>({
             const titleId = `recent-title-${conversation.id}`;
             const metaId = `recent-meta-${conversation.id}`;
             return (
-              <li key={conversation.id}>
+              // The meta line sits outside the button, so the button's name (its title) contains all of its
+              // visible text (WCAG 2.5.3); the button's ::after still makes the whole row clickable.
+              <li key={conversation.id} className={`recent-item${selected ? " is-selected" : ""}`}>
                 <button
                   className={`recent-row${selected ? " is-selected" : ""}`}
                   type="button"
@@ -73,13 +75,13 @@ export function RecentConversations<S>({
                 >
                   <StatusRing state={ring} />
                   <span className="recent-title" id={titleId}>{title}</span>
-                  <small id={metaId}>
-                    <span className="visually-hidden">{ringLabel(ring)} · </span>
-                    {workspaceName} · <time dateTime={new Date(conversation.modifiedAt).toISOString()}>
-                      {formatRelativeTime(conversation.modifiedAt, now)}
-                    </time>
-                  </small>
                 </button>
+                <small className="recent-meta" id={metaId}>
+                  <span className="visually-hidden">{ringLabel(ring)} · </span>
+                  {workspaceName} · <time dateTime={new Date(conversation.modifiedAt).toISOString()}>
+                    {formatRelativeTime(conversation.modifiedAt, now)}
+                  </time>
+                </small>
               </li>
             );
           })}

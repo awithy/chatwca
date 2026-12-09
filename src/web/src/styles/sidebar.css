@@ -161,29 +161,64 @@
   list-style: none;
 }
 
-/* Recent rows: ring · title, then workspace · relative time. */
-.recent-row {
+/*
+ * Recent rows: ring · title, then workspace · relative time. The button holds the ring and title;
+ * its ::after stretches over the whole 40px row, so the meta line below is clickable too.
+ */
+.recent-item {
   position: relative;
+  display: grid;
+  grid-template-rows: auto auto;
+  align-content: center;
+  height: 40px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  color: var(--muted);
+}
+
+.recent-row {
+  position: static;
   display: grid;
   grid-template-columns: 14px minmax(0, 1fr);
   align-items: center;
   column-gap: 9px;
   width: 100%;
-  height: 40px;
-  padding: 4px 8px;
+  min-width: 0;
+  padding: 0;
   border: 0;
-  border-radius: 6px;
-  color: var(--muted);
+  color: inherit;
   background: transparent;
   text-align: left;
 }
 
-.recent-row:hover:not(:disabled) {
+.recent-row::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  content: "";
+}
+
+.recent-row:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.recent-row:focus-visible::after {
+  outline: 3px solid var(--focus-outline);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 1px var(--background);
+}
+
+.recent-item:has(.recent-row:disabled) .recent-meta {
+  opacity: 0.55;
+}
+
+.recent-item:has(.recent-row:hover:not(:disabled)) {
   color: var(--text);
   background: var(--surface-hover);
 }
 
-.recent-row.is-selected {
+.recent-item.is-selected {
   color: var(--text);
   background: var(--accent-subtle);
 }
@@ -195,13 +230,18 @@
   white-space: nowrap;
 }
 
-.recent-row small {
-  grid-column: 2;
+.recent-meta {
+  min-width: 0;
+  padding-left: 23px;
   overflow: hidden;
   color: var(--faint);
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.recent-item.is-selected .recent-meta {
+  color: var(--muted);
 }
 
 .recent-show-all {

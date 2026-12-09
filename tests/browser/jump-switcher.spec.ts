@@ -18,8 +18,10 @@ function jumpInput(page: Page): Locator {
   return jumpDialog(page).getByRole("combobox", { name: "Jump to conversation, workspace or section", exact: true });
 }
 
-function jumpOption(page: Page, name: string): Locator {
-  return jumpDialog(page).getByRole("option", { name, exact: true });
+/** Conversation options are named "<title> <status> · <workspace> · <time>" (label in name). */
+function jumpOption(page: Page, label: string): Locator {
+  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return jumpDialog(page).getByRole("option", { name: new RegExp(`^${escaped}(?: |$)`) });
 }
 
 function jumpButton(page: Page): Locator {
@@ -166,7 +168,7 @@ test("filters to no matches, selects a workspace and navigates to Jobs", async (
   await page.keyboard.type("Browser workspace");
   const workspace = jumpDialog(page).getByRole("group", { name: "Workspaces" })
     .getByRole("option", { name: "Browser workspace", exact: true });
-  await expect(workspace).toHaveAccessibleDescription("Workspace");
+  await expect(workspace).toHaveAccessibleDescription("");
   await workspace.click();
   await expect(jumpDialog(page)).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Start in Browser workspace" })).toBeVisible();

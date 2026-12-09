@@ -49,7 +49,8 @@ test("create, switch, close, reopen, and delete selected-workspace conversations
   // Recent lists the selected workspace's conversations (live and closed) in the sidebar.
   const sidebarConversations = page.getByRole("region", { name: "Recent" });
   let alphaRow = sidebarConversations.getByRole("button", { name: new RegExp(alphaPrompt) });
-  await expect(alphaRow).toContainText("Idle");
+  // The row is named by its title; status · workspace · time is its description.
+  await expect(alphaRow).toHaveAccessibleDescription(/^Idle · /);
 
   await openConversationActions(page);
   await page.getByRole("button", { name: "Edit conversation title" }).click();
@@ -73,7 +74,7 @@ test("create, switch, close, reopen, and delete selected-workspace conversations
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Close session", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Start in Browser workspace" })).toBeVisible();
-  await expect(betaRow).toContainText("Closed");
+  await expect(betaRow).toHaveAccessibleDescription(/^Closed · /);
 
   await betaRow.click();
   await expect(page.locator(".title-status")).toContainText("Idle");

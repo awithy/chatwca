@@ -29,7 +29,8 @@ for (const width of [1280, 390]) {
       expect(await heightOf(item)).toBeLessThanOrEqual(29);
     }
     expect(await heightOf(workspaceRow(page, "Browser workspace"))).toBeLessThanOrEqual(29);
-    expect(await heightOf(recentRow)).toBeLessThanOrEqual(41);
+    // The row is the list item; its button's ::after covers the whole row, meta line included.
+    expect(await heightOf(sidebar.locator(".recent-item").first())).toBeLessThanOrEqual(41);
     expect(await heightOf(sidebar.getByRole("button", { name: "Add workspace", exact: true }))).toBeLessThanOrEqual(21);
     // The `⋯` trigger is 24px, enlarged to a 32px touch target in the drawer.
     expect(await heightOf(sidebar.getByRole("button", { name: "Workspace actions for Browser workspace" })))

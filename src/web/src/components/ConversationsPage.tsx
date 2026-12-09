@@ -211,7 +211,7 @@ export function ConversationsPage({ client, chat, server, controller, onOpenSear
                     <span>{selectedConversation.messages.some((message) => message.entryId === searchTarget.entryId)
                       ? "Opened a cached search match."
                       : "This cached message is no longer on the saved branch. The conversation may have changed; no branch was switched."}</span>
-                    {onOpenSearch && <button type="button" onClick={onOpenSearch}>Back to search results</button>}
+                    {onOpenSearch && <button type="button" className="btn" onClick={onOpenSearch}>Back to search results</button>}
                   </div>
                 )}
                 {(selectedProjection?.networkBlocked.length ?? 0) > 0 && (

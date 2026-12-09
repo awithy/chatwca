@@ -14,8 +14,11 @@
   --input-border: #2a3140;
   --text: #e8eaf0;
   --muted: #8a93a6;
-  /* Secondary metadata only (3.2:1); essential text uses --muted or --text. */
-  --faint: #5d6578;
+  /*
+   * Secondary metadata. Lighter than Issues' #5d6578 so it keeps 4.5:1 on every surface up to
+   * --surface-hover; on --accent-subtle (selected rows) metadata switches to --muted.
+   */
+  --faint: #7d8699;
   --accent: #7c8cff;
   --accent-hover: #929fff;
   --accent-subtle: #7c8cff1f;
@@ -51,54 +54,4 @@
   --diff-add-bg: #10291d;
   --diff-remove-text: #ffb3ad;
   --diff-remove-bg: #32191b;
-
-  /*
-   * Legacy aliases for areas still styled by app.css. Each area drops them when it
-   * migrates; P9 deletes this block.
-   */
-  --bg: var(--background);
-  --panel: var(--surface);
-  --panel-raised: var(--surface-raised);
-  --panel-hover: var(--surface-hover);
-  --field-bg: var(--surface-subtle);
-  --border-control: var(--input-border);
-  --border-strong: var(--input-border);
-  --subtle: var(--muted);
-  --link: var(--accent);
-  --accent-strong: var(--pi-gradient-end);
-  --accent-soft: var(--accent-subtle);
-  --accent-border: var(--accent);
-  --accent-text: var(--on-accent);
-  --success: var(--green);
-  --warning: var(--amber);
-  --warning-text: var(--amber);
-  --warning-bg: var(--amber-subtle);
-  --danger: var(--red);
-  --danger-text: var(--red);
-  --danger-bg: var(--red-subtle);
-  --danger-control-bg: var(--red-subtle);
-  --danger-control-hover: #f2777a24;
-  --danger-border: var(--red-border);
-  --selection-border: var(--accent);
-  --user-bg: var(--surface-raised);
-  --user-border: var(--input-border);
-  --brand-outline: transparent;
-  --brand-shadow: transparent;
-  --inset-highlight: transparent;
-  --page-glow: transparent;
-  --header-bg: var(--background);
-  --attachment-bg: var(--surface-subtle);
-  --composer-bg: var(--surface-subtle);
-  --composer-focus: var(--accent);
-  --composer-focus-halo: var(--focus-ring);
-  --shadow-strong: var(--shadow);
-  --shadow-soft: var(--shadow);
-  --accent-glow: transparent;
-  --accent-halo: transparent;
-  --inset-faint: transparent;
-  --inset-soft: transparent;
-  --warning-border-halo: transparent;
-  --warning-halo-soft: transparent;
-  --success-border-halo: transparent;
-  --success-glow: transparent;
 }

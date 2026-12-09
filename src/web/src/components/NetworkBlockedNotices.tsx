@@ -15,7 +15,7 @@ export function NetworkBlockedNotices({ notices, onDismiss }: NetworkBlockedNoti
     <section className="network-blocked-notices" aria-label="Blocked network destinations" aria-live="polite">
       <div className="network-blocked-heading">
         <strong>Network request blocked</strong>
-        <button type="button" onClick={onDismiss} aria-label="Dismiss blocked network notices">
+        <button type="button" className="btn" onClick={onDismiss} aria-label="Dismiss blocked network notices">
           Dismiss
         </button>
       </div>

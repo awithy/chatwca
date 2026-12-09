@@ -285,6 +285,7 @@ test("revocation during admitted real-Pi provider IO evicts Alice and still deli
     await alice.getByRole("button", { name: "Send", exact: true }).click();
     await expect.poll(() => existsSync(path.join(controls, "preparation-entered"))).toBe(true);
     await alice.getByRole("textbox", { name: "Message", exact: true }).fill("Queued identical");
+    await alice.getByRole("radio", { name: "Follow up", exact: true }).click();
     await alice.getByRole("button", { name: "Follow up", exact: true }).click();
     await bob.getByRole("textbox", { name: "Message", exact: true }).fill("Queued identical");
     await bob.getByRole("button", { name: "Steer", exact: true }).click();

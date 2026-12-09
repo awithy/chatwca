@@ -15,9 +15,20 @@ import type {
   UiImage,
 } from "../../../shared/protocol.js";
 import {
+  composerHint,
+  composerPromptAction,
+  DEFAULT_DELIVERY_MODE,
+  DELIVERY_MODES,
+  deliveryModeLabel,
   isComposerSubmitKey,
+  nextDeliveryMode,
+  promptActionLabel,
+  promptActionPendingLabel,
+  queueAnnouncement,
+  type DeliveryMode,
   type PromptAction,
 } from "./chat-interactions.js";
+import { Icon } from "./ui/icons.js";
 import {
   DEFAULT_BROWSER_IMAGE_LIMITS,
   disposePreparedImages,
@@ -43,17 +54,6 @@ export interface ComposerProps {
   ) => Promise<void>;
   readonly onAbort: () => Promise<void>;
   readonly onError: (error: unknown) => void;
-}
-
-function actionLabel(action: PromptAction): string {
-  switch (action) {
-    case "prompt.submit":
-      return "Send";
-    case "prompt.steer":
-      return "Steer";
-    case "prompt.followUp":
-      return "Follow up";
-  }
 }
 
 function formatImageBytes(bytes: number): string {
@@ -144,6 +144,8 @@ export function Composer({
   const [processingImages, setProcessingImages] = useState(false);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [draggingFiles, setDraggingFiles] = useState(false);
+  const [mode, setMode] = useState<DeliveryMode>(DEFAULT_DELIVERY_MODE);
+  const modeButtonsRef = useRef<Partial<Record<DeliveryMode, HTMLButtonElement | null>>>({});
   const imagesRef = useRef<PreparedImage[]>([]);
   const processingImagesRef = useRef(false);
   const mountedRef = useRef(true);
@@ -152,6 +154,7 @@ export function Composer({
   const canSendPrompt =
     canEdit && pendingAction === null && !processingImages &&
     (draft.trim().length > 0 || images.length > 0);
+  const primaryAction = composerPromptAction(status, mode);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -244,9 +247,17 @@ export function Composer({
       shiftKey: event.shiftKey,
       isComposing: event.nativeEvent.isComposing,
     })) return;
-    if (status !== "idle" || !canSendPrompt) return;
+    if (primaryAction === null || !canSendPrompt) return;
     event.preventDefault();
-    void send("prompt.submit");
+    void send(primaryAction);
+  }
+
+  function handleModeKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
+    const next = nextDeliveryMode(mode, event.key);
+    if (next === null) return;
+    event.preventDefault();
+    setMode(next);
+    modeButtonsRef.current[next]?.focus();
   }
 
   function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>): void {
@@ -281,21 +292,15 @@ export function Composer({
     void addFiles(Array.from(event.dataTransfer.files));
   }
 
-  const queued = queue.steering.length + queue.followUp.length;
   const disabled = !connected || mutationLocked || pendingAction !== null || processingImages;
   const abortDisabled = !connected || pendingAction !== null;
   const previewControlsDisabled = mutationLocked || pendingAction !== null || processingImages;
   const attachmentsDisabled = disabled || status === "aborting" || status === "error";
+  const hint = composerHint(primaryAction);
+  const showAbort = status === "streaming" || (status === "idle" && mutationLocked);
 
   return (
     <div className="composer-region">
-      {queued > 0 && (
-        <div className="queue-summary" role="status">
-          {queue.steering.length > 0 && <span>{queue.steering.length} steering</span>}
-          {queue.followUp.length > 0 && <span>{queue.followUp.length} follow-up</span>}
-          <span>{queued === 1 ? "prompt queued" : "prompts queued"}</span>
-        </div>
-      )}
       <div
         className={`composer${status === "streaming" ? " is-streaming" : ""}${draggingFiles ? " is-dragging-files" : ""}`}
         onDragEnter={(event) => {
@@ -344,82 +349,86 @@ export function Composer({
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
         />
-        <div className="composer-footer">
-          <div className="composer-help">
-            <span id="composer-hint" className="composer-hint">
-              {status === "idle" ? "Enter to send · Shift+Enter for a new line" : "Choose how to deliver this prompt"}
-            </span>
-            <span id="attachment-limits" className="visually-hidden">
-              Attach up to {imageLimits.maxImages} PNG, JPEG, or WebP images.
-            </span>
-          </div>
-          <div className="composer-actions">
-            <button
-              className="secondary-button attach-image-button"
-              type="button"
-              disabled={attachmentsDisabled}
-              aria-label="Attach images"
-              title={`Attach PNG, JPEG, or WebP images (up to ${String(imageLimits.maxImages)})`}
-              onClick={() => fileInputRef.current?.click()}
+        <div className="composer-bar">
+          <button
+            className="btn ghost attach-image-button"
+            type="button"
+            disabled={attachmentsDisabled}
+            aria-label="Attach images"
+            title={`Attach PNG, JPEG, or WebP images (up to ${String(imageLimits.maxImages)})`}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Icon name="image" />
+            {processingImages && <span className="attach-image-label">Preparing…</span>}
+          </button>
+          {status === "streaming" && (
+            <div
+              className="delivery-mode"
+              role="radiogroup"
+              aria-label="Prompt delivery"
+              onKeyDown={handleModeKeyDown}
             >
-              <span aria-hidden="true">▧</span>
-              <span className="attach-image-label">
-                {processingImages ? "Preparing…" : "Image"}
-              </span>
-            </button>
-            {status === "idle" && (mutationLocked ? (
-              <button
-                className="danger-button"
-                type="button"
-                disabled={abortDisabled}
-                onClick={() => void abort()}
-              >
-                {pendingAction === "abort" ? "Stopping…" : "Abort"}
-              </button>
-            ) : (
-              <button
-                className="primary-button composer-submit"
-                type="button"
-                disabled={!canSendPrompt}
-                onClick={() => void send("prompt.submit")}
-              >
-                {pendingAction === "prompt.submit" ? "Sending…" : actionLabel("prompt.submit")}
-                <span aria-hidden="true">↗</span>
-              </button>
-            ))}
-            {status === "streaming" && (
+              {DELIVERY_MODES.map((option) => (
+                <button
+                  key={option}
+                  ref={(element) => {
+                    modeButtonsRef.current[option] = element;
+                  }}
+                  type="button"
+                  role="radio"
+                  aria-checked={mode === option}
+                  tabIndex={mode === option ? 0 : -1}
+                  disabled={disabled}
+                  onClick={() => setMode(option)}
+                >
+                  {deliveryModeLabel(option)}
+                </button>
+              ))}
+            </div>
+          )}
+          <span id="composer-hint" className="composer-hint">
+            {hint !== null && (
               <>
-                <button
-                  className="secondary-button"
-                  type="button"
-                  disabled={disabled || !canSendPrompt}
-                  onClick={() => void send("prompt.steer")}
-                >
-                  {pendingAction === "prompt.steer" ? "Steering…" : actionLabel("prompt.steer")}
-                </button>
-                <button
-                  className="secondary-button"
-                  type="button"
-                  disabled={disabled || !canSendPrompt}
-                  onClick={() => void send("prompt.followUp")}
-                >
-                  {pendingAction === "prompt.followUp" ? "Queueing…" : actionLabel("prompt.followUp")}
-                </button>
-                <button
-                  className="danger-button"
-                  type="button"
-                  disabled={abortDisabled}
-                  onClick={() => void abort()}
-                >
-                  {pendingAction === "abort" ? "Stopping…" : "Abort"}
-                </button>
+                <span aria-hidden="true">{hint.visible}</span>
+                <span className="visually-hidden">{hint.spoken}</span>
               </>
             )}
-            {status === "aborting" && (
-              <button className="danger-button" type="button" disabled>Stopping…</button>
-            )}
-          </div>
+          </span>
+          <span id="attachment-limits" className="visually-hidden">
+            Attach up to {imageLimits.maxImages} PNG, JPEG, or WebP images.
+          </span>
+          {showAbort && (
+            <button
+              className="btn composer-abort"
+              type="button"
+              disabled={abortDisabled}
+              onClick={() => void abort()}
+            >
+              <Icon name="stop" size={12} />
+              {pendingAction === "abort" ? "Stopping…" : "Abort"}
+            </button>
+          )}
+          {status === "aborting" && (
+            <button className="btn composer-abort" type="button" disabled>
+              <Icon name="stop" size={12} />
+              Stopping…
+            </button>
+          )}
+          {primaryAction !== null && !(status === "idle" && mutationLocked) && (
+            <button
+              className="btn primary composer-submit"
+              type="button"
+              disabled={disabled || !canSendPrompt}
+              onClick={() => void send(primaryAction)}
+            >
+              {pendingAction === primaryAction
+                ? promptActionPendingLabel(primaryAction)
+                : promptActionLabel(primaryAction)}
+              <kbd aria-hidden="true">↵</kbd>
+            </button>
+          )}
         </div>
+        <div className="visually-hidden" role="status">{queueAnnouncement(queue)}</div>
       </div>
     </div>
   );

@@ -32,12 +32,14 @@ export function ConversationTitle({ facts, opening = false, rename }: Conversati
   const [draft, setDraft] = useState(facts.title);
   const input = useRef<HTMLInputElement>(null);
   const editButton = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
   const normalized = draft.trim();
   const saveEnabled = rename.enabled && normalized.length > 0 && normalized !== facts.title;
 
   useEffect(() => {
     setEditing(false);
     setDraft(facts.title);
+    restoreFocus.current = false;
   }, [facts.id]);
 
   useEffect(() => {
@@ -48,9 +50,16 @@ export function ConversationTitle({ facts, opening = false, rename }: Conversati
     if (editing) input.current?.select();
   }, [editing]);
 
+  // The pencil is disabled while a rename is pending, so focus returns once it is enabled again.
+  useEffect(() => {
+    if (editing || !restoreFocus.current || !rename.enabled) return;
+    restoreFocus.current = false;
+    editButton.current?.focus();
+  }, [editing, rename.enabled]);
+
   function finishEditing(): void {
+    restoreFocus.current = true;
     setEditing(false);
-    window.requestAnimationFrame(() => editButton.current?.focus());
   }
 
   function cancel(): void {

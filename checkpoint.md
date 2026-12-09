@@ -1,8 +1,8 @@
-# UI refresh checkpoint: P0, P1, P2 and P3 DONE, READY FOR P4/P6/P7/P8
+# UI refresh checkpoint: P0, P1, P2, P3 and P4 DONE, READY FOR P5/P6/P7/P8
 
 Hand-off for implementation sessions. Planning was completed on 2026-12-08. P0 (foundations),
-P1 (shell and sidebar), P2 (conversation page and properties panel) and P3 (rail timeline) were
-completed on 2026-12-08.
+P1 (shell and sidebar), P2 (conversation page and properties panel), P3 (rail timeline) and P4
+(composer) were completed on 2026-12-08.
 
 > The earlier auth/RBAC release checkpoint is preserved in git. Recover it with
 > `git log -- checkpoint.md` and `git show <commit>:checkpoint.md`. That work is separate
@@ -233,13 +233,46 @@ These are the recommendations in design doc §4, all accepted by the user:
   2 skipped. Sub-agents wrote `tool-summary.ts`, the CodeBlock/markdown restyle and the three new unit test files;
   the lead wrote `rail-items.ts`, the timeline components, `timeline.css` and reviewed theirs.
 
+### P4: Composer (2026-12-08)
+
+- **P4.1 helpers.** `chat-interactions.ts` adds `DeliveryMode` (`steer`/`followUp`), `DEFAULT_DELIVERY_MODE`
+  (`steer`), `DELIVERY_MODES`, `composerPromptAction(status, mode)` (idle → submit, streaming → mode, otherwise
+  `null`), `promptActionLabel`, `promptActionPendingLabel` ("Sending…"/"Steering…"/"Queueing…"),
+  `deliveryModeLabel`, `nextDeliveryMode(mode, key)` (wrapping arrows, Home/End), `composerHint(action)` →
+  `{ visible: "↵ steer · ⇧↵ newline", spoken: "Enter to steer the current run · …" }` and
+  `queueAnnouncement(queue)` ("1 follow-up prompt queued", "2 steering and 1 follow-up prompts queued").
+- **P4.1 composer.** `Composer.tsx` keeps `.composer-region > .composer` (the `queue-summary` strip is gone) and the
+  textarea's id, label, `rows=2`, placeholder and `aria-describedby`. `.composer-bar` holds the icon-only
+  `.btn.ghost.attach-image-button` ("Attach images"; shows "Preparing…" while processing), while streaming a
+  `div.delivery-mode[role=radiogroup]` "Prompt delivery" of two `button[role=radio]` ("Steer", "Follow up";
+  roving tabindex, arrow keys), `#composer-hint` (aria-hidden symbols plus visually hidden spoken text),
+  `.btn.composer-abort` (streaming, or idle + scheduled-job lock; disabled "Stopping…" while aborting) and
+  `.btn.primary.composer-submit` named by the action ("Send"/"Steer"/"Follow up", `<kbd>↵</kbd>` aria-hidden, hidden
+  under `(pointer: coarse)` by `base.css`). Enter sends in the current action, so **Enter now steers while
+  streaming** (D7). The mode is per composer mount (per conversation, since `DraftComposer` is keyed) and is not
+  reset between runs. A visually hidden `role="status"` in `.composer` announces the queue.
+- **CSS.** New `styles/composer.css` (imported after `markdown.css`): the region pads `0 28px 16px` (`0 12px 12px` at
+  ≤720px) and the box is `max-width: 820px; margin: 0 auto`, so it lines up with the rail column. The textarea uses
+  `field-sizing: content` (58px min, 40vh max, no resize handle). At ≤720px the hint text is hidden but its span stays
+  as the flex spacer. The legacy composer, image preview, drop overlay and queue-summary rules were pruned from
+  `app.css`; `.secondary-button`/`.danger-button` stay for Jobs until P8.
+- **Fix.** `ConversationTitle` now returns focus to the pencil from an effect once the rename lock clears (the
+  pencil is disabled while pending, so the old `requestAnimationFrame` focus was flaky in
+  `conversation-header.spec.ts`).
+- **Tests.** Unit: `web-chat-interactions` (new helpers) and `web-composer` (new; static renders for idle, streaming,
+  queue announcement, job lock, aborting and error). Browser: `composer-layout` (composer ≤120px; radios and mode
+  button sizing; a new spec for Enter-steers-by-default, radio click and arrow keys, then Enter queues a follow-up),
+  `accessibility-layout-network` (selects the radio, then clicks "Follow up"; asserts `.composer [role=status]`) and
+  `auth-lifecycle` (Alice selects the "Follow up" radio first). **Specs that follow up must click the radio, then
+  the "Follow up" button**; `getByRole("button", { name: "Steer" })` is the primary button. Full run: 91 passed,
+  2 skipped. Sub-agents wrote the unit tests and the browser spec updates; the lead wrote the helpers, the
+  component and the CSS and reviewed theirs.
+
 ## Next step
 
-P4 (composer), P7 (Jump to…), P8 (secondary surfaces) and the server-side P6 can proceed in parallel. P4 should
-align the composer with the timeline's 820px centred column (`.message-timeline` pads `0 28px`), and remove
-`queue-summary` now that queued prompts are on the rail. P5 (user-role page) follows P4 and should reuse
-`conversationFacts({ role: "user" })`, `ConversationTitle`, `ConversationProperties`, `PropertiesPanel` and a
-generalised `useConversationActions`; its `user-main .message-timeline` legacy rules in `app.css` still apply. P9 is
-last.
+P5 (user-role page), P7 (Jump to…), P8 (secondary surfaces) and the server-side P6 can proceed in parallel. P5 should
+reuse `conversationFacts({ role: "user" })`, `ConversationTitle`, `ConversationProperties`, `PropertiesPanel` and a
+generalised `useConversationActions`; its `user-main .message-timeline` and `.user-main .composer` legacy rules in
+`app.css` still apply. P9 is last.
 
 Every task runs `npm run typecheck`, `npm run test:unit` and `npm run test:browser`.

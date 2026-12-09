@@ -57,12 +57,16 @@ test("keyboard focus and primary chat controls remain operable", async ({ page }
 
   await page.keyboard.press("Enter");
   await expect(page.locator(".title-status")).toContainText("Running");
-  await expect(page.getByRole("button", { name: "Steer" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Follow up" })).toBeVisible();
+  const delivery = page.getByRole("radiogroup", { name: "Prompt delivery", exact: true });
+  await expect(delivery.getByRole("radio", { name: "Steer", exact: true })).toBeVisible();
+  await expect(delivery.getByRole("radio", { name: "Steer", exact: true })).toHaveAttribute("aria-checked", "true");
+  await expect(delivery.getByRole("radio", { name: "Follow up", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Steer", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Abort" })).toBeVisible();
   await composer.fill("Queue this next keyboard prompt");
-  await page.getByRole("button", { name: "Follow up" }).click();
-  await expect(page.getByText("1 follow-up")).toBeVisible();
+  await delivery.getByRole("radio", { name: "Follow up", exact: true }).click();
+  await page.getByRole("button", { name: "Follow up", exact: true }).click();
+  await expect(page.locator(".composer [role=status]")).toHaveText("1 follow-up prompt queued");
   await page.getByRole("button", { name: "Abort" }).click();
   await expect(page.locator(".title-status")).toContainText("Idle");
   await openConversationActions(page);

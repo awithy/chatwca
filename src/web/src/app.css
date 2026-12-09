@@ -1297,22 +1297,8 @@
 .auth-shell { max-width: 28rem; margin: 12vh auto; padding: 1.5rem; }
 .auth-shell form, .auth-shell label, .membership-editor form { display: grid; gap: .75rem; }
 .auth-shell input { width: 100%; padding: .65rem; }
-.user-shell { display: grid; grid-template-columns: minmax(13rem, 20rem) minmax(0, 1fr); height: 100vh; height: 100dvh; }
-.user-sidebar { overflow: auto; padding: 1rem; border-right: 1px solid var(--border); }
-.user-sidebar ul { padding-left: 1rem; }
-.user-sidebar li { margin-bottom: .5rem; }
-.user-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 1rem; overflow: auto; }
-.user-main .message-timeline { flex: 1; min-height: 8rem; overflow: auto; }
-.user-main .composer { flex-shrink: 0; }
-.user-conversation-header { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
-.user-conversation-header h1 { flex: 1; }
-.user-search, .membership-editor { padding: .5rem 1rem; border-bottom: 1px solid var(--border); }
+
+.membership-editor { padding: .5rem 1rem; border-bottom: 1px solid var(--border); }
 .membership-editor fieldset { display: flex; flex-wrap: wrap; gap: 1rem; }
 .membership-editor label { display: flex; align-items: center; gap: .4rem; }
-.user-account { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-top: 1rem; padding-top: .5rem; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; }
-@media (max-width: 720px) {
-  .user-shell { display: flex; flex-direction: column; height: 100dvh; min-height: 0; }
-  .user-sidebar { flex: 0 0 auto; border-right: 0; border-bottom: 1px solid var(--border); max-height: 32dvh; }
-  .user-main { flex: 1; min-height: 0; }
-  .user-main .message-timeline { min-height: 0; }
-}
+

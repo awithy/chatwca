@@ -12,6 +12,7 @@ const paths = {
   stop: <rect x="6" y="6" width="12" height="12" rx="2" />,
   queue: <path d="M4 6h16M4 12h10M4 18h7M17 15l3 3-3 3" />,
   plus: <path d="M12 5v14M5 12h14" />,
+  info: <><circle cx="12" cy="12" r="8.75" /><path d="M12 11v5.5M12 7.75v.5" /></>,
   shield: <><path d="M12 3 4.5 6v5.5c0 4.6 3.1 8.2 7.5 9.5 4.4-1.3 7.5-4.9 7.5-9.5V6z" /><path d="m9 12 2 2 4-4" /></>,
   panel: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M15 4v16" /></>,
 } satisfies Record<string, React.ReactNode>;

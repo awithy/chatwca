@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import type { ConversationState, ConversationSummary } from "../../src/shared/protocol.js";
+import type { ConversationState, ConversationSummary, UserConversationSummary } from "../../src/shared/protocol.js";
+import type { BrowserUserConversation } from "../../src/web/src/api/state.js";
 import {
   RECENT_CONVERSATION_LIMIT,
   mergeRecentConversations,
+  mergeUserRecentConversations,
   summaryFromProjection,
+  userSummaryFromProjection,
 } from "../../src/web/src/components/recent-conversations.js";
 
 const jobOwner = { kind: "scheduled-job", jobId: "job-1", runId: "run-1" } as const;
@@ -170,5 +173,149 @@ describe("summaryFromProjection", () => {
     expect(summaryFromProjection(live("p", "ws-1", 1, { status: "aborting", owner: jobOwner })))
       .toMatchObject({ status: "streaming", owner: jobOwner });
     expect(summaryFromProjection(live("p", "ws-1", 1))).not.toHaveProperty("owner");
+  });
+});
+
+function userHistory(
+  id: string,
+  workspaceId: string,
+  modifiedAt: number,
+  overrides: Partial<UserConversationSummary> = {},
+): UserConversationSummary {
+  return {
+    id,
+    workspaceId,
+    title: `history ${id}`,
+    modifiedAt,
+    messageCount: 3,
+    status: "closed",
+    runnable: true,
+    mutationLocked: false,
+    ...overrides,
+  };
+}
+
+function userLive(
+  id: string,
+  workspaceId: string,
+  lastActiveAt: number,
+  overrides: Partial<BrowserUserConversation> = {},
+): BrowserUserConversation {
+  return {
+    id,
+    workspaceId,
+    title: `live ${id}`,
+    model: null,
+    status: "idle",
+    createdAt: 5,
+    lastActiveAt,
+    revision: 0,
+    durable: true,
+    contextUsage: null,
+    messages: [],
+    queue: { steering: [], followUp: [] },
+    mutationLocked: false,
+    securityProfile: "workspace-sandboxed",
+    networkPolicy: "isolated",
+    capabilities: { httpTools: false, conversationHistory: false },
+    disclosures: [],
+    ...overrides,
+  };
+}
+
+describe("mergeUserRecentConversations", () => {
+  it("merges user history with live projections, de-duplicated by id", () => {
+    const merged = mergeUserRecentConversations(
+      [userHistory("a", "ws-1", 10), userHistory("shared", "ws-1", 20)],
+      [userLive("shared", "ws-1", 15), userLive("b", "ws-2", 30)],
+    );
+    expect(merged.map(({ id, workspaceId }) => [id, workspaceId])).toEqual([
+      ["b", "ws-2"],
+      ["shared", "ws-1"],
+      ["a", "ws-1"],
+    ]);
+  });
+
+  it("lets live status and title win and keeps the history summary", () => {
+    const stored = userHistory("c", "ws-1", 10);
+    const [row] = mergeUserRecentConversations(
+      [stored],
+      [userLive("c", "ws-1", 10, { status: "streaming", title: "Renamed" })],
+    );
+    expect(row).toMatchObject({ status: "streaming", title: "Renamed" });
+    expect(row?.summary).toBe(stored);
+  });
+
+  it("uses the newer of history modifiedAt and live lastActiveAt", () => {
+    const merged = mergeUserRecentConversations(
+      [userHistory("older-live", "ws-1", 50), userHistory("newer-live", "ws-1", 10)],
+      [userLive("older-live", "ws-1", 20), userLive("newer-live", "ws-1", 40)],
+    );
+    expect(merged.map(({ id, modifiedAt }) => [id, modifiedAt])).toEqual([
+      ["older-live", 50],
+      ["newer-live", 40],
+    ]);
+  });
+
+  it("derives scheduledJob from mutationLocked, live winning over history", () => {
+    const merged = mergeUserRecentConversations(
+      [userHistory("locked", "ws-1", 3, { mutationLocked: true }), userHistory("unlocked", "ws-1", 2, { mutationLocked: true })],
+      [userLive("unlocked", "ws-1", 2, { mutationLocked: false }), userLive("live-locked", "ws-1", 1, { mutationLocked: true })],
+    );
+    expect(Object.fromEntries(merged.map(({ id, scheduledJob }) => [id, scheduledJob]))).toEqual({
+      locked: true,
+      unlocked: false,
+      "live-locked": true,
+    });
+  });
+
+  it("keeps history runnability and treats live-only rows as runnable", () => {
+    const merged = mergeUserRecentConversations(
+      [userHistory("blocked", "ws-1", 1, { runnable: false })],
+      [userLive("blocked", "ws-1", 2), userLive("fresh", "ws-2", 3)],
+    );
+    expect(merged.find(({ id }) => id === "blocked")?.runnable).toBe(false);
+    expect(merged.find(({ id }) => id === "fresh")?.runnable).toBe(true);
+  });
+
+  it("limits to twelve rows by default and honours an explicit limit", () => {
+    const rows = Array.from({ length: 20 }, (_, index) => userHistory(`h${String(index).padStart(2, "0")}`, "ws-1", index));
+    expect(mergeUserRecentConversations(rows, [])).toHaveLength(RECENT_CONVERSATION_LIMIT);
+    expect(mergeUserRecentConversations(rows, [], 2).map(({ id }) => id)).toEqual(["h19", "h18"]);
+  });
+});
+
+describe("userSummaryFromProjection", () => {
+  it("synthesizes exactly the user summary keys, without host paths", () => {
+    const projection = userLive("p", "ws-1", 42, {
+      title: "Live title",
+      createdAt: 7,
+      status: "aborting",
+      mutationLocked: true,
+      messages: [{ entryId: "m1", role: "user", blocks: [{ type: "text", text: "hi" }], forkEligible: true }],
+    });
+    const summary = userSummaryFromProjection(projection);
+    expect(summary).toStrictEqual({
+      id: "p",
+      workspaceId: "ws-1",
+      title: "Live title",
+      createdAt: 7,
+      modifiedAt: 42,
+      messageCount: 1,
+      status: "streaming",
+      runnable: true,
+      mutationLocked: true,
+    });
+    expect(summary).not.toHaveProperty("cwd");
+    expect(summary).not.toHaveProperty("sessionFile");
+  });
+
+  it("is used for live-only rows in the merged list", () => {
+    const [row] = mergeUserRecentConversations([], [userLive("fresh", "ws-2", 3, { status: "aborting" })]);
+    expect(row?.status).toBe("aborting");
+    expect(row?.summary).toMatchObject({ id: "fresh", status: "streaming", mutationLocked: false });
+    expect(Object.keys(row?.summary ?? {}).sort()).toEqual(
+      ["createdAt", "id", "messageCount", "modifiedAt", "mutationLocked", "runnable", "status", "title", "workspaceId"],
+    );
   });
 });

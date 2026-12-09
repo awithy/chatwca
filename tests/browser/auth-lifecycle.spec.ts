@@ -2,12 +2,26 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "./auth-fixtures.js";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { workspaceRow } from "./helpers.js";
+import { openSidebarIfCollapsed, workspaceRow } from "./helpers.js";
 
-/** Admins see `name · admin` in the sidebar footer; users see `name · user` in `.user-account`. */
+/** Both roles show `name · role` in the shared sidebar footer. */
 function signedInAs(page: Page, username: string) {
   const role = username === "admin" ? "admin" : "user";
-  return page.locator(".sidebar-footer .sidebar-account, .user-account > span").filter({ hasText: new RegExp(`^${username} · ${role}$`) });
+  return page.locator(".sidebar-footer .sidebar-account").filter({ hasText: new RegExp(`^${username} · ${role}$`) });
+}
+
+/** A user's workspace-picker row for a conversation title in the given status ("Idle", "Closed", "Running"). */
+function pickerRow(page: Page, title: string, status: string) {
+  return page.locator("button.workspace-picker-row").filter({ hasText: title }).filter({ hasText: status });
+}
+
+/** The fixture's workspaces and data dir live under the temp root that contains `workspaceRoot`. */
+async function expectNoHostPath(page: Page, workspaceRoot: string): Promise<void> {
+  const tempRoot = path.dirname(workspaceRoot);
+  expect(tempRoot).toContain("chatwca-browser-auth-");
+  const html = await page.evaluate(() => document.documentElement.outerHTML);
+  expect(html).not.toContain(workspaceRoot);
+  expect(html).not.toContain(tempRoot);
 }
 
 async function login(page: Page, username: string): Promise<void> {
@@ -17,8 +31,10 @@ async function login(page: Page, username: string): Promise<void> {
   await expect(signedInAs(page, username)).toBeVisible();
 }
 
+/** Users are auto-selected into their first usable workspace; clicking the row again shows its picker. */
 async function selectShared(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Shared sandbox workspace", exact: true }).click();
+  await openSidebarIfCollapsed(page);
+  await workspaceRow(page, "Shared sandbox workspace").click();
   await expect(page.getByRole("button", { name: "New conversation", exact: true })).toBeEnabled();
 }
 async function openMembers(page: Page, workspaceName = "Shared sandbox workspace"): Promise<void> {
@@ -168,12 +184,12 @@ test("real sandbox users share exact persisted authors through reopen, fork and 
     await submit(alice, "Identical shared text");
     await expect(alice.locator(".message-user .message-heading strong")).toHaveText(["alice"]);
     await bob.goto("/"); await login(bob, "bob"); await selectShared(bob);
-    await bob.getByRole("button", { name: /Identical shared text.*idle/ }).first().click();
+    await pickerRow(bob, "Identical shared text", "Idle").first().click();
     await submit(bob, "Identical shared text");
     await expect(alice.locator(".message-user .message-heading strong")).toHaveText(["alice", "bob"]);
     await expect(bob.locator(".message-user .message-heading strong")).toHaveText(["alice", "bob"]);
     await bob.reload(); await selectShared(bob);
-    await bob.getByRole("button", { name: /Identical shared text.*idle/ }).first().click();
+    await pickerRow(bob, "Identical shared text", "Idle").first().click();
     await expect(bob.locator(".message-user .message-heading strong")).toHaveText(["alice", "bob"]);
     await bob.locator(".message-user .message-fork-button").last().click();
     await expect(bob.getByRole("textbox", { name: "Message", exact: true })).toHaveValue("Identical shared text");
@@ -193,11 +209,27 @@ test("real sandbox users share exact persisted authors through reopen, fork and 
     await submit(bob, "Identical shared text");
     await expect(bob.locator(".message-user .message-heading strong")).toHaveText(["bob"]);
     bob.once("dialog", async (dialog) => { expect(dialog.message()).toContain("all members"); await dialog.accept(); });
-    await bob.getByRole("button", { name: "Close shared runtime" }).click();
-    await bob.getByRole("button", { name: "Refresh conversations", exact: true }).click();
-    await bob.getByRole("button", { name: /Identical shared text.*closed/ }).first().click();
+    await bob.getByRole("button", { name: "Close session", exact: true }).click();
+    // Closing returns to the picker; the server pushes the updated history.
+    await pickerRow(bob, "Identical shared text", "Closed").first().click();
     await expect(bob.locator(".message-user .message-heading strong")).toHaveText(["bob"]);
   } finally { await aliceContext.close(); await bobContext.close(); }
+});
+
+test("user conversation and workspace info never expose host paths or tool names", async ({ page, authenticatedServer }) => {
+  await page.goto("/"); await login(page, "alice"); await selectShared(page);
+  await page.getByRole("button", { name: "New conversation", exact: true }).click();
+  await submit(page, "Privacy check");
+  const security = page.locator(".security-card");
+  if (!await security.isVisible()) await page.getByRole("button", { name: "Toggle conversation details" }).click();
+  await expect(security).toBeVisible();
+  await expect(security.locator(".prop-http-tools")).toHaveText(/^(Enabled|Disabled)$/);
+  await expect(security.locator(".prop-history-tools")).toHaveText(/^(Enabled|Disabled)$/);
+  await expect(security.locator(".prop-http-tools .pill, .prop-history-tools .pill")).toHaveCount(0);
+  await expectNoHostPath(page, authenticatedServer.workspaceRoot);
+  await page.getByRole("button", { name: "Workspace info Shared sandbox workspace", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Workspace info for Shared sandbox workspace", exact: true })).toBeVisible();
+  await expectNoHostPath(page, authenticatedServer.workspaceRoot);
 });
 
 test("a same-workspace member deletes another author's shared conversation for everyone", async ({ browser }) => {
@@ -207,10 +239,11 @@ test("a same-workspace member deletes another author's shared conversation for e
     await alice.goto("/"); await login(alice, "alice"); await selectShared(alice);
     await alice.getByRole("button", { name: "New conversation", exact: true }).click(); await submit(alice, "Delete Alice shared conversation");
     await bob.goto("/"); await login(bob, "bob"); await selectShared(bob);
-    await bob.getByRole("button", { name: /Delete Alice shared conversation.*idle/ }).click();
+    await pickerRow(bob, "Delete Alice shared conversation", "Idle").click();
+    await expect(bob.locator(".message-user .message-heading strong")).toHaveText(["alice"]);
     bob.once("dialog", async (dialog) => { expect(dialog.message()).toContain("all members"); await dialog.accept(); });
-    await bob.locator(".user-sidebar li").filter({ hasText: "Delete Alice shared conversation" }).getByRole("button", { name: "Delete", exact: true }).click();
-    await expect(bob.getByRole("button", { name: /Delete Alice shared conversation.*idle/ })).toHaveCount(0);
+    await bob.locator(".top-bar").getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(bob.locator("button.workspace-picker-row").filter({ hasText: "Delete Alice shared conversation" })).toHaveCount(0);
     await expect(alice.locator(".message-user")).toHaveCount(0);
     await expect(bob.getByRole("alert")).toHaveCount(0);
   } finally { await aliceContext.close(); await bobContext.close(); }
@@ -228,7 +261,7 @@ test("admin atomically grants a configured account; active user gets read-only a
     await admin.getByRole("checkbox", { name: "empty", exact: true }).check();
     await admin.getByRole("button", { name: "Save members", exact: true }).click();
     await expect(user.getByRole("button", { name: "Shared sandbox workspace", exact: true })).toBeVisible();
-    await selectShared(user); await user.getByText("Workspace Info", { exact: true }).click();
+    await selectShared(user); await user.getByRole("button", { name: "Workspace info Shared sandbox workspace", exact: true }).click();
     await expect(user.getByText("Read-only workspace information. Changes are managed by an administrator.")).toBeVisible();
     await expect(user.getByText("Conversation content may be sent to the configured model provider.")).toBeVisible();
     await expect(user.getByRole("checkbox")).toHaveCount(0);
@@ -280,7 +313,7 @@ test("revocation during admitted real-Pi provider IO evicts Alice and still deli
     await alice.goto("/"); await login(alice, "alice"); await selectShared(alice);
     await alice.getByRole("button", { name: "New conversation", exact: true }).click(); await submit(alice, "Before revoke");
     await bob.goto("/"); await login(bob, "bob"); await selectShared(bob);
-    await bob.getByRole("button", { name: /Before revoke.*idle/ }).click();
+    await pickerRow(bob, "Before revoke", "Idle").click();
     await alice.getByRole("textbox", { name: "Message", exact: true }).fill("Hold provider before revoke");
     await alice.getByRole("button", { name: "Send", exact: true }).click();
     await expect.poll(() => existsSync(path.join(controls, "preparation-entered"))).toBe(true);
@@ -309,7 +342,7 @@ test("revocation during admitted real-Pi provider IO evicts Alice and still deli
     await expect(alice.locator(".image-preview")).toHaveCount(0);
     expect(await alice.evaluate(() => (window as Window & { revokedPreviewCount?: number }).revokedPreviewCount)).toBeGreaterThan(0);
     await selectShared(bob);
-    await bob.getByRole("button", { name: /Before revoke.*streaming/ }).click();
+    await pickerRow(bob, "Before revoke", "Running").click();
     await expect(bob.locator(".rail-queued .queued-author")).toHaveText(["bob", "alice"]);
     writeFileSync(path.join(controls, "preparation-release"), "release");
     await expect(bob.locator(".message-user .message-heading strong")).toHaveText(["alice", "alice", "bob", "alice"]);

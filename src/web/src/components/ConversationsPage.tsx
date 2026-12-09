@@ -1,20 +1,16 @@
 import * as React from "react";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useMemo } from "react";
 
-import {
-  MAX_CONVERSATION_TITLE_LENGTH,
-  type PublicConfig,
-} from "../../../shared/protocol.js";
+import type { PublicConfig } from "../../../shared/protocol.js";
 import type { ChatSocketClient } from "../api/client.js";
 import type { ChatViewState } from "../api/view-state.js";
 import { useShell } from "./AppShell.js";
-import { ConversationProperties } from "./ConversationProperties.js";
+import { ConversationTopBarActions, ConversationView, useConversationSheet } from "./ConversationChrome.js";
 import { ConversationTitle } from "./ConversationTitle.js";
-import { canCloseConversation, canDeleteConversation } from "./chat-interactions.js";
 import { DraftComposer } from "./DraftComposer.js";
 import { MessageTimeline, type SearchMessageTarget } from "./MessageTimeline.js";
 import { NetworkBlockedNotices } from "./NetworkBlockedNotices.js";
-import { PropertiesPanel, PropertiesPanelToggle, usePropertiesPanel } from "./PropertiesPanel.js";
+import { usePropertiesPanel } from "./PropertiesPanel.js";
 import { TopBar } from "./TopBar.js";
 import { WorkspaceConversationPicker } from "./WorkspaceConversationPicker.js";
 import { conversationFacts } from "./conversation-facts.js";
@@ -51,10 +47,6 @@ export function ConversationsPage({ client, chat, server, controller, onOpenSear
     conversationError,
     setConversationError,
   } = controller;
-  const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
-  const [mobileRenaming, setMobileRenaming] = useState(false);
-  const [mobileTitleDraft, setMobileTitleDraft] = useState("");
-  const mobileTitleInput = useRef<HTMLInputElement>(null);
   const connected = chat.connection === "connected";
   const liveStatuses = useMemo(
     () => Object.fromEntries(
@@ -89,6 +81,7 @@ export function ConversationsPage({ client, chat, server, controller, onOpenSear
         workspaceUnavailable: selectedWorkspaceUnavailable,
       });
   const actions = useConversationActions({
+    role: "admin",
     client,
     controller,
     connected,
@@ -100,171 +93,15 @@ export function ConversationsPage({ client, chat, server, controller, onOpenSear
   });
   const panel = usePropertiesPanel(selectedSummary?.id ?? null);
   const title = facts?.title ?? selectedWorkspace?.name ?? "Conversations";
-  const job = facts?.status.job ?? null;
   const loading = selectedSummary !== undefined && loadingConversationId === selectedSummary.id;
   const securityLabel = facts?.security?.label ?? (facts?.live === false ? "Unavailable while closed" : "Loading security profile…");
-
-  useEffect(() => {
-    setMobileActionsOpen(false);
-    setMobileRenaming(false);
-    setMobileTitleDraft(title);
-  }, [selectedSummary?.id]);
-
-  useEffect(() => {
-    if (mobileRenaming) mobileTitleInput.current?.select();
-  }, [mobileRenaming]);
-
-  async function submitMobileTitle(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault();
-    const nextTitle = mobileTitleDraft.trim();
-    if (!actions.rename.enabled || nextTitle.length === 0 || nextTitle === title) return;
-    try {
-      await actions.rename.run(nextTitle);
-      setMobileActionsOpen(false);
-      setMobileRenaming(false);
-    } catch {
-      mobileTitleInput.current?.focus();
-    }
-  }
 
   const visibleError = conversationError ?? server.error ?? chat.lastError?.message;
 
   const titleBlock = facts === undefined ? null : (
     <ConversationTitle facts={facts} opening={loading && selectedConversation === undefined} rename={actions.rename} />
   );
-
-  const sheetContent = mobileRenaming ? (
-    <form className="mobile-title-form" onSubmit={(event) => void submitMobileTitle(event)}>
-      <label htmlFor="mobile-conversation-title">Conversation title</label>
-      <input
-        ref={mobileTitleInput}
-        id="mobile-conversation-title"
-        value={mobileTitleDraft}
-        maxLength={MAX_CONVERSATION_TITLE_LENGTH}
-        disabled={!actions.rename.enabled}
-        onChange={(event) => setMobileTitleDraft(event.target.value)}
-      />
-      <div>
-        <button className="btn ghost" type="button" onClick={() => setMobileRenaming(false)}>
-          Cancel
-        </button>
-        <button
-          className="btn primary"
-          type="submit"
-          disabled={!actions.rename.enabled || mobileTitleDraft.trim().length === 0 || mobileTitleDraft.trim() === title}
-        >
-          {actions.rename.pending ? "Saving…" : "Save"}
-        </button>
-      </div>
-    </form>
-  ) : (
-    <>
-      <div className="mobile-conversation-actions">
-        {job !== null && (
-          <button
-            type="button"
-            onClick={() => {
-              setMobileActionsOpen(false);
-              onOpenJobRun(job.jobId, job.runId);
-            }}
-          >
-            View scheduled run
-          </button>
-        )}
-        <button
-          type="button"
-          disabled={!actions.create.enabled}
-          onClick={() => {
-            setMobileActionsOpen(false);
-            void actions.create.run();
-          }}
-        >
-          {actions.create.pending ? "Creating…" : "New conversation"}
-        </button>
-        <button type="button" disabled={!actions.rename.enabled} onClick={() => setMobileRenaming(true)}>
-          Rename
-        </button>
-        <button
-          type="button"
-          disabled={!actions.close.enabled}
-          onClick={() => {
-            setMobileActionsOpen(false);
-            void actions.close.run();
-          }}
-        >
-          {actions.close.pending ? "Closing…" : "Close session"}
-        </button>
-        <button
-          className="mobile-delete-action"
-          type="button"
-          disabled={!actions.remove.enabled}
-          onClick={() => {
-            setMobileActionsOpen(false);
-            void actions.remove.run();
-          }}
-        >
-          {actions.remove.pending ? "Deleting…" : "Delete"}
-        </button>
-      </div>
-      {facts !== undefined && (
-        <div className="mobile-conversation-properties">
-          <ConversationProperties facts={facts} />
-        </div>
-      )}
-    </>
-  );
-
-  const conversationActions = selectedWorkspace === undefined || facts === undefined ? null : (
-    <>
-      {job !== null && (
-        <button className="pill job-pill" type="button" onClick={() => onOpenJobRun(job.jobId, job.runId)}>
-          <Icon name="clock" size={11} />
-          Scheduled job · View run
-        </button>
-      )}
-      <button
-        className="btn"
-        type="button"
-        disabled={!actions.create.enabled}
-        title={selectedWorkspace.available && selectedWorkspace.usable
-          ? `Start a new conversation in ${selectedWorkspace.name}`
-          : "This workspace cannot start conversations"}
-        onClick={() => void actions.create.run()}
-      >
-        <Icon name="plus" />
-        <span className="btn-label">{actions.create.pending ? "Creating…" : `New in ${selectedWorkspace.name}`}</span>
-      </button>
-      <button
-        className="btn danger"
-        type="button"
-        disabled={!actions.remove.enabled}
-        title={job !== null
-          ? "A scheduled run owns this conversation"
-          : canDeleteConversation(selectedConversation?.status ?? selectedSummary!.status)
-            ? "Delete this conversation permanently"
-            : "Active runs cannot be deleted"}
-        onClick={() => void actions.remove.run()}
-      >
-        {actions.remove.pending ? "Deleting…" : "Delete"}
-      </button>
-      <button
-        className="btn"
-        type="button"
-        disabled={!actions.close.enabled}
-        title={job !== null
-          ? "A scheduled run owns this conversation"
-          : selectedConversation === undefined
-            ? "This conversation is not running"
-            : canCloseConversation(selectedConversation.status)
-              ? "Close this live session"
-              : "Active runs must finish or be aborted before closing"}
-        onClick={() => void actions.close.run()}
-      >
-        {actions.close.pending ? "Closing…" : "Close session"}
-      </button>
-      <PropertiesPanelToggle panel={panel} />
-    </>
-  );
+  const sheet = useConversationSheet({ facts, actions, onOpenJobRun });
 
   return (
     <main className="conversation-page">
@@ -282,15 +119,7 @@ export function ConversationsPage({ client, chat, server, controller, onOpenSear
           mobileDetail: (
             <span aria-label={`Conversation security: ${securityLabel}`}>{securityLabel}</span>
           ),
-          sheet: {
-            open: mobileActionsOpen,
-            onOpenChange: (open: boolean) => {
-              if (open) setMobileTitleDraft(title);
-              setMobileRenaming(false);
-              setMobileActionsOpen(open);
-            },
-            content: sheetContent,
-          },
+          sheet,
         } : {})}
         connected={connected}
         {...(selectedWorkspace !== undefined && selectedSummary === undefined ? {
@@ -305,7 +134,17 @@ export function ConversationsPage({ client, chat, server, controller, onOpenSear
               {actions.create.pending ? "Creating…" : "New conversation"}
             </button>
           ),
-        } : conversationActions === null ? {} : { actions: conversationActions })}
+        } : selectedWorkspace === undefined || facts === undefined ? {} : {
+          actions: (
+            <ConversationTopBarActions
+              facts={facts}
+              workspace={selectedWorkspace}
+              actions={actions}
+              panel={panel}
+              onOpenJobRun={onOpenJobRun}
+            />
+          ),
+        })}
       />
 
         {selectedWorkspace === undefined ? (
@@ -353,94 +192,75 @@ export function ConversationsPage({ client, chat, server, controller, onOpenSear
             }}
           />
         ) : (
-          <div className={`conversation-layout${panel.open ? " has-panel" : ""}`}>
-            <section className="conversation-content">
-              {visibleError !== undefined && visibleError !== null && (
-                <div className="page-error conversation-alert" role="alert">{visibleError}</div>
-              )}
-              {loading && selectedConversation === undefined ? (
-                <div className="conversation-placeholder">
-                  {titleBlock}
-                  <div className="content-empty">
-                    <span className="loading-spinner" aria-hidden="true" />
-                    <p>Opening conversation…</p>
+          <ConversationView
+            facts={facts}
+            panel={panel}
+            error={visibleError}
+            titleBlock={titleBlock}
+            opening={loading && selectedConversation === undefined}
+            closed={selectedConversation === undefined ? {
+              runnable: selectedSummary.runnable,
+              unavailableHint: `Restore ${selectedSummary.cwd} before reopening this session.`,
+            } : null}
+            onOpenJobRun={onOpenJobRun}
+          >
+            {selectedConversation !== undefined && (
+              <div className={`conversation-workspace${(selectedProjection?.networkBlocked.length ?? 0) > 0 ? " has-network-notices" : ""}${searchTarget?.conversationId === selectedConversation.id ? " has-search-notice" : ""}`}>
+                {searchTarget?.conversationId === selectedConversation.id && (
+                  <div className="search-message-notice" role="status">
+                    <span>{selectedConversation.messages.some((message) => message.entryId === searchTarget.entryId)
+                      ? "Opened a cached search match."
+                      : "This cached message is no longer on the saved branch. The conversation may have changed; no branch was switched."}</span>
+                    {onOpenSearch && <button type="button" onClick={onOpenSearch}>Back to search results</button>}
                   </div>
-                </div>
-              ) : selectedConversation === undefined ? (
-                <div className="conversation-placeholder">
-                  {titleBlock}
-                  <div className="content-empty">
-                    <h2>{selectedSummary.runnable ? "Conversation closed" : "Workspace unavailable"}</h2>
-                    <p>
-                      {selectedSummary.runnable
-                        ? "Select it again to reopen the persisted session."
-                        : `Restore ${selectedSummary.cwd} before reopening this session.`}
-                    </p>
-                  </div>
-                </div>
-              ) : (
-                <div className={`conversation-workspace${(selectedProjection?.networkBlocked.length ?? 0) > 0 ? " has-network-notices" : ""}${searchTarget?.conversationId === selectedConversation.id ? " has-search-notice" : ""}`}>
-                  {searchTarget?.conversationId === selectedConversation.id && (
-                    <div className="search-message-notice" role="status">
-                      <span>{selectedConversation.messages.some((message) => message.entryId === searchTarget.entryId)
-                        ? "Opened a cached search match."
-                        : "This cached message is no longer on the saved branch. The conversation may have changed; no branch was switched."}</span>
-                      {onOpenSearch && <button type="button" onClick={onOpenSearch}>Back to search results</button>}
-                    </div>
-                  )}
-                  {(selectedProjection?.networkBlocked.length ?? 0) > 0 && (
-                    <NetworkBlockedNotices
-                      notices={selectedProjection?.networkBlocked ?? []}
-                      onDismiss={() => client.dismissNetworkBlocked(selectedConversation.id)}
-                    />
-                  )}
-                  <MessageTimeline
-                    conversationId={selectedConversation.id}
-                    focusEntryId={searchTarget?.conversationId === selectedConversation.id ? searchTarget.entryId : null}
-                    messages={selectedConversation.messages}
-                    notices={selectedProjection?.notices ?? []}
-                    queue={selectedConversation.queue}
-                    streaming={selectedConversation.status === "streaming"}
-                    cwd={selectedConversation.cwd}
-                    header={titleBlock}
-                    canFork={actions.branch.enabled}
-                    forkingEntryId={actions.branch.pending?.kind === "fork" && actions.branch.pending.conversationId === selectedConversation.id
-                      ? actions.branch.pending.entryId
-                      : null}
-                    rewindingEntryId={actions.branch.pending?.kind === "rewind" && actions.branch.pending.conversationId === selectedConversation.id
-                      ? actions.branch.pending.entryId
-                      : null}
-                    onFork={(entryId) => void actions.branch.fork(entryId)}
-                    onRewind={(entryId) => void actions.branch.rewind(entryId)}
+                )}
+                {(selectedProjection?.networkBlocked.length ?? 0) > 0 && (
+                  <NetworkBlockedNotices
+                    notices={selectedProjection?.networkBlocked ?? []}
+                    onDismiss={() => client.dismissNetworkBlocked(selectedConversation.id)}
                   />
-                  <DraftComposer
-                    key={selectedConversation.id}
-                    client={client}
-                    conversationId={selectedConversation.id}
-                    status={selectedConversation.status}
-                    queue={selectedConversation.queue}
-                    connected={connected && !selectedWorkspaceUnavailable && pendingAction === null}
-                    mutationLocked={selectedConversation.owner?.kind === "scheduled-job"}
-                    {...(server.config === undefined ? {} : {
-                      imageLimits: {
-                        maxImages: server.config.maxImages,
-                        maxImageBytes: server.config.maxImageBytes,
-                        maxTotalImageBytes: server.config.maxTotalImageBytes,
-                      },
-                    })}
-                    onPrompt={actions.prompt}
-                    onAbort={actions.abort}
-                    onError={(error) => setConversationError(errorMessage(error, "Unable to send the command."))}
-                  />
-                </div>
-              )}
-            </section>
-            {facts !== undefined && (
-              <PropertiesPanel panel={panel}>
-                <ConversationProperties facts={facts} onOpenJobRun={onOpenJobRun} />
-              </PropertiesPanel>
+                )}
+                <MessageTimeline
+                  conversationId={selectedConversation.id}
+                  focusEntryId={searchTarget?.conversationId === selectedConversation.id ? searchTarget.entryId : null}
+                  messages={selectedConversation.messages}
+                  notices={selectedProjection?.notices ?? []}
+                  queue={selectedConversation.queue}
+                  streaming={selectedConversation.status === "streaming"}
+                  cwd={selectedConversation.cwd}
+                  header={titleBlock}
+                  canFork={actions.branch.enabled}
+                  forkingEntryId={actions.branch.pending?.kind === "fork" && actions.branch.pending.conversationId === selectedConversation.id
+                    ? actions.branch.pending.entryId
+                    : null}
+                  rewindingEntryId={actions.branch.pending?.kind === "rewind" && actions.branch.pending.conversationId === selectedConversation.id
+                    ? actions.branch.pending.entryId
+                    : null}
+                  onFork={(entryId) => void actions.branch.fork(entryId)}
+                  onRewind={(entryId) => void actions.branch.rewind(entryId)}
+                />
+                <DraftComposer
+                  key={selectedConversation.id}
+                  client={client}
+                  conversationId={selectedConversation.id}
+                  status={selectedConversation.status}
+                  queue={selectedConversation.queue}
+                  connected={connected && !selectedWorkspaceUnavailable && pendingAction === null}
+                  mutationLocked={selectedConversation.owner?.kind === "scheduled-job"}
+                  {...(server.config === undefined ? {} : {
+                    imageLimits: {
+                      maxImages: server.config.maxImages,
+                      maxImageBytes: server.config.maxImageBytes,
+                      maxTotalImageBytes: server.config.maxTotalImageBytes,
+                    },
+                  })}
+                  onPrompt={actions.prompt}
+                  onAbort={actions.abort}
+                  onError={(error) => setConversationError(errorMessage(error, "Unable to send the command."))}
+                />
+              </div>
             )}
-          </div>
+          </ConversationView>
         )}
     </main>
   );

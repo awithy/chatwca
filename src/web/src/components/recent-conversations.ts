@@ -2,20 +2,35 @@ import type {
   ConversationState,
   ConversationSummary,
   LiveConversationStatus,
+  UserConversationSummary,
 } from "../../../shared/protocol.js";
+import type { BrowserUserConversation } from "../api/state.js";
 
 export const RECENT_CONVERSATION_LIMIT = 12;
 
-export interface RecentConversation {
+/** A Recent row; `S` is the role's summary type (admin `ConversationSummary`, user `UserConversationSummary`). */
+export interface RecentConversation<S = ConversationSummary> {
   readonly id: string;
   readonly workspaceId: string;
   readonly title: string;
   readonly status: ConversationSummary["status"] | LiveConversationStatus;
   readonly modifiedAt: number;
+  /** A scheduled run owns it (admin `owner`, user `mutationLocked`). */
   readonly scheduledJob: boolean;
   readonly runnable: boolean;
   /** History summary, or one synthesized from the live projection, used to open the row. */
-  readonly summary: ConversationSummary;
+  readonly summary: S;
+}
+
+/** The fields of a live projection that Recent reads. */
+interface LiveRecentRow<S> {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly title: string;
+  readonly status: LiveConversationStatus;
+  readonly lastActiveAt: number;
+  readonly scheduledJob: boolean;
+  readonly summary: () => S;
 }
 
 /** Summary-shaped view of a live projection, matching the selected-conversation fallback. */
@@ -35,6 +50,46 @@ export function summaryFromProjection(conversation: ConversationState): Conversa
   };
 }
 
+/** User-role counterpart of `summaryFromProjection`; carries no host paths. */
+export function userSummaryFromProjection(conversation: BrowserUserConversation): UserConversationSummary {
+  return {
+    id: conversation.id,
+    workspaceId: conversation.workspaceId,
+    title: conversation.title,
+    createdAt: conversation.createdAt,
+    modifiedAt: conversation.lastActiveAt,
+    messageCount: conversation.messages.length,
+    status: conversation.status === "aborting" ? "streaming" : conversation.status,
+    runnable: true,
+    mutationLocked: conversation.mutationLocked,
+  };
+}
+
+function mergeRows<S>(
+  history: readonly RecentConversation<S>[],
+  live: readonly LiveRecentRow<S>[],
+  limit: number,
+): RecentConversation<S>[] {
+  const merged = new Map<string, RecentConversation<S>>();
+  for (const row of history) merged.set(row.id, row);
+  for (const conversation of live) {
+    const existing = merged.get(conversation.id);
+    merged.set(conversation.id, {
+      id: conversation.id,
+      workspaceId: conversation.workspaceId,
+      title: conversation.title.trim() || existing?.title || "",
+      status: conversation.status,
+      modifiedAt: Math.max(conversation.lastActiveAt, existing?.modifiedAt ?? 0),
+      scheduledJob: conversation.scheduledJob,
+      runnable: existing?.runnable ?? true,
+      summary: existing?.summary ?? conversation.summary(),
+    });
+  }
+  return [...merged.values()]
+    .sort((left, right) => right.modifiedAt - left.modifiedAt || left.id.localeCompare(right.id))
+    .slice(0, Math.max(0, limit));
+}
+
 /**
  * Interim cross-workspace Recent list (design doc §6.2): the selected workspace's
  * history merged with every live projection, de-duplicated by id, newest first.
@@ -45,9 +100,8 @@ export function mergeRecentConversations(
   live: readonly ConversationState[],
   limit = RECENT_CONVERSATION_LIMIT,
 ): RecentConversation[] {
-  const merged = new Map<string, RecentConversation>();
-  for (const summary of history) {
-    merged.set(summary.id, {
+  return mergeRows(
+    history.map((summary) => ({
       id: summary.id,
       workspaceId: summary.workspaceId,
       title: summary.title,
@@ -56,22 +110,46 @@ export function mergeRecentConversations(
       scheduledJob: summary.owner?.kind === "scheduled-job",
       runnable: summary.runnable,
       summary,
-    });
-  }
-  for (const conversation of live) {
-    const existing = merged.get(conversation.id);
-    merged.set(conversation.id, {
+    })),
+    live.map((conversation) => ({
       id: conversation.id,
       workspaceId: conversation.workspaceId,
-      title: conversation.title.trim() || existing?.title || "",
+      title: conversation.title,
       status: conversation.status,
-      modifiedAt: Math.max(conversation.lastActiveAt, existing?.modifiedAt ?? 0),
+      lastActiveAt: conversation.lastActiveAt,
       scheduledJob: conversation.owner?.kind === "scheduled-job",
-      runnable: existing?.runnable ?? true,
-      summary: existing?.summary ?? summaryFromProjection(conversation),
-    });
-  }
-  return [...merged.values()]
-    .sort((left, right) => right.modifiedAt - left.modifiedAt || left.id.localeCompare(right.id))
-    .slice(0, Math.max(0, limit));
+      summary: () => summaryFromProjection(conversation),
+    })),
+    limit,
+  );
+}
+
+/** `mergeRecentConversations` over user projections (`userHistory`, `userConversations`). */
+export function mergeUserRecentConversations(
+  history: readonly UserConversationSummary[],
+  live: readonly BrowserUserConversation[],
+  limit = RECENT_CONVERSATION_LIMIT,
+): RecentConversation<UserConversationSummary>[] {
+  return mergeRows(
+    history.map((summary) => ({
+      id: summary.id,
+      workspaceId: summary.workspaceId,
+      title: summary.title,
+      status: summary.status,
+      modifiedAt: summary.modifiedAt,
+      scheduledJob: summary.mutationLocked,
+      runnable: summary.runnable,
+      summary,
+    })),
+    live.map((conversation) => ({
+      id: conversation.id,
+      workspaceId: conversation.workspaceId,
+      title: conversation.title,
+      status: conversation.status,
+      lastActiveAt: conversation.lastActiveAt,
+      scheduledJob: conversation.mutationLocked,
+      summary: () => userSummaryFromProjection(conversation),
+    })),
+    limit,
+  );
 }

@@ -207,6 +207,132 @@
   background: var(--surface-subtle);
 }
 
+/* User workspace search (design doc §6.9): a top-bar field with a results popover. */
+.user-search {
+  position: relative;
+  min-width: 0;
+}
+
+.user-search-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--input-border);
+  border-radius: 7px;
+  color: var(--faint);
+  background: var(--surface-subtle);
+}
+
+.user-search-form:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+.user-search-form input {
+  width: 13rem;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  color: var(--text);
+  background: transparent;
+  font-size: 12px;
+}
+
+.user-search-form input::placeholder {
+  color: var(--faint);
+}
+
+.user-search-results {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 6px);
+  right: 0;
+  display: grid;
+  gap: 10px;
+  width: min(26rem, calc(100vw - 20px));
+  max-height: min(60dvh, 32rem);
+  overflow: auto;
+  padding: 10px;
+  border: 1px solid var(--input-border);
+  border-radius: 10px;
+  background: var(--surface-raised);
+  box-shadow: 0 16px 48px var(--shadow);
+}
+
+.user-search.is-sheet {
+  padding: 10px 12px 4px;
+}
+
+.user-search.is-sheet .user-search-form input {
+  width: 100%;
+}
+
+.user-search.is-sheet .user-search-results {
+  position: static;
+  width: auto;
+  max-height: none;
+  margin-top: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.user-search-state {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.user-search-result h3 {
+  margin: 0 0 6px;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.user-search-excerpt {
+  display: grid;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-subtle);
+}
+
+.user-search-excerpt + .user-search-excerpt {
+  margin-top: 6px;
+}
+
+.user-search-excerpt p {
+  margin: 0;
+}
+
+.user-search-role {
+  color: var(--faint);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.user-search-text {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.user-search-excerpt .btn {
+  justify-self: start;
+}
+
 @media (max-width: 1050px) {
   .conversation-layout.has-panel {
     grid-template-columns: minmax(0, 1fr);
@@ -237,6 +363,10 @@
 
   .top-bar-actions .btn-label {
     max-width: 9rem;
+  }
+
+  .user-search-form input {
+    width: 8rem;
   }
 }
 

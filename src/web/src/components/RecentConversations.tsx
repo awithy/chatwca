@@ -1,18 +1,23 @@
 import * as React from "react";
 import { useEffect, useState } from "react";
 
-import type { WorkspaceSummary } from "../../../shared/protocol.js";
 import type { RecentConversation } from "./recent-conversations.js";
 import { StatusRing, conversationRingState, ringLabel } from "./ui/StatusRing.js";
 import { formatRelativeTime } from "./ui/format.js";
 
-export interface RecentConversationsProps {
-  readonly conversations: readonly RecentConversation[];
-  readonly workspaces: readonly WorkspaceSummary[];
+/** Only the id and name are read, so admin and user workspace summaries both fit. */
+interface NamedWorkspace {
+  readonly id: string;
+  readonly name: string;
+}
+
+export interface RecentConversationsProps<S> {
+  readonly conversations: readonly RecentConversation<S>[];
+  readonly workspaces: readonly NamedWorkspace[];
   readonly selectedConversationId: string | null;
-  readonly selectedWorkspace: WorkspaceSummary | null;
+  readonly selectedWorkspace: NamedWorkspace | null;
   readonly disabled: boolean;
-  readonly onOpen: (conversation: RecentConversation) => void;
+  readonly onOpen: (conversation: RecentConversation<S>) => void;
   readonly onShowAll: () => void;
 }
 
@@ -26,7 +31,7 @@ function useMinuteClock(): number {
   return now;
 }
 
-export function RecentConversations({
+export function RecentConversations<S>({
   conversations,
   workspaces,
   selectedConversationId,
@@ -34,7 +39,7 @@ export function RecentConversations({
   disabled,
   onOpen,
   onShowAll,
-}: RecentConversationsProps) {
+}: RecentConversationsProps<S>) {
   const now = useMinuteClock();
   const workspaceNames = new Map(workspaces.map((workspace) => [workspace.id, workspace.name]));
 

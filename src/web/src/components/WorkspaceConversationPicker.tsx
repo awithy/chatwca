@@ -3,22 +3,42 @@ import * as React from "react";
 import type {
   ConversationSummary,
   LiveConversationStatus,
-  WorkspaceSummary,
 } from "../../../shared/protocol.js";
 import { conversationTitle, orderConversations } from "./conversation-list.js";
 
 type DisplayStatus = ConversationSummary["status"] | LiveConversationStatus;
 
-export interface WorkspaceConversationPickerProps {
-  readonly workspace: WorkspaceSummary;
-  readonly conversations: readonly ConversationSummary[];
+/** The workspace fields the picker reads; users have no `path`. */
+export interface PickerWorkspace {
+  readonly id: string;
+  readonly name: string;
+  readonly available: boolean;
+  readonly usable: boolean;
+  /** Admin only; users never see host paths. */
+  readonly path?: string;
+}
+
+/** The summary fields the picker reads; admin and user summaries both fit. */
+export interface PickerConversation {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly title: string;
+  readonly modifiedAt: number;
+  readonly messageCount: number;
+  readonly status: ConversationSummary["status"];
+  readonly runnable: boolean;
+}
+
+export interface WorkspaceConversationPickerProps<S extends PickerConversation> {
+  readonly workspace: PickerWorkspace;
+  readonly conversations: readonly S[];
   readonly liveStatuses: Readonly<Record<string, LiveConversationStatus>>;
   readonly connected: boolean;
   readonly historyPending: boolean;
   readonly historyError: string | null;
   readonly actionPending: boolean;
   readonly error: string | null;
-  readonly onSelect: (conversation: ConversationSummary) => void;
+  readonly onSelect: (conversation: S) => void;
 }
 
 function statusLabel(status: DisplayStatus): string {
@@ -38,7 +58,7 @@ function formatModified(timestamp: number): string {
   }).format(timestamp);
 }
 
-export function WorkspaceConversationPicker({
+export function WorkspaceConversationPicker<S extends PickerConversation>({
   workspace,
   conversations,
   liveStatuses,
@@ -48,7 +68,7 @@ export function WorkspaceConversationPicker({
   actionPending,
   error,
   onSelect,
-}: WorkspaceConversationPickerProps) {
+}: WorkspaceConversationPickerProps<S>) {
   const scopedConversations = orderConversations(
     conversations.filter((conversation) => conversation.workspaceId === workspace.id),
   );
@@ -67,7 +87,7 @@ export function WorkspaceConversationPicker({
                 ? "Workspace blocked by policy"
                 : `Start in ${workspace.name}`}
           </h1>
-          <p className="workspace-picker-path">{workspace.path}</p>
+          {workspace.path !== undefined && <p className="workspace-picker-path">{workspace.path}</p>}
         </div>
       </header>
 

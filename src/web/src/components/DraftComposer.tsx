@@ -1,3 +1,4 @@
+import * as React from "react";
 import { useCallback, useSyncExternalStore } from "react";
 
 import type { ChatSocketClient } from "../api/client.js";

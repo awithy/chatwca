@@ -78,7 +78,7 @@ describe("Icon", () => {
       const html = renderToStaticMarkup(createElement(Icon, { name }));
       expect(html).toMatch(/^<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">/);
     }
-    expect(iconNames).toHaveLength(13);
+    expect(iconNames).toHaveLength(14);
   });
   it("accepts className and size", () => {
     const html = renderToStaticMarkup(createElement(Icon, { name: "panel", className: "x", size: 18 }));

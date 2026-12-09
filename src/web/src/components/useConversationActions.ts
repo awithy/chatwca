@@ -4,15 +4,18 @@ import type {
   ConversationState,
   ConversationSummary,
   UiImage,
+  UserConversationSummary,
+  UserWorkspaceSummary,
   WorkspaceSummary,
 } from "../../../shared/protocol.js";
 import type { ChatSocketClient } from "../api/client.js";
+import type { BrowserUserConversation } from "../api/state.js";
 import {
   canCloseConversation,
   canDeleteConversation,
   type PromptAction,
 } from "./chat-interactions.js";
-import type { ConversationController } from "./useConversationController.js";
+import type { ConversationActionLock } from "./useConversationController.js";
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
@@ -49,42 +52,68 @@ export interface ConversationActions {
   readonly prompt: (action: PromptAction, text: string, images: readonly UiImage[]) => Promise<void>;
 }
 
-export interface ConversationActionsInput {
+interface ConversationActionsCommon {
   readonly client: ChatSocketClient;
-  readonly controller: ConversationController;
+  readonly controller: ConversationActionLock;
   readonly connected: boolean;
-  readonly workspace: WorkspaceSummary | undefined;
   /** The directory was reported unavailable, even if the summary still says available. */
   readonly workspaceUnavailable: boolean;
-  readonly summary: ConversationSummary | undefined;
-  readonly conversation: ConversationState | undefined;
   /** Called after an action moves to another conversation (closes the mobile drawer). */
   readonly onNavigate: () => void;
 }
 
+/** Admin projections carry the job owner; user projections only say whether mutation is locked. */
+export type ConversationActionsInput = ConversationActionsCommon & (
+  | {
+    readonly role: "admin";
+    readonly workspace: WorkspaceSummary | undefined;
+    readonly summary: ConversationSummary | undefined;
+    readonly conversation: ConversationState | undefined;
+  }
+  | {
+    readonly role: "user";
+    readonly workspace: UserWorkspaceSummary | undefined;
+    readonly summary: UserConversationSummary | undefined;
+    readonly conversation: BrowserUserConversation | undefined;
+  }
+);
+
+/** Confirmation texts; each role keeps its existing wording. */
+const CONFIRMATIONS = {
+  admin: {
+    close: (_title: string) => "Close the shared runtime for all members? This releases the runtime rather than hiding a personal tab. Saved history is retained.",
+    remove: (title: string) => `Delete “${title}” for all members? This cannot be undone. Workspace membership is unchanged.`,
+    rewind: (title: string) => `Rewind “${title}” to this message for all members? The current conversation will be permanently deleted, and this message will be copied into the new conversation’s composer as an unattributed draft until submitted. This cannot be undone.`,
+  },
+  user: {
+    close: (_title: string) => "Close the shared runtime for all members? This does not delete its history or merely hide a personal tab.",
+    remove: (_title: string) => "Delete this conversation for all members? This cannot be undone and does not change workspace membership.",
+    rewind: (_title: string) => "Rewind this shared conversation? This replaces its active branch for all members. The selected message becomes an unattributed draft until you submit it.",
+  },
+} satisfies Record<"admin" | "user", Record<"close" | "remove" | "rewind", (title: string) => string>>;
+
+/** Whether a scheduled run (admin: `owner`; user: `mutationLocked`) owns the conversation. */
+function isMutationLocked(input: ConversationActionsInput): boolean {
+  return input.role === "admin"
+    ? (input.conversation?.owner ?? input.summary?.owner)?.kind === "scheduled-job"
+    : input.conversation?.mutationLocked ?? input.summary?.mutationLocked ?? false;
+}
+
 /**
- * Admin create, rename, close, delete, fork, rewind, abort and prompt wiring for the selected
+ * Create, rename, close, delete, fork, rewind, abort and prompt wiring for the selected
  * conversation, with one enablement rule per action (design doc §6.3). The top bar, the `⋮` sheet
- * and the title block all consume it, so their rules cannot drift.
+ * and the title block consume it on both the admin and the user page, so their rules cannot drift.
  */
-export function useConversationActions({
-  client,
-  controller,
-  connected,
-  workspace,
-  workspaceUnavailable,
-  summary,
-  conversation,
-  onNavigate,
-}: ConversationActionsInput): ConversationActions {
+export function useConversationActions(input: ConversationActionsInput): ConversationActions {
+  const { client, controller, connected, workspace, workspaceUnavailable, summary, conversation, onNavigate } = input;
+  const confirmations = CONFIRMATIONS[input.role];
   const { pendingAction, isPending, runExclusive, loadingConversationId, setConversationError } = controller;
   const [branchAction, setBranchAction] = useState<BranchAction | null>(null);
   const focusComposerConversationIdRef = useRef<string | null>(null);
 
   const workspaceBlocked = workspace !== undefined && workspace.available && !workspace.usable;
   const loading = summary !== undefined && loadingConversationId === summary.id;
-  const owner = conversation?.owner ?? summary?.owner;
-  const mutationLocked = owner?.kind === "scheduled-job";
+  const mutationLocked = isMutationLocked(input);
   const status = conversation?.status ?? summary?.status;
   const idle = connected && pendingAction === null && !loading;
   const createEnabled = connected && pendingAction === null && !loading &&
@@ -175,10 +204,7 @@ export function useConversationActions({
 
   async function rewindConversation(entryId: string): Promise<void> {
     if (conversation === undefined || !canStartBranch()) return;
-    const title = conversation.title.trim() || "Untitled conversation";
-    const confirmed = window.confirm(
-      `Rewind “${title}” to this message for all members? The current conversation will be permanently deleted, and this message will be copied into the new conversation’s composer as an unattributed draft until submitted. This cannot be undone.`,
-    );
+    const confirmed = window.confirm(confirmations.rewind(conversation.title.trim() || "Untitled conversation"));
     if (!confirmed) return;
 
     const conversationId = conversation.id;
@@ -211,7 +237,7 @@ export function useConversationActions({
 
   async function closeConversation(): Promise<void> {
     if (conversation === undefined || isPending()) return;
-    if (!window.confirm("Close the shared runtime for all members? This releases the runtime rather than hiding a personal tab. Saved history is retained.")) return;
+    if (!window.confirm(confirmations.close(conversation.title.trim() || "Untitled conversation"))) return;
     setConversationError(null);
     try {
       await runExclusive("conversation.close", () => client.send({
@@ -226,9 +252,7 @@ export function useConversationActions({
 
   async function deleteConversation(): Promise<void> {
     if (summary === undefined || isPending()) return;
-    const confirmed = window.confirm(
-      `Delete “${summary.title.trim() || "Untitled conversation"}” for all members? This cannot be undone. Workspace membership is unchanged.`,
-    );
+    const confirmed = window.confirm(confirmations.remove(summary.title.trim() || "Untitled conversation"));
     if (!confirmed) return;
 
     setConversationError(null);
@@ -275,7 +299,7 @@ export function useConversationActions({
       run: deleteConversation,
     },
     branch: {
-      enabled: connected && conversation !== undefined && conversation.owner === undefined &&
+      enabled: connected && conversation !== undefined && !mutationLocked &&
         !workspaceUnavailable && !workspaceBlocked && pendingAction === null && conversation.status === "idle",
       pending: branchAction,
       fork: forkConversation,

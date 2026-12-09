@@ -23,26 +23,22 @@ export interface WorkspaceUpdateInput {
   readonly acknowledgeWritableMounts?: true;
 }
 
-export interface ConversationController {
+/** The single exclusive pending action, the opening conversation and the page error, for either role. */
+export interface ConversationActionLock {
   readonly pendingAction: string | null;
   readonly isPending: () => boolean;
   readonly runExclusive: <T>(action: string, operation: () => Promise<T>) => Promise<T>;
   readonly loadingConversationId: string | null;
   readonly conversationError: string | null;
   readonly setConversationError: (error: string | null) => void;
-  readonly changeWorkspace: (workspaceId: string) => Promise<void>;
-  readonly selectConversation: (summary: ConversationSummary) => void;
-  readonly openConversation: (workspaceId: string, summary: ConversationSummary) => void;
-  readonly createWorkspace: (values: WorkspaceFormValues & { readonly acknowledgeWritableMounts?: true }) => Promise<void>;
-  readonly updateWorkspace: (workspaceId: string, values: WorkspaceUpdateInput) => Promise<void>;
-  readonly removeWorkspace: (workspace: WorkspaceSummary) => Promise<void>;
 }
 
-/**
- * Admin conversation navigation shared by the sidebar and the conversation page:
- * one exclusive pending action, the opening conversation, and the page error.
- */
-export function useConversationController(client: ChatSocketClient, chat: ChatViewState): ConversationController {
+export interface ConversationActionLockState extends ConversationActionLock {
+  readonly setLoadingConversationId: (update: (current: string | null) => string | null) => void;
+}
+
+/** One exclusive action at a time; shared by the admin and user controllers. */
+export function useConversationActionLock(): ConversationActionLockState {
   const [loadingConversationId, setLoadingConversationId] = useState<string | null>(null);
   const [conversationError, setConversationError] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
@@ -62,9 +58,37 @@ export function useConversationController(client: ChatSocketClient, chat: ChatVi
     }
   }
 
+  return {
+    pendingAction,
+    isPending: () => pendingActionRef.current !== null,
+    runExclusive,
+    loadingConversationId,
+    setLoadingConversationId,
+    conversationError,
+    setConversationError,
+  };
+}
+
+export interface ConversationController extends ConversationActionLock {
+  readonly changeWorkspace: (workspaceId: string) => Promise<void>;
+  readonly selectConversation: (summary: ConversationSummary) => void;
+  readonly openConversation: (workspaceId: string, summary: ConversationSummary) => void;
+  readonly createWorkspace: (values: WorkspaceFormValues & { readonly acknowledgeWritableMounts?: true }) => Promise<void>;
+  readonly updateWorkspace: (workspaceId: string, values: WorkspaceUpdateInput) => Promise<void>;
+  readonly removeWorkspace: (workspace: WorkspaceSummary) => Promise<void>;
+}
+
+/**
+ * Admin conversation navigation shared by the sidebar and the conversation page:
+ * one exclusive pending action, the opening conversation, and the page error.
+ */
+export function useConversationController(client: ChatSocketClient, chat: ChatViewState): ConversationController {
+  const lock = useConversationActionLock();
+  const { isPending, runExclusive, setConversationError, setLoadingConversationId } = lock;
+
   async function changeWorkspace(workspaceId: string): Promise<void> {
     setConversationError(null);
-    setLoadingConversationId(null);
+    setLoadingConversationId(() => null);
     if (client.getState().selectedWorkspaceId === workspaceId) {
       client.selectConversation(null);
       return;
@@ -96,7 +120,7 @@ export function useConversationController(client: ChatSocketClient, chat: ChatVi
       return;
     }
 
-    setLoadingConversationId(summary.id);
+    setLoadingConversationId(() => summary.id);
     void runExclusive("conversation.open", () => summary.status === "closed"
       ? client.send({
           type: "conversation.open",
@@ -125,9 +149,9 @@ export function useConversationController(client: ChatSocketClient, chat: ChatVi
       setConversationError("This workspace is blocked by server policy.");
       return;
     }
-    if (pendingActionRef.current !== null) return;
+    if (isPending()) return;
     setConversationError(null);
-    setLoadingConversationId(summary.id);
+    setLoadingConversationId(() => summary.id);
     void runExclusive("conversation.open", () => client.openGeneratedConversation(workspaceId, summary.id))
       .then((opened) => {
         if (!opened) setConversationError("Unable to open the conversation.");
@@ -211,11 +235,11 @@ export function useConversationController(client: ChatSocketClient, chat: ChatVi
   }
 
   return {
-    pendingAction,
-    isPending: () => pendingActionRef.current !== null,
+    pendingAction: lock.pendingAction,
+    isPending,
     runExclusive,
-    loadingConversationId,
-    conversationError,
+    loadingConversationId: lock.loadingConversationId,
+    conversationError: lock.conversationError,
     setConversationError,
     changeWorkspace,
     selectConversation,

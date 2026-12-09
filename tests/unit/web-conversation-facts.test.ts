@@ -184,12 +184,12 @@ describe("participants", () => {
 
 describe("conversationFacts (admin, live)", () => {
   it("maps idle status", () => {
-    expect(admin(state()).status).toEqual({ ring: "idle", label: "Idle", active: false, since: null, job: null });
+    expect(admin(state()).status).toEqual({ ring: "idle", label: "Idle", active: false, locked: false, since: null, job: null });
   });
 
   it("maps streaming with the last user message time", () => {
     const facts = admin(state({ status: "streaming", messages: [user(alice, 10), assistant(), user(bob, 20), assistant()] }));
-    expect(facts.status).toEqual({ ring: "running", label: "Running", active: true, since: 20, job: null });
+    expect(facts.status).toEqual({ ring: "running", label: "Running", active: true, locked: false, since: 20, job: null });
   });
 
   it("maps aborting, with since null when the last user message has no timestamp", () => {
@@ -281,7 +281,7 @@ describe("conversationFacts (admin, closed)", () => {
       id: "c1",
       title: "Untitled conversation",
       live: false,
-      status: { ring: "closed", label: "Closed", active: false, since: null, job: null },
+      status: { ring: "closed", label: "Closed", active: false, locked: false, since: null, job: null },
       location: "/srv/project/closed",
       startedBy: null,
       model: null,

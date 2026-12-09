@@ -5,11 +5,11 @@ import type {
   MessageAuthor,
   NormalizedMessage,
   PublicConfig,
-  UserConversationState,
   UserConversationSummary,
   UserWorkspaceSummary,
   WorkspaceSummary,
 } from "../../../shared/protocol.js";
+import type { BrowserUserConversation } from "../api/state.js";
 import { CONVERSATION_HISTORY_DISCLOSURE } from "./conversation-history.js";
 import { USER_DISCLOSURES } from "./user-disclosures.js";
 import { authorHueKey } from "./ui/hues.js";
@@ -60,6 +60,8 @@ export interface StatusFacts {
   readonly label: string;
   /** Streaming or aborting. */
   readonly active: boolean;
+  /** A scheduled run owns the runtime (admin `owner`, user `mutationLocked`). */
+  readonly locked: boolean;
   /** Timestamp of the last user message while active, for the elapsed counter (§7.4). */
   readonly since: number | null;
   /** The owning scheduled run; admin projections only. */
@@ -110,7 +112,8 @@ export type ConversationFactsInput =
   }
   | {
     readonly role: "user";
-    readonly conversation: UserConversationState | undefined;
+    /** A browser user projection; `UserConversationState` also fits. */
+    readonly conversation: BrowserUserConversation | undefined;
     readonly summary: UserConversationSummary | undefined;
     readonly workspace: UserWorkspaceSummary;
   };
@@ -231,7 +234,7 @@ function adminSecurity(conversation: ConversationState, config: PublicConfig | u
   };
 }
 
-function userSecurity(conversation: UserConversationState): SecurityFacts {
+function userSecurity(conversation: BrowserUserConversation): SecurityFacts {
   const network = conversation.networkPolicy === "managed-egress"
     ? "Managed egress"
     : conversation.networkPolicy === "isolated" ? "Isolated" : "Unavailable";
@@ -271,6 +274,7 @@ export function conversationFacts(input: ConversationFactsInput): ConversationFa
       ring: conversationRingState(status, locked),
       label: conversationStatusLabel(status),
       active,
+      locked,
       since: active ? lastUserTimestamp(messages) : null,
       job: owner?.kind === "scheduled-job" ? { jobId: owner.jobId, runId: owner.runId } : null,
     },

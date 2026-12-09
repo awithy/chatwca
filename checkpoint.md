@@ -1,8 +1,8 @@
-# UI refresh checkpoint: P0, P1, P2, P3 and P4 DONE, READY FOR P5/P6/P7/P8
+# UI refresh checkpoint: P0–P5 DONE, READY FOR P6/P7/P8
 
 Hand-off for implementation sessions. Planning was completed on 2026-12-08. P0 (foundations),
-P1 (shell and sidebar), P2 (conversation page and properties panel), P3 (rail timeline) and P4
-(composer) were completed on 2026-12-08.
+P1 (shell and sidebar), P2 (conversation page and properties panel), P3 (rail timeline), P4
+(composer) and P5 (user-role page) were completed on 2026-12-08.
 
 > The earlier auth/RBAC release checkpoint is preserved in git. Recover it with
 > `git log -- checkpoint.md` and `git show <commit>:checkpoint.md`. That work is separate
@@ -268,11 +268,60 @@ These are the recommendations in design doc §4, all accepted by the user:
   2 skipped. Sub-agents wrote the unit tests and the browser spec updates; the lead wrote the helpers, the
   component and the CSS and reviewed theirs.
 
+### P5: User-role page (2026-12-08)
+
+- **Shared chrome.** `ConversationChrome.tsx` (new) holds what both conversation pages render:
+  `ConversationTopBarActions` (job pill, `New in <workspace>`, Delete, Close session, panel toggle; optional `leading`
+  slot and `closeTitle`), `useConversationSheet({ facts, actions, leading?, onOpenJobRun? })` → the `⋮` `TopBarSheet`
+  (mobile rename form, actions, property cards) and `ConversationView` (alert, opening/closed placeholders, the
+  `conversation-layout` with the properties panel; the live conversation is its `children`). `ConversationsPage` now
+  uses them; its markup is unchanged.
+- **Generalised actions.** `useConversationController.ts` exports `useConversationActionLock()` (the exclusive
+  `pendingAction`/`runExclusive`, `loadingConversationId`, `conversationError`) and the `ConversationActionLock`
+  type; `useConversationController` builds on it. `useConversationActions` takes a role union (`{ role: "admin",
+  workspace/summary/conversation: admin types }` or `{ role: "user", …: UserWorkspaceSummary, UserConversationSummary,
+  BrowserUserConversation }`) and any `ConversationActionLock`. The lock is the scheduled-job owner for admins and
+  `mutationLocked` for users (branching now also uses it for admins, which is equivalent). Confirm texts are per role
+  and unchanged; the user page's close now also returns to the picker. `useUserConversationController.ts` (new):
+  `changeWorkspace` (re-requests history even for the selected workspace, which replaces "Refresh conversations"),
+  `selectConversation(summary)` and `openConversation(workspaceId, summary)`, driven only by user projections.
+- **Page.** `UserConversationsPage` renders its own `AppShell` + `AppSidebar` (Conversations nav only; footer
+  `username · user` + Sign out), `RecentConversations` and `UserWorkspaceList`; the main area is
+  `main.conversation-page.user-conversation-page` with `TopBar`, then the welcome panel ("No workspaces assigned; contact an
+  administrator"), the `WorkspaceConversationPicker`, or `ConversationView` with `ConversationTitle` (inline rename
+  replaces `window.prompt`), the rail timeline, the composer and `ConversationProperties` from `conversationFacts({ role:
+  "user" })`. The old "Rename", "Close shared runtime", "Refresh conversations", per-row Delete, `<details>` Workspace Info
+  and `.user-*` layout are gone.
+- **Workspaces.** `UserWorkspaceList.tsx` (new) reuses the admin row classes (`.workspace-item`,
+  `button.workspace-select-button` named exactly by the workspace name, so `workspaceRow()` works for users) with an
+  info button `Workspace info <name>` instead of `⋯`. It toggles a read-only `section.workspace-info` ("Workspace info for
+  <name>"; usability, network, HTTP/history Enabled/Disabled, `USER_DISCLOSURES`, Close). Exports `userNetworkLabel`.
+  New `info` icon.
+- **Search.** `ScopedUserSearch` is now a top-bar `form[role=search]` "Search this workspace" (input "Search query",
+  Enter submits) with a results popover (`section` "Workspace search results"; Escape/outside press close it), and
+  `variant="sheet"` renders inline in the `⋮` sheet. Not covered by a browser spec (the auth fixture has no search), so it
+  has not been checked visually.
+- **Generic helpers.** `RecentConversation<S>` is generic; `mergeUserRecentConversations` and
+  `userSummaryFromProjection` (no host fields) are new. `RecentConversations` and `WorkspaceConversationPicker` are generic
+  over the summary type and only read `{ id, name }` / `PickerWorkspace` (users have no `path`, so the path line is
+  omitted). `orderConversations`/`conversationTitle` accept any summary shape. `conversationFacts` gained
+  `status.locked`, and its user input accepts `BrowserUserConversation`. `DraftComposer` now imports React (unit tests
+  render it).
+- **CSS.** The `.user-shell/-sidebar/-main/-conversation-header/-account/-search` rules were pruned from `app.css`;
+  `.membership-editor` keeps its rules. The search field and popover live in `styles/conversation.css`; the user info
+  paragraph in `styles/sidebar.css`.
+- **Tests.** Unit: `web-user-conversations` (new: `UserWorkspaceList`, `ScopedUserSearch`, and page renders for no
+  workspaces, the picker and a live conversation with the no-host-path/no-tool-name assertion),
+  `web-recent-conversations` (user merge), `web-conversation-facts` (`locked`), `web-ui-primitives` (14 icons).
+  Browser: `auth-lifecycle` uses the shared footer for `signedInAs`, `selectShared` opens the drawer when collapsed and
+  clicks `workspaceRow`, a `pickerRow(page, title, status)` helper replaces the `/title.*idle/` buttons, Close/Delete use
+  the top bar, Workspace info uses the info button, and a new test asserts the user DOM (conversation and Workspace info)
+  contains no fixture host path and shows HTTP/History as Enabled/Disabled. Full run: 92 passed, 2 skipped. Sub-agents
+  wrote both test files and the spec update; the lead wrote the components and CSS and reviewed theirs.
+
 ## Next step
 
-P5 (user-role page), P7 (Jump to…), P8 (secondary surfaces) and the server-side P6 can proceed in parallel. P5 should
-reuse `conversationFacts({ role: "user" })`, `ConversationTitle`, `ConversationProperties`, `PropertiesPanel` and a
-generalised `useConversationActions`; its `user-main .message-timeline` and `.user-main .composer` legacy rules in
-`app.css` still apply. P9 is last.
+P7 (Jump to…), P8 (secondary surfaces) and the server-side P6 can proceed in parallel. P6.3 should swap the data source of
+both `mergeRecentConversations` and `mergeUserRecentConversations`. P9 is last.
 
 Every task runs `npm run typecheck`, `npm run test:unit` and `npm run test:browser`.

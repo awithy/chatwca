@@ -10,6 +10,7 @@ import { AppSidebar } from "./AppSidebar.js";
 import { ConversationTopBarActions, ConversationView, useConversationSheet } from "./ConversationChrome.js";
 import { ConversationTitle } from "./ConversationTitle.js";
 import { DraftComposer } from "./DraftComposer.js";
+import { JumpSwitcher, useJumpSwitcher } from "./JumpSwitcher.js";
 import { MessageTimeline, type SearchMessageTarget } from "./MessageTimeline.js";
 import { usePropertiesPanel } from "./PropertiesPanel.js";
 import { RecentConversations } from "./RecentConversations.js";
@@ -18,7 +19,12 @@ import { TopBar } from "./TopBar.js";
 import { UserWorkspaceList } from "./UserWorkspaceList.js";
 import { WorkspaceConversationPicker } from "./WorkspaceConversationPicker.js";
 import { conversationFacts } from "./conversation-facts.js";
-import { mergeUserRecentConversations, recentHistorySource, userSummaryFromProjection } from "./recent-conversations.js";
+import {
+  RECENT_CONVERSATION_LIMIT,
+  mergeUserRecentConversations,
+  recentHistorySource,
+  userSummaryFromProjection,
+} from "./recent-conversations.js";
 import { USER_DISCLOSURES } from "./user-disclosures.js";
 import { Icon } from "./ui/icons.js";
 import { useConversationActions } from "./useConversationActions.js";
@@ -35,6 +41,8 @@ export interface UserConversationsPageProps {
   readonly onSignOut: () => void;
 }
 
+const JUMP_CONVERSATION_SOURCE_LIMIT = 50;
+
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
@@ -47,15 +55,18 @@ function errorMessage(error: unknown, fallback: string): string {
 export function UserConversationsPage({ client, chat, config, error, user, onSignOut }: UserConversationsPageProps) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const controller = useUserConversationController(client);
-  const connected = chat.connection === "connected";
+  const jump = useJumpSwitcher();
   // `user.history.recent` plus the selected workspace's (fresher) history, then every live projection.
-  const recent = useMemo(() => mergeUserRecentConversations(
+  // Jump to… searches a longer list than the sidebar shows.
+  const jumpConversations = useMemo(() => mergeUserRecentConversations(
     recentHistorySource(
       chat.userRecent?.conversations,
       chat.historyWorkspaceId === chat.selectedWorkspaceId ? chat.userHistory : [],
     ),
     Object.values(chat.userConversations),
+    JUMP_CONVERSATION_SOURCE_LIMIT,
   ), [chat.historyWorkspaceId, chat.selectedWorkspaceId, chat.userConversations, chat.userHistory, chat.userRecent]);
+  const recent = useMemo(() => jumpConversations.slice(0, RECENT_CONVERSATION_LIMIT), [jumpConversations]);
   const selectedWorkspace = chat.userWorkspaces.find((workspace) => workspace.id === chat.selectedWorkspaceId) ?? null;
 
   const sidebar = (
@@ -66,6 +77,7 @@ export function UserConversationsPage({ client, chat, config, error, user, onSig
       searchEnabled={false}
       onNavigate={() => undefined}
       onSignOut={onSignOut}
+      onJump={jump.open}
     >
       <RecentConversations
         conversations={recent}
@@ -100,6 +112,27 @@ export function UserConversationsPage({ client, chat, config, error, user, onSig
 
   return (
     <AppShell sidebar={sidebar} sidebarOpen={sidebarOpen} onSidebarOpenChange={setSidebarOpen}>
+      {jump.isOpen && (
+        <JumpSwitcher
+          conversations={jumpConversations}
+          workspaces={chat.userWorkspaces}
+          sections={[]}
+          searchEnabled={false}
+          returnFocusRef={jump.returnFocusRef}
+          onClose={jump.close}
+          onSelect={(option) => {
+            setSidebarOpen(false);
+            if (controller.pendingAction !== null) return;
+            if (option.kind === "conversation") {
+              controller.openConversation(option.conversation.workspaceId, option.conversation.summary);
+            } else if (option.kind === "workspace") {
+              void controller.changeWorkspace(option.workspace.id).catch((cause: unknown) => {
+                controller.setConversationError(errorMessage(cause, "Unable to load conversations."));
+              });
+            }
+          }}
+        />
+      )}
       <UserConversationMain client={client} chat={chat} config={config} error={error} controller={controller} />
     </AppShell>
   );

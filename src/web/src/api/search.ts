@@ -81,9 +81,11 @@ export function useGlobalSearch(enabled: boolean, active: boolean) {
     return () => { queryController.current?.abort(); maintenanceController.current?.abort(); };
   }, [active, enabled, cancel]);
 
-  async function submit(): Promise<void> {
+  /** Searches for `override` (which also replaces the query field) or the current query. */
+  async function submit(override?: string): Promise<void> {
     cancel(); setError(null); setNotice(null);
-    const text = query.trim();
+    if (override !== undefined) setQuery(override);
+    const text = (override ?? query).trim();
     if (!text || [...text].length > 2_048 || new TextEncoder().encode(text).length > 8_192) {
       setError(errors.search_query_invalid!); return;
     }

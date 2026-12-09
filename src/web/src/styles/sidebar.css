@@ -42,6 +42,33 @@
   font-weight: 600;
 }
 
+/* Jump to… (opens the switcher; see jump.css) */
+.sidebar-jump {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% - 8px);
+  height: 30px;
+  margin: 0 4px 10px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--faint);
+  background: transparent;
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.sidebar-jump span {
+  flex: 1;
+}
+
+.sidebar-jump:hover {
+  color: var(--muted);
+  background: var(--surface-hover);
+}
+
 /* Section nav */
 .sidebar-nav {
   display: grid;

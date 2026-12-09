@@ -15,9 +15,13 @@ import { ConversationsPage, type ServerStatus } from "./components/Conversations
 import { MembershipEditor } from "./components/MembershipEditor.js";
 import { RecentConversations } from "./components/RecentConversations.js";
 import { WorkspaceList } from "./components/WorkspaceList.js";
+import { JumpSwitcher, useJumpSwitcher } from "./components/JumpSwitcher.js";
 import { JobsPage } from "./components/jobs/JobsPage.js";
-import { mergeRecentConversations, recentHistorySource } from "./components/recent-conversations.js";
+import type { JumpSectionEntry } from "./components/jump-items.js";
+import { RECENT_CONVERSATION_LIMIT, mergeRecentConversations, recentHistorySource } from "./components/recent-conversations.js";
 import { useConversationController } from "./components/useConversationController.js";
+
+const JUMP_CONVERSATION_SOURCE_LIMIT = 50;
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
@@ -45,19 +49,31 @@ function AuthenticatedApp({ session, signOut }: AuthenticatedContext) {
   const navigationRevision = useRef(0);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const controller = useConversationController(client, state);
+  const jump = useJumpSwitcher();
+  const [pendingSearch, setPendingSearch] = useState<string | null>(null);
   // `history.recent` plus the selected workspace's (fresher) history, then every live projection.
-  const recent = useMemo(() => mergeRecentConversations(
+  // Jump to… searches a longer list than the sidebar shows.
+  const jumpConversations = useMemo(() => mergeRecentConversations(
     recentHistorySource(
       state.recent?.conversations,
       state.historyWorkspaceId === state.selectedWorkspaceId ? state.history : [],
     ),
     Object.values(state.conversations).map((projection) => projection.conversation),
+    JUMP_CONVERSATION_SOURCE_LIMIT,
   ), [state.conversations, state.history, state.historyWorkspaceId, state.recent, state.selectedWorkspaceId]);
+  const recent = useMemo(() => jumpConversations.slice(0, RECENT_CONVERSATION_LIMIT), [jumpConversations]);
   function navigate(next: AppSection): void {
     navigationRevision.current += 1;
     setSearchTarget(null);
     setSection(next);
   }
+
+  // Submit a Jump to… search once the Search page is active: activating the page aborts in-flight queries.
+  useEffect(() => {
+    if (pendingSearch === null || section !== "search") return;
+    setPendingSearch(null);
+    void search.submit(pendingSearch);
+  }, [pendingSearch, section]);
 
   useEffect(() => {
     const abortController = new AbortController();
@@ -99,6 +115,7 @@ function AuthenticatedApp({ session, signOut }: AuthenticatedContext) {
       searchEnabled={searchEnabled}
       onNavigate={navigate}
       onSignOut={signOut}
+      onJump={jump.open}
     >
       <RecentConversations
         conversations={recent}
@@ -145,8 +162,46 @@ function AuthenticatedApp({ session, signOut }: AuthenticatedContext) {
     </AppSidebar>
   );
 
+  const jumpSections: JumpSectionEntry[] = [
+    { id: "conversations", label: "Conversations" },
+    { id: "jobs", label: "Jobs" },
+    ...(searchEnabled ? [{ id: "search" as const, label: "Search" }] : []),
+  ];
+
   return (
     <AppShell sidebar={sidebar} sidebarOpen={sidebarOpen} onSidebarOpenChange={setSidebarOpen}>
+        {jump.isOpen && (
+          <JumpSwitcher
+            conversations={jumpConversations}
+            workspaces={state.workspaces}
+            sections={jumpSections}
+            searchEnabled={searchEnabled}
+            returnFocusRef={jump.returnFocusRef}
+            onClose={jump.close}
+            onSelect={(option) => {
+              setSidebarOpen(false);
+              switch (option.kind) {
+                case "conversation":
+                  if (controller.pendingAction !== null) return;
+                  navigate("conversations");
+                  controller.openConversation(option.conversation.workspaceId, option.conversation.summary);
+                  return;
+                case "workspace":
+                  if (controller.pendingAction !== null) return;
+                  navigate("conversations");
+                  void controller.changeWorkspace(option.workspace.id).catch(() => undefined);
+                  return;
+                case "section":
+                  navigate(option.section);
+                  return;
+                case "search":
+                  navigate("search");
+                  setPendingSearch(option.query);
+                  return;
+              }
+            }}
+          />
+        )}
         {section === "conversations" ? (
           <ConversationsPage
             client={client}

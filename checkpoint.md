@@ -1,8 +1,9 @@
-# UI refresh checkpoint: P0–P6 DONE, READY FOR P7/P8
+# UI refresh checkpoint: P0–P7 DONE, READY FOR P8
 
 Hand-off for implementation sessions. Planning was completed on 2026-12-08. P0 (foundations),
 P1 (shell and sidebar), P2 (conversation page and properties panel), P3 (rail timeline), P4
-(composer), P5 (user-role page) and P6 (cross-workspace Recent) were completed on 2026-12-08.
+(composer), P5 (user-role page) and P6 (cross-workspace Recent) were completed on 2026-12-08, and P7
+(Jump to… ⌘K) on 2026-12-09.
 
 > The earlier auth/RBAC release checkpoint is preserved in git. Recover it with
 > `git log -- checkpoint.md` and `git show <commit>:checkpoint.md`. That work is separate
@@ -366,8 +367,39 @@ These are the recommendations in design doc §4, all accepted by the user:
   passed, 2 skipped. Sub-agents wrote the client side (state, client, Recent swap, counts, their tests) and all the server
   tests; the lead wrote the protocol and server code and reviewed theirs.
 
+### P7: Jump to… ⌘K (2026-12-09)
+
+- **Matching.** `jump-items.ts` (pure): `fuzzyMatch(query, text)` → `{ score, ranges } | null` (case-folded without changing
+  length, so ranges index the original text; tiers prefix > word start (incl. camelCase/punctuation) > substring > in-order
+  subsequence; multi-word queries match as a phrase, else every word in any order, one tier lower), `highlightParts`,
+  `conversationLabel` and `buildJumpGroups({ query, conversations, workspaces, sections, searchEnabled, conversationLimit = 8 })`
+  → groups Recent / Workspaces / "Go to" / Search (empty ones omitted; non-runnable conversations dropped; ties keep recency;
+  `Search messages for “<query>”` last, only with search enabled and a non-empty query).
+- **Switcher.** `JumpSwitcher.tsx`: `useJumpSwitcher()` → `{ isOpen, open(trigger?), close, returnFocusRef }` with a window
+  `⌘K`/`Ctrl+K` toggle (ignored while another modal dialog is open; the trigger defaults to the focused element, which gets
+  focus back on close). `JumpSwitcher` is a `Modal` (`.jump-switcher`, labelled "Jump to") with an autofocused
+  `input[role=combobox]` "Jump to conversation, workspace or section" (`aria-activedescendant`), a `listbox` "Jump destinations"
+  of labelled `group`s and `option.jump-option-<kind>` rows (name = label, matched characters in `<mark>`; conversations
+  described by status · workspace · relative time), wrapping ArrowUp/ArrowDown, Enter, mouse hover/click, "No matches" and a
+  visually hidden result-count status. `Modal` gained `backdropClassName` and `closeOnBackdrop`.
+- **Wiring.** `AppSidebar` takes `onJump` and renders `button.sidebar-jump` "Jump to…" (`aria-keyshortcuts="Control+K Meta+K"`,
+  aria-hidden `kbd` "⌘K" on Apple platforms, "Ctrl K" elsewhere) above the nav. Admin (`App.tsx`): Recent (the same merge as
+  the sidebar with limit 50; the sidebar slices 12), workspaces, sections Conversations/Jobs/(Search); a conversation opens via
+  `controller.openConversation`, a workspace via `changeWorkspace`, the search option navigates to Global Search and submits
+  once the page is active (activating it aborts in-flight queries); `useGlobalSearch().submit(override?)` also fills the Query
+  field. The user page offers Recent and workspaces only. Every choice closes the ≤720px drawer; conversation/workspace choices
+  are ignored while a conversation action is pending.
+- **CSS.** New `styles/jump.css` (imported after `composer.css`; overrides use `.modal.jump-switcher` because the legacy
+  `.modal` rules are still in `app.css`) and `.sidebar-jump` in `sidebar.css`.
+- **Tests.** Unit: `web-jump-items` (fuzzy tiers, fallback, multi-word, case folding, grouping) and `web-jump-switcher`
+  (shortcut, sidebar button, static switcher markup with `Modal` mocked; there is no DOM test environment, so keyboard and
+  focus behaviour are browser-only). Browser: `jump-switcher.spec.ts` (keyboard-only open/filter/arrows/Enter, Escape focus
+  restore from a row and from the button, No matches, workspace and Jobs options, the search option with routed search,
+  Meta+K toggle, mobile drawer). Full runs: 2816 unit tests; browser 98 passed, 2 skipped. Sub-agents wrote the three test
+  files; the lead wrote the feature, reviewed theirs and fixed the case-folding range bug one of them reported.
+
 ## Next step
 
-P7 (Jump to…; can now use `state.recent`) and P8 (secondary surfaces) can proceed in parallel. P9 is last.
+P8 (secondary surfaces: Jobs table, Global Search table, dialogs on base controls, login card, picker table). P9 is last.
 
 Every task runs `npm run typecheck`, `npm run test:unit` and `npm run test:browser`.

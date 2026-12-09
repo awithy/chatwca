@@ -11,6 +11,7 @@ import "./styles/properties.css";
 import "./styles/timeline.css";
 import "./styles/markdown.css";
 import "./styles/composer.css";
+import "./styles/jump.css";
 // Legacy styles, imported last; each area moves into styles/ and app.css is deleted in P9.
 import "./app.css";
 

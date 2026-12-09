@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import type { AccountSummary } from "../../../shared/auth.js";
 import type { ConnectionStatus } from "../api/state.js";
 import { useShell } from "./AppShell.js";
+import { JUMP_SHORTCUT_KEYS, jumpShortcutLabel } from "./JumpSwitcher.js";
 import { Avatar } from "./ui/Avatar.js";
 import { Icon, type IconName } from "./ui/icons.js";
 
@@ -18,6 +19,8 @@ export interface AppSidebarProps {
   readonly searchEnabled: boolean;
   readonly onNavigate: (section: AppSection) => void;
   readonly onSignOut: () => void;
+  /** Opens Jump to…; omit to hide the button. */
+  readonly onJump?: (trigger: HTMLElement) => void;
   /** Recent and Workspaces sections; they share the scroll region. */
   readonly children: ReactNode;
 }
@@ -39,6 +42,7 @@ export function AppSidebar({
   searchEnabled,
   onNavigate,
   onSignOut,
+  onJump,
   children,
 }: AppSidebarProps) {
   const { sidebarOpen, closeSidebar } = useShell();
@@ -55,6 +59,19 @@ export function AppSidebar({
         <strong>chatwca</strong>
         <Avatar name={user.username} hueKey={user.id} />
       </div>
+
+      {onJump !== undefined && (
+        <button
+          className="sidebar-jump"
+          type="button"
+          aria-keyshortcuts={JUMP_SHORTCUT_KEYS}
+          onClick={(event) => onJump(event.currentTarget)}
+        >
+          <Icon name="search" />
+          <span>Jump to…</span>
+          <kbd aria-hidden="true">{jumpShortcutLabel()}</kbd>
+        </button>
+      )}
 
       <nav className="sidebar-nav" aria-label="Application sections">
         {items.map((item) => (

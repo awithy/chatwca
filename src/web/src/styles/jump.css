@@ -1,0 +1,157 @@
+/* Jump to… switcher (design doc D9). `.modal` base rules still live in app.css, so overrides use `.modal.jump-switcher`. */
+
+.modal-backdrop.jump-backdrop {
+  place-items: start center;
+  padding: 12vh 16px 16px;
+}
+
+.modal.jump-switcher {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 100%);
+  max-height: min(520px, 76vh);
+  border: 1px solid var(--input-border);
+  border-radius: 10px;
+  background: var(--surface-raised);
+  box-shadow: 0 24px 64px var(--shadow);
+}
+
+.jump-input-row {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  height: 46px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--border);
+  color: var(--faint);
+}
+
+.jump-input-row input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  box-shadow: none;
+  color: var(--text);
+  background: transparent;
+  font: inherit;
+  font-size: 14px;
+}
+
+/* The caret is the focus cue; the row's rule turns accent so the focused field is still marked. */
+.jump-input-row:focus-within {
+  border-bottom-color: var(--accent);
+}
+
+.jump-input-row input::placeholder {
+  color: var(--faint);
+}
+
+.jump-results {
+  flex: 1;
+  min-height: 0;
+  padding: 4px 6px 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.jump-group-label {
+  padding: 10px 8px 4px;
+  color: var(--faint);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.jump-option {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 10px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.jump-option.is-active {
+  color: var(--text);
+  background: var(--accent-subtle);
+}
+
+.jump-option .status-ring,
+.jump-option .workspace-tile,
+.jump-option svg.icon {
+  justify-self: center;
+}
+
+.jump-option-label {
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jump-option-label mark {
+  color: var(--text);
+  background: transparent;
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-underline-offset: 2px;
+}
+
+.jump-option small {
+  max-width: 200px;
+  overflow: hidden;
+  color: var(--faint);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jump-empty {
+  margin: 0;
+  padding: 18px 8px;
+  color: var(--faint);
+  text-align: center;
+}
+
+.jump-footer {
+  display: flex;
+  flex: none;
+  gap: 14px;
+  padding: 7px 14px;
+  border-top: 1px solid var(--border);
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.jump-footer kbd + kbd {
+  margin-left: 2px;
+}
+
+.jump-footer kbd {
+  margin-right: 4px;
+}
+
+@media (max-width: 720px) {
+  .modal-backdrop.jump-backdrop {
+    padding: 8px;
+  }
+
+  .modal.jump-switcher {
+    max-height: calc(100dvh - 16px);
+  }
+
+  .jump-option small {
+    max-width: 120px;
+  }
+
+  .jump-footer {
+    display: none;
+  }
+}

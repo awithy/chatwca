@@ -16,6 +16,10 @@ export interface ModalProps {
   readonly returnFocusRef?: RefObject<HTMLElement | null> | undefined;
   readonly closeDisabled?: boolean;
   readonly className?: string;
+  /** Extra class on the backdrop, for placement (the jump switcher sits near the top). */
+  readonly backdropClassName?: string;
+  /** Close when the backdrop itself is pressed. */
+  readonly closeOnBackdrop?: boolean;
   readonly children: ReactNode;
   readonly onClose: () => void;
 }
@@ -26,6 +30,8 @@ export function Modal({
   returnFocusRef,
   closeDisabled = false,
   className = "",
+  backdropClassName = "",
+  closeOnBackdrop = false,
   children,
   onClose,
 }: ModalProps) {
@@ -77,7 +83,12 @@ export function Modal({
   }
 
   return createPortal(
-    <div className="modal-backdrop">
+    <div
+      className={`modal-backdrop ${backdropClassName}`.trim()}
+      onMouseDown={closeOnBackdrop ? (event) => {
+        if (event.target === event.currentTarget && !closeDisabled) onClose();
+      } : undefined}
+    >
       <div
         ref={dialogRef}
         className={`modal ${className}`.trim()}

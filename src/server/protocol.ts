@@ -216,6 +216,8 @@ export async function dispatchClientCommand(
     // Never add a legacy/anonymous repository path during staged integration.
     case "workspace.members.list":
     case "workspace.members.replace":
+    // Cross-workspace listings need per-principal admission and projection.
+    case "history.recent":
       throw new AppError(ERROR_CODES.INVALID_COMMAND);
     case "workspace.list": {
       const authoritative = workspaces.list();

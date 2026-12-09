@@ -29,6 +29,8 @@ interface AdmissionRecord {
   readonly closeWorkspaceRecheck?: () => void;
   readonly openWorkspaceRecheck?: () => void;
   readonly rewindWorkspaceRecheck?: () => void;
+  /** history.recent only: the complete accessible set captured at admission. */
+  readonly recentWorkspaceIds?: readonly string[];
 }
 
 function freeze(value: unknown): void {
@@ -81,6 +83,7 @@ export class CommandAuthorization {
     let policy: RuntimeWorkspacePolicy | undefined;
     let sessionFile: string | undefined;
     let closeWorkspaceRecheck: (() => void) | undefined;
+    let recentWorkspaceIds: readonly string[] | undefined;
     let conversationCheck: (() => void) | undefined;
 
     const workspace = (id: string): void => {
@@ -158,6 +161,15 @@ export class CommandAuthorization {
       case "history.list":
         workspace(command.workspaceId);
         break;
+      case "history.recent": {
+        // A server-owned complete set, never client-selected workspaces. Any
+        // membership/workspace change before delivery invalidates the listing;
+        // the executor still rechecks each workspace it reads.
+        const access = this.#authorization.requireWorkspaceListAccess(sessionId);
+        checks.push(() => this.#authorization.recheckWorkspaceList(access));
+        recentWorkspaceIds = access.workspaceIds;
+        break;
+      }
       case "conversation.create":
         await runtime(command.workspaceId);
         break;
@@ -212,6 +224,7 @@ export class CommandAuthorization {
       ...(policy === undefined ? {} : { policy }),
       ...(sessionFile === undefined ? {} : { sessionFile }),
       ...(closeWorkspaceRecheck === undefined ? {} : { closeWorkspaceRecheck }),
+      ...(recentWorkspaceIds === undefined ? {} : { recentWorkspaceIds }),
       ...(command.type !== "conversation.rewind" ? {} : {
         // Rewind retires source identity ONLY after exact registry removal. Keep
         // all original runtime/workspace/generation and interactive checks.
@@ -276,6 +289,19 @@ export class CommandAuthorization {
       throw new AppError(ERROR_CODES.INVALID_COMMAND);
     }
     return record.rewindWorkspaceRecheck;
+  }
+
+  /**
+   * history.recent ONLY: the frozen accessible workspace set captured at admission.
+   * Executors must still admit and recheck each workspace before reading it.
+   */
+  recentWorkspaceIds(admission: CommandAdmission): readonly string[] {
+    const record = this.#record(admission);
+    record.recheck();
+    if (admission.command.type !== "history.recent" || !record.recentWorkspaceIds) {
+      throw new AppError(ERROR_CODES.INVALID_COMMAND);
+    }
+    return record.recentWorkspaceIds;
   }
 
   /** Parent-only session digest handle for guarded executors. NEVER serialize. */

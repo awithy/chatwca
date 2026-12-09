@@ -713,6 +713,17 @@ export const HistoryListCommandSchema = strictObject({
   requestId: RequestIdSchema,
   workspaceId: IdentifierSchema,
 });
+/** Upper bound for one cross-workspace Recent listing. */
+export const MAX_RECENT_HISTORY_LIMIT = 50;
+/**
+ * Newest conversations across every workspace the principal may currently access.
+ * A successful request also subscribes the socket to debounced uncorrelated refreshes.
+ */
+export const HistoryRecentCommandSchema = strictObject({
+  type: Type.Literal("history.recent"),
+  requestId: RequestIdSchema,
+  limit: Type.Integer({ minimum: 1, maximum: MAX_RECENT_HISTORY_LIMIT }),
+});
 export const ConversationCreateCommandSchema = strictObject({
   type: Type.Literal("conversation.create"),
   requestId: RequestIdSchema,
@@ -844,6 +855,7 @@ export type WorkspaceCreateCommand = Static<typeof WorkspaceCreateCommandSchema>
 export type WorkspaceUpdateCommand = Static<typeof WorkspaceUpdateCommandSchema>;
 export type WorkspaceDeleteCommand = Static<typeof WorkspaceDeleteCommandSchema>;
 export type HistoryListCommand = Static<typeof HistoryListCommandSchema>;
+export type HistoryRecentCommand = Static<typeof HistoryRecentCommandSchema>;
 export type ConversationCreateCommand = Static<
   typeof ConversationCreateCommandSchema
 >;
@@ -891,6 +903,7 @@ export const ClientCommandSchema = Type.Union([
   WorkspaceUpdateCommandSchema,
   WorkspaceDeleteCommandSchema,
   HistoryListCommandSchema,
+  HistoryRecentCommandSchema,
   ConversationCreateCommandSchema,
   ConversationOpenCommandSchema,
   ConversationStateCommandSchema,
@@ -1018,6 +1031,34 @@ export const UserHistoryMessageSchema = strictObject({
   conversations: Type.Array(UserConversationSummarySchema),
 });
 export type UserHistoryMessage = Static<typeof UserHistoryMessageSchema>;
+
+/** Persisted conversation count for one listed workspace. */
+export const WorkspaceConversationCountSchema = strictObject({
+  workspaceId: IdentifierSchema,
+  conversations: Type.Integer({ minimum: 0 }),
+});
+export type WorkspaceConversationCount = Static<typeof WorkspaceConversationCountSchema>;
+
+/**
+ * Admin cross-workspace Recent listing, newest first. `counts` has one entry per
+ * listed workspace; unavailable workspaces are omitted from both fields.
+ */
+export const RecentHistoryMessageSchema = strictObject({
+  type: Type.Literal("history.recent"),
+  requestId: Type.Optional(RequestIdSchema),
+  conversations: Type.Array(ConversationSummarySchema, { maxItems: MAX_RECENT_HISTORY_LIMIT }),
+  counts: Type.Array(WorkspaceConversationCountSchema),
+});
+export type RecentHistoryMessage = Static<typeof RecentHistoryMessageSchema>;
+
+/** User counterpart of RecentHistoryMessage; summaries carry no host paths or owners. */
+export const UserRecentHistoryMessageSchema = strictObject({
+  type: Type.Literal("user.history.recent"),
+  requestId: Type.Optional(RequestIdSchema),
+  conversations: Type.Array(UserConversationSummarySchema, { maxItems: MAX_RECENT_HISTORY_LIMIT }),
+  counts: Type.Array(WorkspaceConversationCountSchema),
+});
+export type UserRecentHistoryMessage = Static<typeof UserRecentHistoryMessageSchema>;
 export const UserStateMessageSchema = strictObject({
   type: Type.Literal("user.state"),
   requestId: Type.Optional(RequestIdSchema),
@@ -1082,6 +1123,7 @@ export type CommandSuccessByType = {
   "workspace.update": Correlated<WorkspacesMessage>;
   "workspace.delete": AckFor<"workspace.delete">;
   "history.list": Correlated<HistoryMessage | UserHistoryMessage>;
+  "history.recent": Correlated<RecentHistoryMessage | UserRecentHistoryMessage>;
   "conversation.create": Correlated<StateMessage | UserStateMessage>;
   "conversation.open": Correlated<StateMessage | UserStateMessage>;
   "conversation.state": Correlated<StateMessage | UserStateMessage>;
@@ -1347,6 +1389,8 @@ export const ServerMessageSchema = Type.Union([
   StateMessageSchema,
   UserHistoryMessageSchema,
   UserStateMessageSchema,
+  RecentHistoryMessageSchema,
+  UserRecentHistoryMessageSchema,
   JobsMessageSchema,
   JobRunsMessageSchema,
   JobRunStateMessageSchema,

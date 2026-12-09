@@ -239,7 +239,8 @@
 
 .workspace-name {
   flex: 1;
-  min-width: 0;
+  /* At the 190px sidebar a suffix plus count must not squeeze the name away entirely. */
+  min-width: 2em;
   overflow: hidden;
   font-weight: 500;
   text-overflow: ellipsis;
@@ -248,9 +249,19 @@
 
 .workspace-unavailable,
 .workspace-policy-blocked {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   color: var(--faint);
   font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Persisted conversation count (history.recent); the name ellipsizes, never the count. */
+.workspace-select-button .workspace-count {
+  flex: none;
+  margin-left: -3px;
 }
 
 .workspace-item-menu {

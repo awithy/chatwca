@@ -100,10 +100,15 @@ function renderPage(overrides: Partial<ChatClientState> = {}): string {
   }));
 }
 
-function renderList(workspaces: readonly UserWorkspaceSummary[], selectedWorkspaceId: string | null = null): string {
+function renderList(
+  workspaces: readonly UserWorkspaceSummary[],
+  selectedWorkspaceId: string | null = null,
+  counts?: Readonly<Record<string, number>>,
+): string {
   return renderToStaticMarkup(createElement(UserWorkspaceList, {
     workspaces,
     selectedWorkspaceId,
+    ...(counts === undefined ? {} : { counts }),
     disabled: false,
     onSelectWorkspace: () => undefined,
   }));
@@ -125,6 +130,23 @@ describe("UserWorkspaceList", () => {
     expect(html).toContain('aria-label="Workspace info Ops"');
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain('class="workspace-info"');
+  });
+
+  it("shows a known conversation count without changing the exact-name accessible name", () => {
+    const rowNames = (html: string) => [...html.matchAll(/<button class="workspace-select-button"[^>]*>([\s\S]*?)<\/button>/g)]
+      .map((match) => (match[1] ?? "").replace(/<span[^>]*aria-hidden="true"[^>]*>[^<]*<\/span>/g, "").replace(/<[^>]+>/g, "").trim());
+    const workspaces = [workspace("ws-1", "Research & Dev"), workspace("ws-2", "Ops")];
+    const without = renderList(workspaces);
+    expect(without).not.toContain('class="count');
+    expect(rowNames(without)).toEqual(["Research &amp; Dev", "Ops"]);
+
+    const html = renderList(workspaces, null, { "ws-2": 12 });
+    expect(html.match(/class="count workspace-count"/g)).toHaveLength(1);
+    expect(html).toContain('<strong class="workspace-name" title="Ops">Ops</strong><span class="count workspace-count" aria-hidden="true">12</span></button>');
+    expect(rowNames(html)).toEqual(["Research &amp; Dev", "Ops"]);
+
+    const blocked = renderList([workspace("ws-1", "Blocked", { usable: false })], null, { "ws-1": 0 });
+    expect(blocked).toMatch(/Policy blocked<\/small><span class="count workspace-count" aria-hidden="true">0<\/span>/);
   });
 
   it("marks unavailable and policy-blocked workspaces", () => {
@@ -202,6 +224,26 @@ describe("UserConversationsPage", () => {
     expect(html).not.toContain("workspace-picker-path");
     expect(buttonNames(html)).toContain("New conversation");
     expect(html).not.toContain("Close session");
+  });
+
+  it("lists Recent across workspaces from user.history.recent and counts workspace rows", () => {
+    const html = renderPage({
+      userWorkspaces: [workspace("ws-1", "Research"), workspace("ws-2", "Ops")],
+      selectedWorkspaceId: "ws-1",
+      historyWorkspaceId: "ws-1",
+      userHistory: [summary("c1", "ws-1", { title: "Fresh title", modifiedAt: 30 })],
+      userRecent: {
+        conversations: [summary("c2", "ws-2", { title: "Ops runbook", modifiedAt: 40 }), summary("c1", "ws-1", { title: "Stale title", modifiedAt: 20 })],
+        counts: { "ws-1": 1, "ws-2": 5 },
+      },
+    });
+    expect(html).toContain('id="recent-title-c2"');
+    expect(html).toContain("Ops runbook");
+    expect(html).toContain("Fresh title");
+    expect(html).not.toContain("Stale title");
+    expect(html.indexOf('id="recent-title-c2"')).toBeLessThan(html.indexOf('id="recent-title-c1"'));
+    expect(html).toContain('<span class="count workspace-count" aria-hidden="true">5</span>');
+    expect(html).toContain('<span class="count workspace-count" aria-hidden="true">1</span>');
   });
 
   it("renders a live conversation without host paths or admin tool names", () => {

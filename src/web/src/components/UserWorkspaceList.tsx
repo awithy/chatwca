@@ -2,6 +2,7 @@ import * as React from "react";
 import { useEffect, useRef, useState } from "react";
 
 import type { UserWorkspaceSummary } from "../../../shared/protocol.js";
+import { recentWorkspaceCount } from "../api/state.js";
 import { USER_DISCLOSURES } from "./user-disclosures.js";
 import { WorkspaceTile } from "./ui/Avatar.js";
 import { Icon } from "./ui/icons.js";
@@ -9,6 +10,8 @@ import { Icon } from "./ui/icons.js";
 export interface UserWorkspaceListProps {
   readonly workspaces: readonly UserWorkspaceSummary[];
   readonly selectedWorkspaceId: string | null;
+  /** Persisted conversation counts by workspace id, from `user.history.recent`. */
+  readonly counts?: Readonly<Record<string, number>> | undefined;
   readonly disabled: boolean;
   readonly onSelectWorkspace: (workspaceId: string) => void;
 }
@@ -23,7 +26,7 @@ export function userNetworkLabel(workspace: Pick<UserWorkspaceSummary, "networkP
  * Assigned workspaces for the user role (design doc §6.9): no `+`, no `⋯` menu, and Info opens
  * read-only text built from the user projection only (no paths, mounts or tool names).
  */
-export function UserWorkspaceList({ workspaces, selectedWorkspaceId, disabled, onSelectWorkspace }: UserWorkspaceListProps) {
+export function UserWorkspaceList({ workspaces, selectedWorkspaceId, counts, disabled, onSelectWorkspace }: UserWorkspaceListProps) {
   const [infoId, setInfoId] = useState<string | null>(null);
   const infoTrigger = useRef<HTMLButtonElement | null>(null);
   const info = workspaces.find((workspace) => workspace.id === infoId);
@@ -86,6 +89,7 @@ export function UserWorkspaceList({ workspaces, selectedWorkspaceId, disabled, o
         <ul className="workspace-list">
           {workspaces.map((workspace) => {
             const selected = workspace.id === selectedWorkspaceId;
+            const count = recentWorkspaceCount(counts, workspace.id);
             const infoOpen = workspace.id === infoId;
             return (
               <li className={`workspace-item${selected ? " is-selected" : ""}${infoOpen ? " has-open-menu" : ""}`} key={workspace.id}>
@@ -103,6 +107,7 @@ export function UserWorkspaceList({ workspaces, selectedWorkspaceId, disabled, o
                   ) : !workspace.usable ? (
                     <small className="workspace-policy-blocked" title="Blocked by server policy">Policy blocked</small>
                   ) : null}
+                  {count !== undefined && <span className="count workspace-count" aria-hidden="true">{count}</span>}
                 </button>
                 <div className="workspace-item-menu">
                   <button

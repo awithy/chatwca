@@ -77,10 +77,15 @@ const workspace: WorkspaceSummary = {
   policyIssue: null,
 };
 
-function sidebar(workspaces: readonly WorkspaceSummary[], selectedWorkspaceId: string | null): string {
+function sidebar(
+  workspaces: readonly WorkspaceSummary[],
+  selectedWorkspaceId: string | null,
+  counts?: Readonly<Record<string, number>>,
+): string {
   return renderToStaticMarkup(createElement(WorkspaceList, {
     workspaces,
     selectedWorkspaceId,
+    ...(counts === undefined ? {} : { counts }),
     liveWorkspaceIds: new Set<string>(),
     connected: true,
     actionPending: false,
@@ -113,7 +118,37 @@ function renderForm(
   }));
 }
 
+/** Text of each row's select button, skipping aria-hidden content: its accessible name. */
+function rowNames(html: string): string[] {
+  return [...html.matchAll(/<button class="workspace-select-button"[^>]*>([\s\S]*?)<\/button>/g)].map((match) =>
+    (match[1] ?? "")
+      .replace(/<span[^>]*aria-hidden="true"[^>]*>[^<]*<\/span>/g, "")
+      .replace(/<[^>]+>/g, "")
+      .replace(/\s+/g, " ")
+      .trim());
+}
+
 describe("workspace list", () => {
+  it("shows a known persisted conversation count without changing the row's accessible name", () => {
+    const other = { ...workspace, id: "workspace-2", name: "Other", path: "/srv/other" };
+    const without = sidebar([workspace, other], null);
+    expect(without).not.toContain('class="count');
+    const names = rowNames(without);
+    expect(names).toEqual([`Deep Project ${workspace.path}`, "Other /srv/other"]);
+
+    const html = sidebar([workspace, other], null, { "workspace-1": 7 });
+    expect(html.match(/class="count workspace-count"/g)).toHaveLength(1);
+    expect(html).toMatch(/<span class="visually-hidden"> \/srv\/projects[^<]*<\/span><span class="count workspace-count" aria-hidden="true">7<\/span><\/button>/);
+    expect(rowNames(html)).toEqual(names);
+
+    const unavailable = { ...workspace, available: false, usable: false };
+    const zero = sidebar([unavailable], null, { "workspace-1": 0, toString: 3 });
+    expect(zero).toContain('<small class="workspace-unavailable">Unavailable</small><span class="count workspace-count" aria-hidden="true">0</span>');
+    expect(rowNames(zero)).toEqual(rowNames(sidebar([unavailable], null)));
+    expect(sidebar([{ ...workspace, id: "constructor" }], null, {})).not.toContain('class="count');
+  });
+
+
   it("labels management actions, keeps the path accessible, and shows no healthy-status badge", () => {
     const html = sidebar([workspace], workspace.id);
 

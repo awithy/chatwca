@@ -6,13 +6,19 @@ import {
   RoleConfigResponseSchema,
   ConversationEventSchema,
   HistoryMessageSchema,
+  RecentHistoryMessageSchema,
   StateMessageSchema,
   UserHistoryMessageSchema,
+  UserRecentHistoryMessageSchema,
   UserStateMessageSchema,
   UserConversationEventSchema,
   MessageAuthorSchema,
   type ConversationEvent,
+  type ConversationSummary,
   type HistoryMessage,
+  type RecentHistoryMessage,
+  type UserConversationSummary,
+  type UserRecentHistoryMessage,
   type StateMessage,
   type UserHistoryMessage,
   type UserStateMessage,
@@ -77,6 +83,15 @@ function author(value: unknown) {
 // strip transcript/tool arguments: those are shared historical conversation data.
 function message(value: NormalizedMessage): NormalizedMessage {
   return value.role === "user" ? { ...value, author: author(value.author) } : value;
+}
+/** Explicit allowlist: no session files, CWDs or job owners. */
+function userSummary(item: ConversationSummary): UserConversationSummary {
+  return {
+    id: item.id, workspaceId: item.workspaceId, title: item.title,
+    ...(item.createdAt === undefined ? {} : { createdAt: item.createdAt }),
+    modifiedAt: item.modifiedAt, messageCount: item.messageCount, status: item.status,
+    runnable: item.runnable, mutationLocked: item.owner !== undefined,
+  };
 }
 function queue(value: QueueState): QueueState {
   const prompt = (item: QueueState["steering"][number]) => ({ ...item, author: author(item.author) });
@@ -148,12 +163,42 @@ export class RoleProjections {
       const response = access.principal.role === "admin" ? snapshot(HistoryMessageSchema, input) : snapshot(UserHistoryMessageSchema, {
         type: "user.history", workspaceId: input.workspaceId,
         ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
-        conversations: input.conversations.map((item) => ({
-          id: item.id, workspaceId: item.workspaceId, title: item.title,
-          ...(item.createdAt === undefined ? {} : { createdAt: item.createdAt }),
-          modifiedAt: item.modifiedAt, messageCount: item.messageCount, status: item.status,
-          runnable: item.runnable, mutationLocked: item.owner !== undefined,
-        })),
+        conversations: input.conversations.map(userSummary),
+      });
+      recheck();
+      return Object.freeze({ response, recheck });
+    } catch {
+      recheck();
+      throw new AppError(ERROR_CODES.INTERNAL_ERROR);
+    }
+  }
+
+  /**
+   * Cross-workspace Recent view. Every workspace named by the listing is admitted
+   * again for THIS session and kept with the original executor check; a summary
+   * outside the counted set, or a duplicated count, fails closed.
+   */
+  recent(sessionId: string, source: AuthorizedProjection<RecentHistoryMessage>): AuthorizedProjection<RecentHistoryMessage | UserRecentHistoryMessage> {
+    const originalRecheck = source.recheck;
+    synchronousCheck(originalRecheck);
+    const input = source.response;
+    const principal = this.#authorization.requirePrincipal(sessionId);
+    const workspaceIds = input.counts.map((count) => count.workspaceId);
+    const accesses = workspaceIds.map((id) => this.#authorization.requireWorkspaceAccess(sessionId, id));
+    const recheck = () => {
+      synchronousCheck(originalRecheck);
+      for (const access of accesses) this.#authorization.recheck(access);
+    };
+    try {
+      const listed = new Set(workspaceIds);
+      if (listed.size !== workspaceIds.length ||
+        accesses.some((access) => access.principal.role !== principal.role) ||
+        input.conversations.some((item) => !listed.has(item.workspaceId))) throw new Error();
+      const correlation = input.requestId === undefined ? {} : { requestId: input.requestId };
+      const response = principal.role === "admin" ? snapshot(RecentHistoryMessageSchema, input) : snapshot(UserRecentHistoryMessageSchema, {
+        type: "user.history.recent", ...correlation,
+        conversations: input.conversations.map(userSummary),
+        counts: input.counts.map((count) => ({ workspaceId: count.workspaceId, conversations: count.conversations })),
       });
       recheck();
       return Object.freeze({ response, recheck });

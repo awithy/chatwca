@@ -42,7 +42,8 @@ export async function authHttpRequest(url: string, options: { method?: string; h
 
 /** Actual production composition; native SQLite/Pi/HTTP/WS and real Argon2.
  * Only worker startup and model IO are synthetic, NOT real sandbox acceptance. */
-export async function authenticatedProductionFixture(members = false, now: () => number = Date.now, extensions: ExtensionFactory[] = []) {
+export async function authenticatedProductionFixture(members = false, now: () => number = Date.now, extensions: ExtensionFactory[] = [],
+  options: { readonly recentRefreshDelayMs?: number } = {}) {
   const cleanup: Array<() => unknown> = [];
   const root = mkdtempSync(path.join(tmpdir(), "chatwca-auth-production-"));
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
@@ -92,7 +93,8 @@ export async function authenticatedProductionFixture(members = false, now: () =>
   cleanup.push(async () => { await scheduler.dispose(); await runner.dispose(); });
   const origin = "http://localhost:12345";
   const security = { config: { usersFile: path.join(root, "accounts.json"), publicOrigin: origin, cookieSecure: false }, accounts, sessions, memberships, login: await LoginVerifier.create(accounts) };
-  const server = createChatWcaServer(config, "test", { registry, history, images: registry, workspaces, security, jobs, sandboxFunctionalProbeSucceeded: members, outboundFlow: { highWaterBytes: 100, pollIntervalMs: 5 } });
+  const server = createChatWcaServer(config, "test", { registry, history, images: registry, workspaces, security, jobs, sandboxFunctionalProbeSucceeded: members, outboundFlow: { highWaterBytes: 100, pollIntervalMs: 5 },
+    ...(options.recentRefreshDelayMs === undefined ? {} : { recentRefreshDelayMs: options.recentRefreshDelayMs }) });
   cleanup.push(() => server.shutdown());
   await new Promise<void>((resolve) => server.httpServer.listen(0, "127.0.0.1", resolve));
   const address = server.httpServer.address(); if (!address || typeof address === "string") throw new Error("listen failed");

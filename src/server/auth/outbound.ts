@@ -18,6 +18,8 @@ export type OutboundAudience =
   /** Always preserve the original RoleProjections collection check, even for broadcasts. */
   | { readonly kind: "workspace-list"; readonly recheck: () => void }
   | { readonly kind: "workspace"; readonly workspaceId: string; readonly recheck?: () => void }
+  /** Cross-workspace Recent listing; every named workspace is admitted for this socket. */
+  | { readonly kind: "recent"; readonly recheck: () => void }
   | {
     readonly kind: "recipient";
     readonly requestId?: string;
@@ -188,6 +190,19 @@ export class AuthorizedOutbound {
         if ((message.type === "state" || message.type === "history" ||
           message.type === "user.state" || message.type === "user.history") && typeof recheck !== "function") return undefined;
         checkScope = () => this.#authorization.recheck(access);
+        break;
+      }
+      case "recent": {
+        if ((message.type !== "history.recent" && message.type !== "user.history.recent") || typeof recheck !== "function") return undefined;
+        const workspaceIds = message.counts.map((count) => count.workspaceId);
+        const listed = new Set(workspaceIds);
+        if (listed.size !== workspaceIds.length ||
+          message.conversations.some((conversation) => !listed.has(conversation.workspaceId))) return undefined;
+        const principal = this.#authorization.requirePrincipal(this.#sessionId);
+        // Full summaries contain host paths and job owners: admin-only, like history.
+        if ((message.type === "history.recent") !== (principal.role === "admin")) return undefined;
+        const accesses = workspaceIds.map((id) => this.#authorization.requireWorkspaceAccess(this.#sessionId, id));
+        checkScope = () => { for (const access of accesses) this.#authorization.recheck(access); };
         break;
       }
       case "recipient":

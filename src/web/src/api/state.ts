@@ -14,6 +14,7 @@ import type {
   UserWorkspaceSummary,
   UserConversationSummary,
   UserConversationState,
+  WorkspaceConversationCount,
 } from "../../../shared/protocol.js";
 import {
   decideEventRevision,
@@ -57,6 +58,26 @@ export interface JobRunPageState {
   readonly loading: boolean;
 }
 
+/** Requested size of the cross-workspace Recent listing (matches `RECENT_CONVERSATION_LIMIT`). */
+export const RECENT_HISTORY_REQUEST_LIMIT = 12;
+
+/**
+ * Latest authoritative cross-workspace Recent listing (`history.recent`, design doc §7.1).
+ * `counts` holds the persisted conversation count of every listed workspace, keyed by id.
+ */
+export interface RecentHistoryState<S> {
+  readonly conversations: readonly S[];
+  readonly counts: Readonly<Record<string, number>>;
+}
+
+/** The count recorded for a workspace, if the latest listing covered it. */
+export function recentWorkspaceCount(
+  counts: Readonly<Record<string, number>> | undefined,
+  workspaceId: string,
+): number | undefined {
+  return counts !== undefined && Object.hasOwn(counts, workspaceId) ? counts[workspaceId] : undefined;
+}
+
 export type BrowserUserConversation = Omit<UserConversationState, "messages" | "queue"> & Pick<ConversationState, "messages" | "queue">;
 
 export interface ChatClientState {
@@ -64,6 +85,8 @@ export interface ChatClientState {
   readonly userWorkspaces: readonly UserWorkspaceSummary[];
   readonly userHistory: readonly UserConversationSummary[];
   readonly userConversations: Readonly<Record<string, BrowserUserConversation>>;
+  /** User Recent listing; `null` until the first `user.history.recent` arrives. */
+  readonly userRecent: RecentHistoryState<UserConversationSummary> | null;
   readonly connection: ConnectionStatus;
   readonly serverVersion: string | null;
   /** The latest authoritative SQLite-backed workspace list. */
@@ -83,6 +106,8 @@ export interface ChatClientState {
   /** Identifies the workspace which produced the current history projection. */
   readonly historyWorkspaceId: string | null;
   readonly history: readonly ConversationSummary[];
+  /** Admin Recent listing; `null` until the first `history.recent` arrives. */
+  readonly recent: RecentHistoryState<ConversationSummary> | null;
   readonly pendingHistoryWorkspaceId: string | null;
   readonly historyError: WorkspaceClientErrorState | null;
   /** Live projections are retained for selected and background workspaces. */
@@ -98,6 +123,16 @@ export type ChatClientAction =
   | { readonly type: "user.workspaces"; readonly workspaces: readonly UserWorkspaceSummary[] }
   | { readonly type: "user.history"; readonly workspaceId: string; readonly conversations: readonly UserConversationSummary[] }
   | { readonly type: "user.snapshot"; readonly conversation: UserConversationState }
+  | {
+      readonly type: "user.recent";
+      readonly conversations: readonly UserConversationSummary[];
+      readonly counts: readonly WorkspaceConversationCount[];
+    }
+  | {
+      readonly type: "recent";
+      readonly conversations: readonly ConversationSummary[];
+      readonly counts: readonly WorkspaceConversationCount[];
+    }
   | { readonly type: "connection"; readonly status: ConnectionStatus }
   | { readonly type: "ready"; readonly serverVersion: string }
   | { readonly type: "workspaces"; readonly workspaces: readonly WorkspaceSummary[] }
@@ -140,6 +175,7 @@ export function createInitialChatClientState(): ChatClientState {
     userWorkspaces: [],
     userHistory: [],
     userConversations: {},
+    userRecent: null,
     serverVersion: null,
     workspaces: [],
     jobs: [],
@@ -152,6 +188,7 @@ export function createInitialChatClientState(): ChatClientState {
     selectedWorkspaceId: null,
     historyWorkspaceId: null,
     history: [],
+    recent: null,
     pendingHistoryWorkspaceId: null,
     historyError: null,
     conversations: {},
@@ -159,6 +196,57 @@ export function createInitialChatClientState(): ChatClientState {
     drafts: {},
     resyncConversationIds: [],
     lastError: null,
+  };
+}
+
+/** The authoritative listing, dropping any conversation outside the counted workspaces. */
+function recentHistory<S extends { readonly workspaceId: string }>(
+  conversations: readonly S[],
+  counts: readonly WorkspaceConversationCount[],
+): RecentHistoryState<S> {
+  const record: Readonly<Record<string, number>> = Object.fromEntries(
+    counts.map((count) => [count.workspaceId, count.conversations]),
+  );
+  return {
+    conversations: conversations.filter((summary) => Object.hasOwn(record, summary.workspaceId)),
+    counts: record,
+  };
+}
+
+/** Drop listed conversations and counts of workspaces that are no longer accessible. */
+function retainRecentWorkspaces<S extends { readonly workspaceId: string }>(
+  recent: RecentHistoryState<S> | null,
+  allowed: ReadonlySet<string>,
+): RecentHistoryState<S> | null {
+  if (recent === null) return null;
+  const entries = Object.entries(recent.counts);
+  const counts = entries.filter(([workspaceId]) => allowed.has(workspaceId));
+  const conversations = recent.conversations.filter((summary) => allowed.has(summary.workspaceId));
+  if (counts.length === entries.length && conversations.length === recent.conversations.length) return recent;
+  return { conversations, counts: Object.fromEntries(counts) };
+}
+
+/**
+ * Remove a deleted conversation and decrement its workspace's persisted count until the
+ * server's Recent push reconciles. `workspaceId` is where it was persisted, if known.
+ */
+function removeRecentConversation<S extends { readonly id: string; readonly workspaceId: string }>(
+  recent: RecentHistoryState<S> | null,
+  conversationId: string,
+  workspaceId: string | undefined,
+): RecentHistoryState<S> | null {
+  if (recent === null) return null;
+  const listed = recent.conversations.find((summary) => summary.id === conversationId);
+  const persistedIn = listed?.workspaceId ?? workspaceId;
+  const count = persistedIn === undefined ? undefined : recentWorkspaceCount(recent.counts, persistedIn);
+  if (listed === undefined && count === undefined) return recent;
+  return {
+    conversations: listed === undefined
+      ? recent.conversations
+      : recent.conversations.filter((summary) => summary.id !== conversationId),
+    counts: persistedIn === undefined || count === undefined
+      ? recent.counts
+      : { ...recent.counts, [persistedIn]: Math.max(0, count - 1) },
   };
 }
 
@@ -435,7 +523,7 @@ export function reduceChatClientState(
       const userConversations = Object.fromEntries(Object.entries(state.userConversations).filter(([, conversation]) => allowed.has(conversation.workspaceId)));
       const drafts = Object.fromEntries(Object.entries(state.drafts).filter(([id]) => userConversations[id] !== undefined));
       const selectedAllowed = state.selectedWorkspaceId === null || allowed.has(state.selectedWorkspaceId);
-      return { ...state, userWorkspaces: [...action.workspaces], userConversations, drafts,
+      return { ...state, userWorkspaces: [...action.workspaces], userConversations, drafts, userRecent: retainRecentWorkspaces(state.userRecent, allowed),
         ...(!selectedAllowed ? { selectedWorkspaceId: null, selectedConversationId: null, userHistory: [], historyWorkspaceId: null, pendingHistoryWorkspaceId: null, historyError: null } : {}) };
     }
     case "user.history": {
@@ -447,6 +535,10 @@ export function reduceChatClientState(
       return { ...state, userHistory: [...action.conversations], userConversations, drafts, historyWorkspaceId: action.workspaceId, pendingHistoryWorkspaceId: null, historyError: null,
         selectedConversationId: state.selectedConversationId !== null && removed.has(state.selectedConversationId) ? null : state.selectedConversationId };
     }
+    case "recent":
+      return { ...state, recent: recentHistory(action.conversations, action.counts) };
+    case "user.recent":
+      return { ...state, userRecent: recentHistory(action.conversations, action.counts) };
     case "user.snapshot": {
       const current = state.userConversations[action.conversation.id];
       if (current !== undefined && decideSnapshotRevision(current.revision, action.conversation.revision) === "ignore") return state;
@@ -580,13 +672,14 @@ export function reduceChatClientState(
       const conversations = Object.fromEntries(Object.entries(state.conversations).filter(([id]) => !removed.has(id)));
       const drafts = Object.fromEntries(Object.entries(state.drafts).filter(([id]) => !removed.has(id)));
       const resyncConversationIds = state.resyncConversationIds.filter((id) => !removed.has(id));
+      const recent = retainRecentWorkspaces(state.recent, allowed);
       const selectedStillExists = state.selectedWorkspaceId === null ||
         action.workspaces.some((workspace) => workspace.id === state.selectedWorkspaceId);
       if (!selectedStillExists) {
         return {
           ...state,
           workspaces: [...action.workspaces],
-          conversations, drafts, resyncConversationIds,
+          conversations, drafts, resyncConversationIds, recent,
           selectedWorkspaceId: null,
           selectedConversationId: null,
           historyWorkspaceId: null,
@@ -596,7 +689,7 @@ export function reduceChatClientState(
           lastError: state.lastError === state.historyError ? null : state.lastError,
         };
       }
-      return { ...state, workspaces: [...action.workspaces], conversations, drafts, resyncConversationIds };
+      return { ...state, workspaces: [...action.workspaces], conversations, drafts, resyncConversationIds, recent };
     }
     case "workspace.select":
       if (action.workspaceId === state.selectedWorkspaceId) return state;
@@ -753,6 +846,10 @@ export function reduceChatClientState(
       };
     }
     case "conversation.deleted": {
+      const adminSummary = state.history.find((item) => item.id === action.conversationId);
+      const adminLive = state.conversations[action.conversationId]?.conversation;
+      const userSummary = state.userHistory.find((item) => item.id === action.conversationId);
+      const userLive = state.userConversations[action.conversationId];
       const { [action.conversationId]: _userDeleted, ...userConversations } = state.userConversations;
       const { [action.conversationId]: _deleted, ...conversations } = state.conversations;
       const { [action.conversationId]: _draft, ...drafts } = state.drafts;
@@ -763,6 +860,16 @@ export function reduceChatClientState(
         history: state.history.filter((item) => item.id !== action.conversationId),
         userHistory: state.userHistory.filter((item) => item.id !== action.conversationId),
         userConversations,
+        recent: removeRecentConversation(
+          state.recent,
+          action.conversationId,
+          adminSummary?.workspaceId ?? (adminLive?.durable === true ? adminLive.workspaceId : undefined),
+        ),
+        userRecent: removeRecentConversation(
+          state.userRecent,
+          action.conversationId,
+          userSummary?.workspaceId ?? (userLive?.durable === true ? userLive.workspaceId : undefined),
+        ),
         selectedConversationId: state.selectedConversationId === action.conversationId
           ? null
           : state.selectedConversationId,

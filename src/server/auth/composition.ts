@@ -14,7 +14,7 @@ import type { AuthConfig } from "./config.js";
 import { CreateCommandExecutor } from "./create-command.js";
 import { GuardedDispatcher, type GuardedExecutor, type GuardedExecutors } from "./dispatcher.js";
 import { ForkCommandExecutor } from "./fork-command.js";
-import { HistoryCommandExecutor } from "./history-commands.js";
+import { HistoryCommandExecutor, RecentHistoryExecutor } from "./history-commands.js";
 import { JobCommandExecutor } from "./job-commands.js";
 import { LiveCommandExecutor } from "./live-commands.js";
 import type { LoginVerifier } from "./login.js";
@@ -55,6 +55,7 @@ export function createAuthorizationGraph(options: {
     refreshSearch: options.refreshSearch, onWorkspacesChanged: options.onWorkspacesChanged });
   const membership = new MembershipCommandExecutor({ commands, authorization });
   const histories = new HistoryCommandExecutor({ commands, history, workspaces });
+  const recent = new RecentHistoryExecutor({ commands, authorization, history, workspaces });
   const live = new LiveCommandExecutor({ commands, registry });
   const create = new CreateCommandExecutor({ commands, registry });
   const open = new OpenCommandExecutor({ commands, registry });
@@ -69,7 +70,7 @@ export function createAuthorizationGraph(options: {
   const executors: GuardedExecutors = {
     "workspace.create": workspace, "workspace.update": workspace, "workspace.delete": workspace,
     "workspace.members.list": membership, "workspace.members.replace": membership,
-    "history.list": histories, "conversation.delete": histories,
+    "history.list": histories, "history.recent": recent, "conversation.delete": histories,
     "conversation.create": create, "conversation.open": open, "conversation.close": close,
     "conversation.state": live, "conversation.rename": live,
     "conversation.fork": fork, "conversation.rewind": rewind,

@@ -57,13 +57,17 @@ function coalesceKey(message: ServerMessage): string | undefined {
   if (message.type === "jobs" && message.requestId === undefined) {
     return "jobs";
   }
+  if ((message.type === "history.recent" || message.type === "user.history.recent") && message.requestId === undefined) {
+    return "history.recent";
+  }
   return undefined;
 }
 
 function isDroppable(message: ServerMessage): boolean {
   return message.type === "tool.updated" ||
     (message.type === "history" && message.requestId === undefined) ||
-    (message.type === "jobs" && message.requestId === undefined);
+    (message.type === "jobs" && message.requestId === undefined) ||
+    ((message.type === "history.recent" || message.type === "user.history.recent") && message.requestId === undefined);
 }
 
 /**

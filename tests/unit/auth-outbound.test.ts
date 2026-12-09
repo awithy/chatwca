@@ -19,7 +19,7 @@ import { openDatabase } from "../../src/server/database.js";
 import { MembershipRepository } from "../../src/server/membership-repository.js";
 import type { OutboundSocket } from "../../src/server/outbound-flow.js";
 import { WorkspaceRepository } from "../../src/server/workspace-repository.js";
-import type { ConversationState, ConversationSummary, ServerMessage } from "../../src/shared/protocol.js";
+import type { ConversationState, ConversationSummary, ServerMessage, UserConversationSummary } from "../../src/shared/protocol.js";
 import { accountDocument, TEST_PASSWORD_HASH } from "../fixtures/auth.js";
 
 const ALICE = "member-alice";
@@ -354,6 +354,175 @@ describe("AuthorizedOutbound user workspace lists", () => {
     vi.advanceTimersByTime(10);
     expect(user.socket.sent).toEqual([]);
     expect(user.delivery.queuedBytes).toBe(0);
+  });
+});
+
+function adminSummary(workspaceId: string, id = `c-${workspaceId}`): ConversationSummary {
+  return { id, workspaceId, title: "Title", createdAt: 1, modifiedAt: 2, status: "idle", cwd: "/private/cwd",
+    messageCount: 1, runnable: true, sessionFile: "/private/file.jsonl" };
+}
+function userSummary(workspaceId: string, id = `c-${workspaceId}`): UserConversationSummary {
+  return { id, workspaceId, title: "Title", createdAt: 1, modifiedAt: 2, status: "idle", messageCount: 1, runnable: true, mutationLocked: false };
+}
+function recentCounts(...workspaceIds: string[]) {
+  return workspaceIds.map((workspaceId) => ({ workspaceId, conversations: 1 }));
+}
+function adminRecent(workspaceIds: string[], requestId?: string): ServerMessage {
+  return { type: "history.recent", ...(requestId === undefined ? {} : { requestId }),
+    conversations: workspaceIds.map((id) => adminSummary(id)), counts: recentCounts(...workspaceIds) };
+}
+function userRecent(workspaceIds: string[], requestId?: string): ServerMessage {
+  return { type: "user.history.recent", ...(requestId === undefined ? {} : { requestId }),
+    conversations: workspaceIds.map((id) => userSummary(id)), counts: recentCounts(...workspaceIds) };
+}
+const recent = (recheck: () => void = () => {}): OutboundAudience => ({ kind: "recent", recheck });
+
+describe("AuthorizedOutbound cross-workspace recent listings", () => {
+  it("admits admin-shaped listings of any workspace to admins only, with a receipt", () => {
+    const s = setup();
+    const admin = s.client(s.admin.session.id);
+    const all = [s.one.id, s.two.id, s.open.id];
+    expect(admin.delivery.send(adminRecent(all), recent())).toBe(true);
+    expect(admin.delivery.send(adminRecent(all, "r1"), recent())).toBe(true);
+    expect(admin.delivery.send(adminRecent([]), recent())).toBe(true);
+    expect(admin.delivery.send(adminRecent(all), { kind: "recent" } as OutboundAudience)).toBe(false);
+    expect(admin.delivery.send(userRecent(all), recent())).toBe(false);
+    expect(admin.delivery.send(userRecent([s.one.id]), recent())).toBe(false);
+    expect(admin.socket.sent).toEqual([adminRecent(all), adminRecent(all, "r1"), adminRecent([])]);
+  });
+
+  it("admits user-shaped listings of member workspaces only", () => {
+    const s = setup();
+    const user = s.client(s.alice.session.id);
+    expect(user.delivery.send(userRecent([s.one.id]), recent())).toBe(true);
+    expect(user.delivery.send(userRecent([s.one.id], "r1"), recent())).toBe(true);
+    // Full summaries carry host paths and job owners, even for a member workspace.
+    expect(user.delivery.send(adminRecent([s.one.id]), recent())).toBe(false);
+    // Foreign or unrestricted workspaces in counts or conversations.
+    for (const workspaceIds of [[s.two.id], [s.open.id], [s.one.id, s.two.id]]) {
+      expect(user.delivery.send(userRecent(workspaceIds), recent())).toBe(false);
+    }
+    const foreignCountOnly: ServerMessage = { type: "user.history.recent", conversations: [userSummary(s.one.id)],
+      counts: recentCounts(s.one.id, s.two.id) };
+    expect(user.delivery.send(foreignCountOnly, recent())).toBe(false);
+    expect(user.socket.sent).toEqual([userRecent([s.one.id]), userRecent([s.one.id], "r1")]);
+  });
+
+  it("requires a recheck and the dedicated audience", () => {
+    const s = setup();
+    const user = s.client(s.alice.session.id);
+    const admin = s.client(s.admin.session.id);
+    for (const requestId of [undefined, "r1"]) {
+      expect(user.delivery.send(userRecent([s.one.id], requestId), { kind: "recent" } as OutboundAudience)).toBe(false);
+      expect(admin.delivery.send(adminRecent([s.one.id], requestId), { kind: "recent" } as OutboundAudience)).toBe(false);
+    }
+    for (const audience of [{ kind: "authenticated" }, { kind: "admins", recheck: () => {} },
+      { kind: "workspace", workspaceId: s.one.id, recheck: () => {} }, { kind: "workspace-list", recheck: () => {} },
+      recipient("r1", () => {})] satisfies OutboundAudience[]) {
+      expect(user.delivery.send(userRecent([s.one.id], "r1"), audience)).toBe(false);
+      expect(admin.delivery.send(adminRecent([s.one.id], "r1"), audience)).toBe(false);
+    }
+    // The recent audience is not a bypass for other payloads.
+    expect(user.delivery.send(userHistory(s.one.id), recent())).toBe(false);
+    expect(admin.delivery.send(history(s.one.id), recent())).toBe(false);
+    expect(admin.delivery.send({ type: "jobs", jobs: [] }, recent())).toBe(false);
+    expect(user.delivery.send(userRecent([s.one.id]), recent(async () => {}))).toBe(false);
+    expect(user.delivery.send(userRecent([s.one.id]), recent(() => { throw new Error("denied"); }))).toBe(false);
+    expect(user.socket.sent).toEqual([]);
+    expect(admin.socket.sent).toEqual([]);
+  });
+
+  it("rejects conversations outside the counted set and duplicate counts", () => {
+    const s = setup();
+    s.memberships.replace(s.two.id, [ALICE, BOB]);
+    const user = s.client(s.alice.session.id);
+    const admin = s.client(s.admin.session.id);
+    const outside: ServerMessage = { type: "user.history.recent",
+      conversations: [userSummary(s.one.id), userSummary(s.two.id)], counts: recentCounts(s.one.id) };
+    const duplicate: ServerMessage = { type: "user.history.recent", conversations: [userSummary(s.one.id)],
+      counts: recentCounts(s.one.id, s.one.id) };
+    expect(user.delivery.send(outside, recent())).toBe(false);
+    expect(user.delivery.send(duplicate, recent())).toBe(false);
+    expect(admin.delivery.send({ type: "history.recent", conversations: [adminSummary(s.two.id)], counts: recentCounts(s.one.id) }, recent())).toBe(false);
+    expect(admin.delivery.send({ type: "history.recent", conversations: [], counts: recentCounts(s.two.id, s.two.id) }, recent())).toBe(false);
+    expect(user.delivery.send(userRecent([s.one.id, s.two.id]), recent())).toBe(true);
+    expect(user.socket.sent).toEqual([userRecent([s.one.id, s.two.id])]);
+    expect(admin.socket.sent).toEqual([]);
+  });
+
+  it("admits an empty user listing and keeps its original receipt", () => {
+    const s = setup();
+    s.memberships.replace(s.one.id, []);
+    const user = s.client(s.alice.session.id);
+    const access = s.authorization.requireWorkspaceListAccess(s.alice.session.id);
+    const check = () => s.authorization.recheckWorkspaceList(access);
+    expect(user.delivery.send(userRecent([]), recent(check))).toBe(true);
+    s.memberships.replace(s.one.id, [ALICE]);
+    expect(user.delivery.send(userRecent([]), recent(check))).toBe(false);
+    expect(user.socket.sent).toEqual([userRecent([])]);
+  });
+
+  it.each(["revoke", "revoke/regrant", "sandbox outage", "workspace change", "logout"] as const)("drops a queued recent frame after %s", (cause) => {
+    const s = setup();
+    const user = s.client(s.alice.session.id, true);
+    const access = s.authorization.requireWorkspaceAccess(s.alice.session.id, s.one.id);
+    expect(user.delivery.send(userRecent([s.one.id]), recent(() => s.authorization.recheck(access)))).toBe(true);
+    expect(user.delivery.queuedBytes).toBeGreaterThan(0);
+    if (cause === "revoke") s.memberships.replace(s.one.id, []);
+    else if (cause === "revoke/regrant") { s.memberships.replace(s.one.id, []); s.memberships.replace(s.one.id, [ALICE]); }
+    else if (cause === "sandbox outage") s.sandboxReady.mockReturnValue(false);
+    else if (cause === "workspace change") s.workspaces.update(s.one.id, { name: "Changed" });
+    else s.sessions.logout(s.alice.token);
+    vi.advanceTimersByTime(10);
+    expect(user.delivery.queuedBytes).toBe(0);
+    user.socket.drain();
+    vi.advanceTimersByTime(10);
+    expect(user.socket.sent).toEqual([]);
+  });
+
+  it("drops a whole queued multi-workspace listing when any listed workspace changes, independent of the producer's check", () => {
+    const s = setup();
+    s.memberships.replace(s.two.id, [ALICE, BOB]);
+    const user = s.client(s.alice.session.id, true);
+    // A permissive producer check: the audience's own per-workspace admission still applies.
+    expect(user.delivery.send(userRecent([s.one.id, s.two.id]), recent())).toBe(true);
+    s.workspaces.update(s.two.id, { name: "Changed" });
+    vi.advanceTimersByTime(10);
+    user.socket.drain();
+    vi.advanceTimersByTime(10);
+    expect(user.socket.sent).toEqual([]);
+    expect(user.delivery.queuedBytes).toBe(0);
+  });
+
+  it("settles a suppressed correlated recent response but not an uncorrelated push", async () => {
+    const s = setup();
+    for (const requestId of [undefined, "r1"]) {
+      const socket = new FakeSocket(); socket.bufferedAmount = 100;
+      const suppressed = vi.fn();
+      const delivery = new AuthorizedOutbound({ socket, sessionId: s.alice.session.id, authorization: s.authorization,
+        sessions: s.sessions, memberships: s.memberships, onSuppressedResponse: suppressed,
+        flow: { highWaterBytes: 100, pollIntervalMs: 10 } });
+      cleanups.push(() => delivery.dispose());
+      let allowed = true;
+      expect(delivery.send(userRecent([s.one.id], requestId), recent(() => { if (!allowed) throw new Error("stale"); }))).toBe(true);
+      allowed = false;
+      socket.drain(); await vi.advanceTimersByTimeAsync(30);
+      expect(socket.sent).toEqual([]);
+      expect(suppressed).toHaveBeenCalledTimes(requestId === undefined ? 0 : 1);
+    }
+  });
+
+  it("keeps queued admin listings across membership-only changes and coalesces queued pushes", () => {
+    const s = setup();
+    const admin = s.client(s.admin.session.id, true);
+    const first = adminRecent([s.one.id]);
+    const latest = adminRecent([s.one.id, s.two.id]);
+    expect(admin.delivery.send(first, recent())).toBe(true);
+    expect(admin.delivery.send(latest, recent())).toBe(true);
+    s.memberships.replace(s.one.id, []);
+    admin.socket.drain();
+    vi.advanceTimersByTime(10);
+    expect(admin.socket.sent).toEqual([latest]);
   });
 });
 

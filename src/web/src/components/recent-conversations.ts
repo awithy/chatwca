@@ -65,6 +65,21 @@ export function userSummaryFromProjection(conversation: BrowserUserConversation)
   };
 }
 
+/**
+ * History feeding Recent (design doc §6.2, §7.1): the cross-workspace `history.recent`
+ * listing plus the selected workspace's history, de-duplicated by id. The selected
+ * workspace's summary wins, as it may be fresher than the debounced Recent push. Before the
+ * first listing arrives (`recent` absent) only the selected history is used.
+ */
+export function recentHistorySource<S extends { readonly id: string }>(
+  recent: readonly S[] | undefined,
+  selectedHistory: readonly S[],
+): S[] {
+  if (recent === undefined) return [...selectedHistory];
+  const selected = new Set(selectedHistory.map((summary) => summary.id));
+  return [...recent.filter((summary) => !selected.has(summary.id)), ...selectedHistory];
+}
+
 function mergeRows<S>(
   history: readonly RecentConversation<S>[],
   live: readonly LiveRecentRow<S>[],
@@ -91,9 +106,9 @@ function mergeRows<S>(
 }
 
 /**
- * Interim cross-workspace Recent list (design doc §6.2): the selected workspace's
- * history merged with every live projection, de-duplicated by id, newest first.
- * Live projections win for status, title and ownership; the newer timestamp wins.
+ * Cross-workspace Recent list (design doc §6.2): persisted summaries (see
+ * `recentHistorySource`) merged with every live projection, de-duplicated by id, newest
+ * first. Live projections win for status, title and ownership; the newer timestamp wins.
  */
 export function mergeRecentConversations(
   history: readonly ConversationSummary[],

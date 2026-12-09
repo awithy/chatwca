@@ -105,6 +105,7 @@ const examples = {
   "workspace.update": { type: "workspace.update", requestId: "r", workspaceId: "workspace-1", name: "New" },
   "workspace.delete": { type: "workspace.delete", requestId: "r", workspaceId: "workspace-1" },
   "history.list": { type: "history.list", requestId: "r", workspaceId: "workspace-1" },
+  "history.recent": { type: "history.recent", requestId: "r", limit: 12 },
   "conversation.create": { type: "conversation.create", requestId: "r", workspaceId: "workspace-1" },
   "conversation.open": { type: "conversation.open", requestId: "r", workspaceId: "workspace-1", conversationId: "live" },
   "conversation.state": { type: "conversation.state", requestId: "r", conversationId: "live" },
@@ -130,7 +131,7 @@ const examples = {
 const policy = {
   "workspace.members.list": "admin", "workspace.members.replace": "admin",
   "workspace.list": "list", "workspace.create": "admin", "workspace.update": "admin", "workspace.delete": "admin",
-  "history.list": "workspace", "conversation.create": "workspace", "conversation.open": "conversation",
+  "history.list": "workspace", "history.recent": "list", "conversation.create": "workspace", "conversation.open": "conversation",
   "conversation.state": "conversation", "conversation.rename": "conversation", "conversation.close": "conversation",
   "conversation.delete": "conversation", "conversation.fork": "conversation", "conversation.rewind": "conversation",
   "prompt.submit": "conversation", "prompt.steer": "conversation", "prompt.followUp": "conversation", "conversation.abort": "conversation",

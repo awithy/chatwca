@@ -3,6 +3,10 @@ import { describe, expect, it } from "vitest";
 import type {
   ConversationEvent,
   ConversationState,
+  ConversationSummary,
+  UserConversationSummary,
+  UserWorkspaceSummary,
+  WorkspaceSummary,
 } from "../../src/shared/protocol.js";
 import {
   createInitialChatClientState,
@@ -752,5 +756,138 @@ describe("web chat state", () => {
       historyWorkspaceId: null,
       history: [],
     });
+  });
+});
+
+function summary(id: string, workspaceId: string, modifiedAt = 1): ConversationSummary {
+  return {
+    id,
+    workspaceId,
+    sessionFile: `/sessions/${id}.jsonl`,
+    title: id,
+    cwd: `/${workspaceId}`,
+    modifiedAt,
+    messageCount: 1,
+    status: "closed",
+    runnable: true,
+  };
+}
+
+function userSummary(id: string, workspaceId: string, modifiedAt = 1): UserConversationSummary {
+  return { id, workspaceId, title: id, modifiedAt, messageCount: 1, status: "closed", runnable: true, mutationLocked: false };
+}
+
+function adminWorkspace(id: string): WorkspaceSummary {
+  return { id, name: id, path: `/${id}`, createdAt: 1, updatedAt: 1, available: true } as WorkspaceSummary;
+}
+
+function userWorkspace(id: string): UserWorkspaceSummary {
+  return {
+    id, name: id, available: true, usable: true, securityProfile: "workspace-sandboxed", networkPolicy: "isolated",
+    capabilities: { httpTools: false, conversationHistory: true }, disclosures: [],
+  };
+}
+
+describe("cross-workspace Recent state", () => {
+  it("starts empty and replaces the listing with each authoritative response", () => {
+    let state = createInitialChatClientState();
+    expect(state.recent).toBeNull();
+    expect(state.userRecent).toBeNull();
+
+    state = reduceChatClientState(state, {
+      type: "recent",
+      conversations: [summary("a", "one", 3), summary("b", "two", 2)],
+      counts: [{ workspaceId: "one", conversations: 4 }, { workspaceId: "two", conversations: 1 }],
+    });
+    expect(state.recent).toEqual({
+      conversations: [summary("a", "one", 3), summary("b", "two", 2)],
+      counts: { one: 4, two: 1 },
+    });
+    expect(state.userRecent).toBeNull();
+
+    state = reduceChatClientState(state, {
+      type: "recent",
+      conversations: [summary("c", "two", 5)],
+      counts: [{ workspaceId: "two", conversations: 2 }],
+    });
+    expect(state.recent).toEqual({ conversations: [summary("c", "two", 5)], counts: { two: 2 } });
+  });
+
+  it("ignores listed conversations outside the counted workspaces", () => {
+    const state = reduceChatClientState(createInitialChatClientState(), {
+      type: "user.recent",
+      conversations: [userSummary("a", "one"), userSummary("stray", "uncounted"), userSummary("proto", "__proto__")],
+      counts: [{ workspaceId: "one", conversations: 1 }],
+    });
+    expect(state.userRecent).toEqual({ conversations: [userSummary("a", "one")], counts: { one: 1 } });
+    expect(state.recent).toBeNull();
+  });
+
+  it("drops Recent rows and counts of workspaces missing from a new workspace list", () => {
+    let state = reduceChatClientState(createInitialChatClientState(), {
+      type: "recent",
+      conversations: [summary("a", "one", 3), summary("b", "two", 2)],
+      counts: [{ workspaceId: "one", conversations: 4 }, { workspaceId: "two", conversations: 1 }],
+    });
+    const unchanged = reduceChatClientState(state, { type: "workspaces", workspaces: [adminWorkspace("one"), adminWorkspace("two")] });
+    expect(unchanged.recent).toBe(state.recent);
+
+    state = reduceChatClientState(state, { type: "workspaces", workspaces: [adminWorkspace("two")] });
+    expect(state.recent).toEqual({ conversations: [summary("b", "two", 2)], counts: { two: 1 } });
+
+    let user = reduceChatClientState(createInitialChatClientState(), {
+      type: "user.recent",
+      conversations: [userSummary("a", "one"), userSummary("b", "two")],
+      counts: [{ workspaceId: "one", conversations: 1 }, { workspaceId: "two", conversations: 3 }],
+    });
+    user = reduceChatClientState(user, { type: "user.workspaces", workspaces: [userWorkspace("one")] });
+    expect(user.userRecent).toEqual({ conversations: [userSummary("a", "one")], counts: { one: 1 } });
+  });
+
+  it("removes a deleted conversation and decrements its workspace count without going negative", () => {
+    let state = reduceChatClientState(createInitialChatClientState(), {
+      type: "recent",
+      conversations: [summary("a", "one", 3), summary("b", "two", 2)],
+      counts: [{ workspaceId: "one", conversations: 4 }, { workspaceId: "two", conversations: 0 }],
+    });
+    state = reduceChatClientState(state, { type: "conversation.deleted", conversationId: "a" });
+    expect(state.recent).toEqual({ conversations: [summary("b", "two", 2)], counts: { one: 3, two: 0 } });
+    state = reduceChatClientState(state, { type: "conversation.deleted", conversationId: "b" });
+    expect(state.recent).toEqual({ conversations: [], counts: { one: 3, two: 0 } });
+
+    // A persisted conversation beyond the listed rows still leaves its workspace count.
+    state = reduceChatClientState(state, { type: "workspace.select", workspaceId: "one" });
+    state = reduceChatClientState(state, { type: "history", workspaceId: "one", conversations: [summary("old", "one")] });
+    state = reduceChatClientState(state, { type: "conversation.deleted", conversationId: "old" });
+    expect(state.recent?.counts).toEqual({ one: 2, two: 0 });
+
+    // Unknown conversations leave the listing untouched.
+    const before = state.recent;
+    state = reduceChatClientState(state, { type: "conversation.deleted", conversationId: "unknown" });
+    expect(state.recent).toBe(before);
+
+    let user = reduceChatClientState(createInitialChatClientState(), {
+      type: "user.recent",
+      conversations: [userSummary("a", "one")],
+      counts: [{ workspaceId: "one", conversations: 1 }],
+    });
+    user = reduceChatClientState(user, { type: "conversation.deleted", conversationId: "a" });
+    expect(user.userRecent).toEqual({ conversations: [], counts: { one: 0 } });
+  });
+
+  it("resets both listings on an access change", () => {
+    let state = reduceChatClientState(createInitialChatClientState(), {
+      type: "recent",
+      conversations: [summary("a", "one")],
+      counts: [{ workspaceId: "one", conversations: 1 }],
+    });
+    state = reduceChatClientState(state, {
+      type: "user.recent",
+      conversations: [userSummary("b", "two")],
+      counts: [{ workspaceId: "two", conversations: 1 }],
+    });
+    state = reduceChatClientState(state, { type: "access.reset" });
+    expect(state.recent).toBeNull();
+    expect(state.userRecent).toBeNull();
   });
 });

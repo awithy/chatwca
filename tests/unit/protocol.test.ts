@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   ClientCommandSchema,
   ConversationStateSchema,
+  MAX_RECENT_HISTORY_LIMIT,
   PublicConfigSchema,
   ServerMessageSchema,
   WorkspaceSchema,
@@ -783,5 +784,90 @@ describe("ServerMessageSchema", () => {
         command: "conversation.create",
       }),
     ).toBe(false);
+  });
+});
+
+describe("history.recent schemas", () => {
+  const summary = {
+    id: "session-1",
+    workspaceId: "workspace-1",
+    sessionFile: "/sessions/session-1.jsonl",
+    title: "Example",
+    cwd: "/workspace",
+    createdAt: 1,
+    modifiedAt: 2,
+    messageCount: 2,
+    status: "idle",
+    runnable: true,
+  } as const;
+  const userSummary = {
+    id: "session-1",
+    workspaceId: "workspace-1",
+    title: "Example",
+    createdAt: 1,
+    modifiedAt: 2,
+    messageCount: 2,
+    status: "idle",
+    runnable: true,
+    mutationLocked: false,
+  } as const;
+  const counts = [{ workspaceId: "workspace-1", conversations: 7 }];
+
+  it("accepts limits 1..50 and rejects out-of-range, non-integer, missing and extra fields", () => {
+    for (const limit of [1, 12, MAX_RECENT_HISTORY_LIMIT]) {
+      expect(Value.Check(ClientCommandSchema, { type: "history.recent", requestId, limit })).toBe(true);
+    }
+    expect(MAX_RECENT_HISTORY_LIMIT).toBe(50);
+    for (const limit of [0, -1, 51, 1.5, "5", null]) {
+      expect(Value.Check(ClientCommandSchema, { type: "history.recent", requestId, limit })).toBe(false);
+    }
+    expect(Value.Check(ClientCommandSchema, { type: "history.recent", requestId })).toBe(false);
+    expect(Value.Check(ClientCommandSchema, { type: "history.recent", limit: 5 })).toBe(false);
+    for (const extra of [{ workspaceId: "workspace-1" }, { workspaceIds: ["workspace-1"] }, { ignored: true }]) {
+      expect(Value.Check(ClientCommandSchema, { type: "history.recent", requestId, limit: 5, ...extra })).toBe(false);
+    }
+  });
+
+  it("validates admin and user responses, correlated and uncorrelated", () => {
+    const valid = [
+      { type: "history.recent", requestId, conversations: [summary], counts },
+      { type: "history.recent", conversations: [], counts: [] },
+      { type: "user.history.recent", requestId, conversations: [userSummary], counts },
+      { type: "user.history.recent", conversations: [], counts: [] },
+    ];
+    for (const message of valid) expect(Value.Check(ServerMessageSchema, message)).toBe(true);
+  });
+
+  it("keeps response shapes closed and role-specific", () => {
+    const invalid = [
+      // Role-crossed summaries.
+      { type: "user.history.recent", conversations: [summary], counts },
+      { type: "history.recent", conversations: [userSummary], counts },
+      // Leaked trusted fields in a user summary.
+      { type: "user.history.recent", conversations: [{ ...userSummary, cwd: "/workspace" }], counts },
+      { type: "user.history.recent", conversations: [{ ...userSummary, sessionFile: "/sessions/x.jsonl" }], counts },
+      // Missing/extra top-level fields.
+      { type: "history.recent", conversations: [] },
+      { type: "user.history.recent", counts: [] },
+      { type: "history.recent", conversations: [], counts: [], workspaceId: "workspace-1" },
+      // Malformed counts.
+      { type: "history.recent", conversations: [], counts: [{ workspaceId: "workspace-1", conversations: -1 }] },
+      { type: "history.recent", conversations: [], counts: [{ workspaceId: "workspace-1", conversations: 1.5 }] },
+      { type: "history.recent", conversations: [], counts: [{ workspaceId: "workspace-1" }] },
+      { type: "history.recent", conversations: [], counts: [{ workspaceId: "workspace-1", conversations: 1, name: "One" }] },
+      // More than the maximum limit of conversations.
+      { type: "history.recent", conversations: Array.from({ length: 51 }, (_, i) => ({ ...summary, id: `s-${i}` })), counts },
+      { type: "user.history.recent", conversations: Array.from({ length: 51 }, (_, i) => ({ ...userSummary, id: `s-${i}` })), counts },
+    ];
+    for (const message of invalid) expect(Value.Check(ServerMessageSchema, message)).toBe(false);
+    expect(Value.Check(ServerMessageSchema, { type: "ack", requestId, command: "history.recent" })).toBe(false);
+  });
+
+  it("types the correlated success as the admin or user response", () => {
+    const admin: CommandSuccessByType["history.recent"] = { type: "history.recent", requestId, conversations: [], counts: [] };
+    const user: CommandSuccessByType["history.recent"] = { type: "user.history.recent", requestId, conversations: [], counts: [] };
+    // @ts-expect-error A correlated success requires its request ID.
+    const uncorrelated: CommandSuccessByType["history.recent"] = { type: "history.recent", conversations: [], counts: [] };
+    expect([admin.type, user.type, uncorrelated.type]).toEqual(["history.recent", "user.history.recent", "history.recent"]);
   });
 });

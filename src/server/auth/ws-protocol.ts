@@ -31,7 +31,10 @@ export interface AuthenticatedProtocolOptions {
   readonly outboundFlow?: OutboundFlowOptions;
   readonly onSearchRefresh?: (request: { readonly workspaceId?: string }) => void;
   readonly onInternalError?: (error: unknown) => void;
+  /** Debounce for pushed history.recent refreshes. Defaults to 500ms. */
+  readonly recentRefreshDelayMs?: number;
 }
+export const DEFAULT_RECENT_REFRESH_DELAY_MS = 500;
 interface Client {
   readonly socket: WebSocket;
   readonly sessionId: string;
@@ -39,6 +42,11 @@ interface Client {
   historyWorkspace?: string;
   refreshing: boolean;
   refreshRequested: boolean;
+  /** Set by a delivered history.recent response; the limit used for pushed refreshes. */
+  recentLimit?: number;
+  recentTimer?: ReturnType<typeof setTimeout>;
+  recentRefreshing: boolean;
+  recentRequested: boolean;
 }
 
 /** Only mounted dispatcher. Every application byte passes AuthorizedOutbound. */
@@ -47,6 +55,7 @@ export class AuthenticatedWebSocketProtocol {
   readonly #clients = new Map<WebSocket, Client>();
   readonly #unsubscribers: Array<() => void> = [];
   readonly #connection: (socket: WebSocket) => void;
+  readonly #recentDelayMs: number;
   #disposed = false;
   #shuttingDown = false;
 
@@ -57,6 +66,8 @@ export class AuthenticatedWebSocketProtocol {
     this.#options = options;
     const max = options.maxInboundMessageBytes ?? DEFAULT_MAX_INBOUND_MESSAGE_BYTES;
     if (!Number.isSafeInteger(max) || max <= 0) throw new RangeError("Invalid inbound byte bound");
+    this.#recentDelayMs = options.recentRefreshDelayMs ?? DEFAULT_RECENT_REFRESH_DELAY_MS;
+    if (!Number.isSafeInteger(this.#recentDelayMs) || this.#recentDelayMs < 0) throw new RangeError("Invalid recent refresh delay");
     this.#connection = (socket) => this.#connect(socket);
     options.webSocketServer.on("connection", this.#connection);
     this.#unsubscribers.push(options.registry.subscribe((event) => {
@@ -68,6 +79,7 @@ export class AuthenticatedWebSocketProtocol {
       });
       if (event.type !== "conversation.event" || event.event.type === "conversation.status") {
         for (const client of this.#clients.values()) if (client.historyWorkspace === event.record.workspaceId) this.#refreshHistory(client);
+        this.#recentAffected(event.record.workspaceId);
       }
     }));
     this.#unsubscribers.push(options.memberships.subscribe(() => this.resync()));
@@ -98,6 +110,8 @@ export class AuthenticatedWebSocketProtocol {
       // refresh those old receipts or suppress their bounded 4409 settlement.
       if (role === "user") client.outbound.send({ type: "access.changed" }, { kind: "authenticated" });
       this.#workspaceList(client);
+      // The accessible set (and so counts) may have changed; re-list under fresh admission.
+      if (client.recentLimit !== undefined) this.#scheduleRecent(client);
     }
   }
 
@@ -119,9 +133,10 @@ export class AuthenticatedWebSocketProtocol {
         },
         ...(this.#options.outboundFlow === undefined ? {} : { flow: this.#options.outboundFlow }) });
     } catch { socket.terminate(); return; }
-    const client: Client = { socket, sessionId, outbound, refreshing: false, refreshRequested: false };
+    const client: Client = { socket, sessionId, outbound, refreshing: false, refreshRequested: false,
+      recentRefreshing: false, recentRequested: false };
     this.#clients.set(socket, client);
-    socket.once("close", () => { outbound.dispose(); this.#clients.delete(socket); });
+    socket.once("close", () => { outbound.dispose(); this.#clearRecent(client); this.#clients.delete(socket); });
     socket.on("error", () => { /* ws diagnostics are not public and may contain payloads. */ });
     if (this.#disposed || this.#shuttingDown) { this.#close(client, 1012, "Server restarting"); return; }
     outbound.send({ type: "ready", serverVersion: this.#options.serverVersion }, { kind: "authenticated" });
@@ -140,9 +155,11 @@ export class AuthenticatedWebSocketProtocol {
           const sent = this.#deliver(client, result);
           if (!sent) { this.#close(client, 4409, "Resync required"); return; }
           if (receipt.command.type === "history.list") client.historyWorkspace = receipt.command.workspaceId;
+          if (receipt.command.type === "history.recent") client.recentLimit = receipt.command.limit;
           if (result.affectedWorkspaceId) {
             try { this.#options.onSearchRefresh?.({ workspaceId: result.affectedWorkspaceId }); } catch { /* Optional index invalidation. */ }
             for (const peer of this.#clients.values()) if (peer.historyWorkspace === result.affectedWorkspaceId) this.#refreshHistory(peer);
+            this.#recentAffected(result.affectedWorkspaceId);
           }
         } catch (error) {
           const requestId = receipt?.command.requestId ?? (error instanceof CommandDecodeError ? error.requestId : requestIdFrom(data, isBinary, this.#options.maxInboundMessageBytes));
@@ -169,6 +186,7 @@ export class AuthenticatedWebSocketProtocol {
         return client.outbound.send(response, { kind: "admins", recheck });
       case "user.workspaces": return client.outbound.send(response, { kind: "workspace-list", recheck });
       case "history": case "user.history": return client.outbound.send(response, { kind: "workspace", workspaceId: response.workspaceId, recheck });
+      case "history.recent": case "user.history.recent": return client.outbound.send(response, { kind: "recent", recheck });
       case "state": case "user.state": return client.outbound.send(response, { kind: "workspace", workspaceId: response.conversation.workspaceId, recheck });
       case "ack": case "error": return client.outbound.send(response, { kind: "recipient", ...(response.requestId === undefined ? {} : { requestId: response.requestId }), recheck });
       default: return false;
@@ -206,6 +224,61 @@ export class AuthenticatedWebSocketProtocol {
     })();
   }
 
+  /** Schedule Recent refreshes for subscribed sockets that may access this workspace. */
+  #recentAffected(workspaceId: string): void {
+    for (const client of this.#clients.values()) {
+      if (client.recentLimit === undefined) continue;
+      try { this.#options.authorization.requireWorkspaceAccess(client.sessionId, workspaceId); }
+      catch { continue; }
+      this.#scheduleRecent(client);
+    }
+  }
+
+  /** Debounced: bursts of status/metadata changes produce one listing per socket. */
+  #scheduleRecent(client: Client): void {
+    if (client.recentTimer !== undefined || this.#disposed) return;
+    client.recentTimer = setTimeout(() => {
+      delete client.recentTimer;
+      this.#refreshRecent(client);
+    }, this.#recentDelayMs);
+    client.recentTimer.unref?.();
+  }
+
+  #clearRecent(client: Client): void {
+    if (client.recentTimer !== undefined) clearTimeout(client.recentTimer);
+    delete client.recentTimer;
+    delete client.recentLimit;
+  }
+
+  /** Same coalescing loop as #refreshHistory, re-admitted from scratch every pass. */
+  #refreshRecent(client: Client): void {
+    client.recentRequested = true;
+    if (client.recentRefreshing) return;
+    client.recentRefreshing = true;
+    void (async () => {
+      try {
+        while (client.recentRequested && !this.#disposed && this.#clients.has(client.socket)) {
+          client.recentRequested = false;
+          const limit = client.recentLimit;
+          if (limit === undefined) break;
+          try {
+            const receipt = await this.#options.commands.admit(client.sessionId, { type: "history.recent", limit, requestId: "resync-recent" });
+            const result = await this.#options.dispatcher.execute(receipt);
+            if (client.recentLimit === undefined) continue;
+            if (result.response.type !== "history.recent" && result.response.type !== "user.history.recent") continue;
+            const { requestId: _requestId, ...response } = result.response;
+            this.#deliver(client, { response, recheck: result.recheck });
+          } catch {
+            // Never retry here. An ended session drops the subscription; an access
+            // change mid-listing is re-listed by the resync that the change triggers.
+            try { this.#options.authorization.requirePrincipal(client.sessionId); }
+            catch { this.#clearRecent(client); break; }
+          }
+        }
+      } finally { client.recentRefreshing = false; }
+    })();
+  }
+
   #close(client: Client, code: number, reason: string): void {
     client.outbound.dispose();
     try { client.socket.close(code, reason); } catch { client.socket.terminate(); }
@@ -226,7 +299,7 @@ export class AuthenticatedWebSocketProtocol {
     this.#disposed = true;
     this.#options.webSocketServer.off("connection", this.#connection);
     for (const unsubscribe of this.#unsubscribers) unsubscribe();
-    for (const client of this.#clients.values()) client.outbound.dispose();
+    for (const client of this.#clients.values()) { client.outbound.dispose(); this.#clearRecent(client); }
     this.#clients.clear();
   }
 }

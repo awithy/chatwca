@@ -339,6 +339,98 @@ describe("outbound WebSocket flow control", () => {
     flow.dispose();
   });
 
+  it("coalesces adjacent uncorrelated recent pushes but never correlated recent responses", () => {
+    vi.useFakeTimers();
+    const socket = new FakeSocket();
+    socket.bufferedAmount = 100;
+    const flow = new OutboundFlowController(socket, {
+      highWaterBytes: 100,
+      maxQueueBytes: 4_096,
+      slowClientTimeoutMs: 1_000,
+      pollIntervalMs: 10,
+    });
+    const counts = (conversations: number) => [{ workspaceId: "workspace-1", conversations }];
+    const correlatedFirst: ServerMessage = { type: "user.history.recent", requestId: "r1", conversations: [], counts: counts(1) };
+    const correlatedSecond: ServerMessage = { type: "user.history.recent", requestId: "r2", conversations: [], counts: counts(2) };
+    const pushFirst: ServerMessage = { type: "user.history.recent", conversations: [], counts: counts(3) };
+    const pushSecond: ServerMessage = { type: "user.history.recent", conversations: [], counts: counts(4) };
+    const pushLatest: ServerMessage = { type: "user.history.recent", conversations: [], counts: counts(5) };
+
+    flow.send(correlatedFirst);
+    flow.send(correlatedSecond);
+    flow.send(pushFirst);
+    flow.send(pushSecond);
+    flow.send(pushLatest);
+    socket.bufferedAmount = 0;
+    for (let round = 0; round < 5; round += 1) {
+      vi.advanceTimersByTime(10);
+      socket.flush();
+    }
+
+    expect(socket.sent).toEqual([correlatedFirst, correlatedSecond, pushLatest]);
+    flow.dispose();
+  });
+
+  it("coalesces admin recent pushes only when adjacent", () => {
+    vi.useFakeTimers();
+    const socket = new FakeSocket();
+    socket.bufferedAmount = 100;
+    const flow = new OutboundFlowController(socket, {
+      highWaterBytes: 100,
+      maxQueueBytes: 4_096,
+      slowClientTimeoutMs: 1_000,
+      pollIntervalMs: 10,
+    });
+    const push = (conversations: number): ServerMessage => ({
+      type: "history.recent", conversations: [], counts: [{ workspaceId: "workspace-1", conversations }],
+    });
+    const first = push(1);
+    const second = push(2);
+    const between = status(1);
+    const third = push(3);
+    const latest = push(4);
+
+    flow.send(first);
+    flow.send(second);
+    flow.send(between);
+    flow.send(third);
+    flow.send(latest);
+    socket.bufferedAmount = 0;
+    for (let round = 0; round < 5; round += 1) {
+      vi.advanceTimersByTime(10);
+      socket.flush();
+    }
+
+    expect(socket.sent).toEqual([second, between, latest]);
+    flow.dispose();
+  });
+
+  it("drops uncorrelated recent pushes, not correlated responses, when the queue is full", () => {
+    vi.useFakeTimers();
+    const socket = new FakeSocket();
+    socket.bufferedAmount = 100;
+    const push: ServerMessage = { type: "history.recent", conversations: [], counts: [] };
+    const correlated: ServerMessage = { type: "history.recent", requestId: "r1", conversations: [], counts: [] };
+    const bytes = (message: ServerMessage) => Buffer.byteLength(JSON.stringify(message));
+    const flow = new OutboundFlowController(socket, {
+      highWaterBytes: 100,
+      maxQueueBytes: bytes(push) + bytes(correlated) - 1,
+      slowClientTimeoutMs: 1_000,
+      pollIntervalMs: 10,
+    });
+
+    flow.send(push);
+    // The queued uncorrelated push is discarded to make room for the correlated reply.
+    flow.send(correlated);
+    expect(socket.closes).toEqual([]);
+    socket.bufferedAmount = 0;
+    vi.advanceTimersByTime(10);
+    socket.flush();
+
+    expect(socket.sent).toEqual([correlated]);
+    flow.dispose();
+  });
+
   it("disconnects a persistently slow client without invoking application work", () => {
     vi.useFakeTimers();
     const socket = new FakeSocket();

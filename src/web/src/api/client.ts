@@ -11,11 +11,14 @@ import {
   type ServerMessage,
 } from "../../../shared/protocol.js";
 import {
+  RECENT_HISTORY_REQUEST_LIMIT,
   createInitialChatClientState,
   reduceChatClientState,
   type ChatClientAction,
   type ChatClientState,
 } from "./state.js";
+
+export { RECENT_HISTORY_REQUEST_LIMIT };
 
 type CommandFor<T extends ClientCommandType> = Extract<
   ClientCommand,
@@ -106,6 +109,8 @@ function isExpectedResponse(
         message.conversations.every(
           (conversation) => conversation.workspaceId === command.workspaceId,
         );
+    case "history.recent":
+      return message.type === "history.recent" || message.type === "user.history.recent";
     case "conversation.create":
       return (message.type === "state" || message.type === "user.state") &&
         message.conversation.workspaceId === command.workspaceId;
@@ -158,6 +163,7 @@ export class ChatSocketClient {
   #stopped = true;
   #generation = 0;
   #workspaceSelectionRevision = 0;
+  #recentRequest = 0;
 
   constructor(options: ChatSocketClientOptions = {}) {
     this.#options = options;
@@ -518,11 +524,11 @@ export class ChatSocketClient {
       return;
     }
 
-    if (this.#options.role === "user" && ["workspaces", "history", "state", "jobs", "job.runs", "job.run.state", "job.run.updated", "workspace.members"].includes(message.type)) {
+    if (this.#options.role === "user" && ["workspaces", "history", "history.recent", "state", "jobs", "job.runs", "job.run.state", "job.run.updated", "workspace.members"].includes(message.type)) {
       this.#setTransportError(new Error("The server returned a view for the wrong role."));
       return;
     }
-    if (this.#options.role === "admin" && ["user.workspaces", "user.history", "user.state"].includes(message.type)) {
+    if (this.#options.role === "admin" && ["user.workspaces", "user.history", "user.history.recent", "user.state"].includes(message.type)) {
       this.#setTransportError(new Error("The server returned a view for the wrong role."));
       return;
     }
@@ -563,6 +569,10 @@ export class ChatSocketClient {
       }
     } else if (message.type === "user.history") {
       this.#dispatch({ type: "user.history", workspaceId: message.workspaceId, conversations: message.conversations });
+    } else if (message.type === "user.history.recent") {
+      this.#dispatch({ type: "user.recent", conversations: message.conversations, counts: message.counts });
+    } else if (message.type === "history.recent") {
+      this.#dispatch({ type: "recent", conversations: message.conversations, counts: message.counts });
     } else if (message.type === "user.state") {
       this.#dispatch({ type: "user.snapshot", conversation: message.conversation });
     } else if (message.type === "workspaces") {
@@ -666,6 +676,12 @@ export class ChatSocketClient {
         `recovery-jobs-${String(generation)}`,
       );
       if (generation !== this.#generation || this.#state.connection !== "connected") return;
+      // Recent runs alongside the selected scopes; until it answers, Recent keeps the
+      // interim merge, so its failure neither aborts recovery nor reports an error.
+      void this.#sendWithRequestId(
+        { type: "history.recent", limit: RECENT_HISTORY_REQUEST_LIMIT },
+        `recovery-recent-${String(generation)}-${String(++this.#recentRequest)}`,
+      ).catch(() => undefined);
       if (selectedJobId !== null && this.#state.jobs.some((job) => job.id === selectedJobId)) {
         await this.loadJobRuns(selectedJobId);
         if (selectedJobRunId !== null) {

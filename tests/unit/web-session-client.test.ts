@@ -22,7 +22,7 @@ describe("session/access transport settlement", () => {
     client.connect(); socket.server({ type: "ready", serverVersion: "test" });
     socket.server({ type: "user.workspaces", workspaces: [workspace], requestId: socket.commands[0]!.requestId });
     await Promise.resolve();
-    expect(socket.commands.map((command) => command.type)).toEqual(["workspace.list"]);
+    expect(socket.commands.map((command) => command.type)).toEqual(["workspace.list", "history.recent"]);
     await expect(client.send({ type: "job.list" })).rejects.toThrow("Administrator");
     socket.server({ type: "user.state", conversation });
     await client.selectWorkspace(null); // no history request

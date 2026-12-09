@@ -16,7 +16,7 @@ import { MembershipEditor } from "./components/MembershipEditor.js";
 import { RecentConversations } from "./components/RecentConversations.js";
 import { WorkspaceList } from "./components/WorkspaceList.js";
 import { JobsPage } from "./components/jobs/JobsPage.js";
-import { mergeRecentConversations } from "./components/recent-conversations.js";
+import { mergeRecentConversations, recentHistorySource } from "./components/recent-conversations.js";
 import { useConversationController } from "./components/useConversationController.js";
 
 function errorMessage(error: unknown, fallback: string): string {
@@ -45,10 +45,14 @@ function AuthenticatedApp({ session, signOut }: AuthenticatedContext) {
   const navigationRevision = useRef(0);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const controller = useConversationController(client, state);
+  // `history.recent` plus the selected workspace's (fresher) history, then every live projection.
   const recent = useMemo(() => mergeRecentConversations(
-    state.historyWorkspaceId === state.selectedWorkspaceId ? state.history : [],
+    recentHistorySource(
+      state.recent?.conversations,
+      state.historyWorkspaceId === state.selectedWorkspaceId ? state.history : [],
+    ),
     Object.values(state.conversations).map((projection) => projection.conversation),
-  ), [state.conversations, state.history, state.historyWorkspaceId, state.selectedWorkspaceId]);
+  ), [state.conversations, state.history, state.historyWorkspaceId, state.recent, state.selectedWorkspaceId]);
   function navigate(next: AppSection): void {
     navigationRevision.current += 1;
     setSearchTarget(null);
@@ -117,6 +121,7 @@ function AuthenticatedApp({ session, signOut }: AuthenticatedContext) {
       <WorkspaceList
         workspaces={state.workspaces}
         selectedWorkspaceId={state.selectedWorkspaceId}
+        counts={state.recent?.counts}
         {...(connected ? { membershipEditor: (workspace) => {
           const current = state.workspaces.find((candidate) => candidate.id === workspace.id);
           return current ? <MembershipEditor key={current.id} client={client} workspace={current} /> : null;

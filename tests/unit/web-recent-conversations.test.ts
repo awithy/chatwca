@@ -6,6 +6,7 @@ import {
   RECENT_CONVERSATION_LIMIT,
   mergeRecentConversations,
   mergeUserRecentConversations,
+  recentHistorySource,
   summaryFromProjection,
   userSummaryFromProjection,
 } from "../../src/web/src/components/recent-conversations.js";
@@ -317,5 +318,58 @@ describe("userSummaryFromProjection", () => {
     expect(Object.keys(row?.summary ?? {}).sort()).toEqual(
       ["createdAt", "id", "messageCount", "modifiedAt", "mutationLocked", "runnable", "status", "title", "workspaceId"],
     );
+  });
+});
+
+describe("recentHistorySource", () => {
+  it("uses only the selected workspace's history before the first Recent listing", () => {
+    const selected = [history("a", "ws-1", 10)];
+    const source = recentHistorySource(undefined, selected);
+    expect(source).toEqual(selected);
+    expect(source).not.toBe(selected);
+    expect(recentHistorySource<ConversationSummary>(undefined, [])).toEqual([]);
+  });
+
+  it("adds the selected history to the listing, de-duplicated by id with the selected summary winning", () => {
+    const listed = [history("a", "ws-1", 10, { title: "stale" }), history("b", "ws-2", 8)];
+    const fresher = history("a", "ws-1", 12, { title: "fresh" });
+    const source = recentHistorySource(listed, [fresher, history("c", "ws-1", 1)]);
+    expect(source).toEqual([history("b", "ws-2", 8), fresher, history("c", "ws-1", 1)]);
+    expect(listed).toEqual([history("a", "ws-1", 10, { title: "stale" }), history("b", "ws-2", 8)]);
+  });
+
+  it("keeps the listing when no workspace history is selected", () => {
+    const listed = [userHistory("a", "ws-1", 10)];
+    expect(recentHistorySource(listed, [])).toEqual(listed);
+  });
+
+  it("feeds a merge across several workspaces with live projections", () => {
+    const listed = [
+      history("a", "ws-1", 50),
+      history("b", "ws-2", 40, { title: "listed b" }),
+      history("c", "ws-3", 30),
+      history("d", "ws-2", 20),
+    ];
+    const selected = [history("b", "ws-2", 45, { title: "selected b" }), history("old", "ws-2", 1)];
+    const merged = mergeRecentConversations(
+      recentHistorySource(listed, selected),
+      [live("c", "ws-3", 60, { title: "live c", status: "streaming" }), live("new", "ws-4", 55)],
+      4,
+    );
+    expect(merged.map(({ id, workspaceId, title, status, modifiedAt }) => [id, workspaceId, title, status, modifiedAt])).toEqual([
+      ["c", "ws-3", "live c", "streaming", 60],
+      ["new", "ws-4", "live new", "idle", 55],
+      ["a", "ws-1", "history a", "closed", 50],
+      ["b", "ws-2", "selected b", "closed", 45],
+    ]);
+    expect(merged.find((row) => row.id === "c")?.summary).toEqual(history("c", "ws-3", 30));
+
+    const user = mergeUserRecentConversations(
+      recentHistorySource([userHistory("x", "ws-1", 9), userHistory("y", "ws-2", 7)], [userHistory("z", "ws-3", 8)]),
+      [userLive("w", "ws-4", 10)],
+    );
+    expect(user.map(({ id, workspaceId }) => [id, workspaceId])).toEqual([
+      ["w", "ws-4"], ["x", "ws-1"], ["z", "ws-3"], ["y", "ws-2"],
+    ]);
   });
 });

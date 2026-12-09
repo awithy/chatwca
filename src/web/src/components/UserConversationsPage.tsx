@@ -18,7 +18,7 @@ import { TopBar } from "./TopBar.js";
 import { UserWorkspaceList } from "./UserWorkspaceList.js";
 import { WorkspaceConversationPicker } from "./WorkspaceConversationPicker.js";
 import { conversationFacts } from "./conversation-facts.js";
-import { mergeUserRecentConversations, userSummaryFromProjection } from "./recent-conversations.js";
+import { mergeUserRecentConversations, recentHistorySource, userSummaryFromProjection } from "./recent-conversations.js";
 import { USER_DISCLOSURES } from "./user-disclosures.js";
 import { Icon } from "./ui/icons.js";
 import { useConversationActions } from "./useConversationActions.js";
@@ -41,17 +41,21 @@ function errorMessage(error: unknown, fallback: string): string {
 
 /**
  * The user-role page on the shared shell (design doc §6.9). It deliberately consumes only user
- * projections (`userWorkspaces`, `userHistory`, `userConversations`): no host paths, mounts or
+ * projections (`userWorkspaces`, `userHistory`, `userRecent`, `userConversations`): no host paths, mounts or
  * tool names, and no admin-form fallbacks.
  */
 export function UserConversationsPage({ client, chat, config, error, user, onSignOut }: UserConversationsPageProps) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const controller = useUserConversationController(client);
   const connected = chat.connection === "connected";
+  // `user.history.recent` plus the selected workspace's (fresher) history, then every live projection.
   const recent = useMemo(() => mergeUserRecentConversations(
-    chat.historyWorkspaceId === chat.selectedWorkspaceId ? chat.userHistory : [],
+    recentHistorySource(
+      chat.userRecent?.conversations,
+      chat.historyWorkspaceId === chat.selectedWorkspaceId ? chat.userHistory : [],
+    ),
     Object.values(chat.userConversations),
-  ), [chat.historyWorkspaceId, chat.selectedWorkspaceId, chat.userConversations, chat.userHistory]);
+  ), [chat.historyWorkspaceId, chat.selectedWorkspaceId, chat.userConversations, chat.userHistory, chat.userRecent]);
   const selectedWorkspace = chat.userWorkspaces.find((workspace) => workspace.id === chat.selectedWorkspaceId) ?? null;
 
   const sidebar = (
@@ -82,6 +86,7 @@ export function UserConversationsPage({ client, chat, config, error, user, onSig
       <UserWorkspaceList
         workspaces={chat.userWorkspaces}
         selectedWorkspaceId={chat.selectedWorkspaceId}
+        counts={chat.userRecent?.counts}
         disabled={controller.pendingAction !== null}
         onSelectWorkspace={(workspaceId) => {
           setSidebarOpen(false);

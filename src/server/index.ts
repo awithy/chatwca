@@ -107,6 +107,8 @@ export interface ChatWcaProtocolServices {
   readonly search?: SearchServicePort;
   readonly maxInboundMessageBytes?: number;
   readonly outboundFlow?: OutboundFlowOptions;
+  /** Debounce for pushed history.recent refreshes; tests may shorten it. */
+  readonly recentRefreshDelayMs?: number;
   /** Production supplies the registry here so transport and Pi teardown share one bound. */
   readonly shutdown?: ShutdownRuntimeOwner;
   /** Production supplies the process-wide SQLite owner. */
@@ -243,6 +245,7 @@ export function createChatWcaServer(
     transport, ...graph, sessions: security.sessions, memberships: security.memberships,
     maxInboundMessageBytes, onSearchRefresh: refreshSearch,
     ...(services.outboundFlow === undefined ? {} : { outboundFlow: services.outboundFlow }),
+    ...(services.recentRefreshDelayMs === undefined ? {} : { recentRefreshDelayMs: services.recentRefreshDelayMs }),
     ...(services.onInternalError === undefined ? {} : { onInternalError: services.onInternalError }),
   });
   httpServer.on("listening", () => { if (!gracefulShutdown.started) accepting = true; });

@@ -425,8 +425,9 @@ Proposal:
   results are merged. Unavailable workspaces are skipped silently.
 - **Authorization.** Admission goes through the same command and projection path as
   `history.list` (`auth/history-commands.ts`), with per-workspace rechecks. Delivery uses
-  a new `{ kind: "recipient" }` route, because the response is not scoped to one
-  workspace. Each summary's projection must be rechecked before send.
+  a new `{ kind: "recent" }` audience (as built; `recipient` stays limited to ack/error),
+  because the response is not scoped to one workspace. Each summary's projection must be
+  rechecked before send.
 - **Refresh.** The socket gets a `recentSubscribed` flag. On any `affectedWorkspaceId`
   that is accessible to the client, and on status events, the server re-runs and pushes
   the listing, debounced to 500ms. It reuses the same coalescing loop as

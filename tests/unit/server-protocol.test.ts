@@ -143,6 +143,14 @@ describe("server WebSocket protocol", () => {
     expect(s.workspaces.requireAvailable).not.toHaveBeenCalled();
     expect(s.workspaces.requireUsable).not.toHaveBeenCalled();
   });
+  it("does not expose cross-workspace history.recent through the unguarded legacy dispatcher", async () => {
+    const s = services();
+    await expect(dispatchClientCommand({ type: "history.recent", requestId: "r", limit: 10 }, s.registry, s.history, s.workspaces, false))
+      .rejects.toThrow(expect.objectContaining({ code: ERROR_CODES.INVALID_COMMAND }));
+    expect(s.workspaces.list).not.toHaveBeenCalled();
+    expect(s.workspaces.requireAvailable).not.toHaveBeenCalled();
+    expect(s.history.list).not.toHaveBeenCalled();
+  });
   it.each([
     { type: "workspace.create", name: "New", path: "/new", sessionStorage: "pi-default", securityProfile: "unrestricted" },
     { type: "workspace.update", workspaceId: workspace.id, name: "Renamed" },

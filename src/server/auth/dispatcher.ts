@@ -38,6 +38,10 @@ export class GuardedDispatcher {
       const projection = this.projections.history(sessionId, { response: result.response, recheck: result.recheck });
       return { ...result, ...projection };
     }
+    if (result.response.type === "history.recent") {
+      const projection = this.projections.recent(sessionId, { response: result.response, recheck: result.recheck });
+      return { ...result, ...projection };
+    }
     return result;
   }
 }

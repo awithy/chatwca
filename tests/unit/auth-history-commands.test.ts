@@ -9,14 +9,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AccountDirectory } from "../../src/server/auth/accounts.js";
 import { AuthorizationService } from "../../src/server/auth/authorization.js";
 import { CommandAuthorization } from "../../src/server/auth/commands.js";
-import { HistoryCommandExecutor } from "../../src/server/auth/history-commands.js";
+import { HistoryCommandExecutor, RecentHistoryExecutor } from "../../src/server/auth/history-commands.js";
+import { RoleProjections } from "../../src/server/auth/projections.js";
 import { SESSION_LIFETIME_MS, SessionService } from "../../src/server/auth/sessions.js";
 import { openDatabase } from "../../src/server/database.js";
 import { MembershipRepository } from "../../src/server/membership-repository.js";
 import { SessionHistory, type SessionHistoryIdentity } from "../../src/server/session-history.js";
 import { WorkspaceRepository, type RuntimeWorkspacePolicy } from "../../src/server/workspace-repository.js";
 import { AppError, ERROR_CODES } from "../../src/shared/errors.js";
-import type { ClientCommand, ConversationOwner } from "../../src/shared/protocol.js";
+import type { ClientCommand, ConversationOwner, RecentHistoryMessage } from "../../src/shared/protocol.js";
 import { accountDocument, TEST_PASSWORD_HASH } from "../fixtures/auth.js";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -70,7 +71,7 @@ function setup() {
   memberships.replace(one.id, [ALICE]);
   memberships.replace(two.id, [BOB]);
   const records = new Map<string, {
-    workspaceId: string; securityProfile: RuntimeWorkspacePolicy["securityProfile"]; status: "idle";
+    workspaceId: string; securityProfile: RuntimeWorkspacePolicy["securityProfile"]; status: "idle"; owner?: ConversationOwner;
   }>();
   const owners = new Map<string, ConversationOwner>();
   const registry = {
@@ -94,7 +95,7 @@ function setup() {
   const remove: ClientCommand = { type: "conversation.delete", requestId: "delete", workspaceId: one.id, conversationId };
   const revokeRegrant = () => { memberships.replace(one.id, []); memberships.replace(one.id, [ALICE]); };
   return {
-    root, workspaces, one, two, memberships, sessions, admin, alice, bob, records, owners, history,
+    root, workspaces, one, two, memberships, sessions, admin, alice, bob, records, owners, history, authorization,
     listSessions, liveLookup, sandboxReady, commands, executor, manager, conversationId, sessionFile, list, remove,
     revokeRegrant, expire: () => { now += SESSION_LIFETIME_MS; },
   };
@@ -358,6 +359,257 @@ describe("HistoryCommandExecutor", () => {
     await expect(result).rejects.toThrow(error(ERROR_CODES.ACCESS_CHANGED));
     expect(s.history.latest(s.one.id).conversations).toEqual([]);
     expect(unlink).not.toHaveBeenCalled();
+  });
+});
+
+function recentSetup() {
+  const s = setup();
+  const recent = new RecentHistoryExecutor({ commands: s.commands, authorization: s.authorization, workspaces: s.workspaces, history: s.history });
+  const projections = new RoleProjections({ authorization: s.authorization, workspaces: s.workspaces, config: () => { throw new Error("unused config projection"); } });
+  const seed = (workspace: typeof s.one, text: string, timestamp: number) => {
+    const manager = SessionManager.create(workspace.path, s.workspaces.requireAvailable(workspace.id).sessionDirectory!);
+    manager.appendMessage({ role: "user", content: text, timestamp });
+    return manager.getSessionId();
+  };
+  // One: the setup's conversation (t=1000) and t=3000. Two: t=2000 and t=4000.
+  const ids = {
+    oneOld: s.conversationId,
+    oneNew: seed(s.one, "One newer", 3_000),
+    twoOld: seed(s.two, "Two middle", 2_000),
+    twoNew: seed(s.two, "Two newest", 4_000),
+  };
+  const command = (limit = 50): ClientCommand => ({ type: "history.recent", requestId: "recent", limit });
+  const admit = (handle: string, limit = 50) => s.commands.admit(handle, command(limit));
+  // Production order: admission -> RecentHistoryExecutor -> RoleProjections.recent.
+  const run = async (handle: string, limit = 50) => {
+    const result = await recent.execute(await admit(handle, limit));
+    return projections.recent(handle, result);
+  };
+  const sortedCounts = (response: { counts: readonly { workspaceId: string; conversations: number }[] }) =>
+    [...response.counts].sort((a, b) => a.workspaceId.localeCompare(b.workspaceId));
+  return { ...s, recent, projections, ids, command, admit, run, sortedCounts };
+}
+
+describe("history.recent", () => {
+  it("lists every workspace for an admin, newest first, sliced to limit with full persisted counts", async () => {
+    const s = recentSetup();
+    const all = await s.run(s.admin.session.id);
+    expect(all.response.type).toBe("history.recent");
+    expect(all.response.requestId).toBe("recent");
+    expect(all.response.conversations.map((item) => item.id)).toEqual([s.ids.twoNew, s.ids.oneNew, s.ids.twoOld, s.ids.oneOld]);
+    expect(all.response.conversations.map((item) => item.workspaceId)).toEqual([s.two.id, s.one.id, s.two.id, s.one.id]);
+    expect(s.sortedCounts(all.response)).toEqual([{ workspaceId: s.one.id, conversations: 2 }, { workspaceId: s.two.id, conversations: 2 }]);
+    all.recheck();
+
+    const sliced = await s.run(s.admin.session.id, 3);
+    expect(sliced.response.conversations.map((item) => item.id)).toEqual([s.ids.twoNew, s.ids.oneNew, s.ids.twoOld]);
+    const one = await s.run(s.admin.session.id, 1);
+    expect(one.response.conversations.map((item) => item.id)).toEqual([s.ids.twoNew]);
+    // Counts describe the persisted workspaces, not the slice.
+    expect(s.sortedCounts(one.response)).toEqual([{ workspaceId: s.one.id, conversations: 2 }, { workspaceId: s.two.id, conversations: 2 }]);
+    // Admin summaries keep the trusted fields.
+    expect(one.response.conversations[0]).toHaveProperty("sessionFile");
+    expect(one.response.conversations[0]).toHaveProperty("cwd", s.two.path);
+  });
+
+  it("returns frozen, detached results", async () => {
+    const s = recentSetup();
+    const result = await s.recent.execute(await s.admit(s.admin.session.id));
+    expect(Object.isFrozen(result)).toBe(true);
+    expect(Object.isFrozen(result.response)).toBe(true);
+    expect(Object.isFrozen(result.response.conversations[0])).toBe(true);
+    expect(Object.isFrozen(result.response.counts[0])).toBe(true);
+    const cached = s.history.latest(s.two.id).conversations.find((item) => item.id === s.ids.twoNew)!;
+    expect(result.response.conversations[0]).not.toBe(cached);
+  });
+
+  it("filters members to their own workspaces and gives an empty listing to a user without memberships", async () => {
+    const s = recentSetup();
+    const alice = await s.run(s.alice.session.id);
+    expect(alice.response.type).toBe("user.history.recent");
+    expect(alice.response.conversations.map((item) => item.id)).toEqual([s.ids.oneNew, s.ids.oneOld]);
+    expect(alice.response.counts).toEqual([{ workspaceId: s.one.id, conversations: 2 }]);
+    expect(JSON.stringify(alice.response)).not.toContain(s.two.id);
+
+    const bob = await s.run(s.bob.session.id);
+    expect(bob.response.type).toBe("user.history.recent");
+    expect(bob.response.conversations.map((item) => item.id)).toEqual([s.ids.twoNew, s.ids.twoOld]);
+    expect(bob.response.counts).toEqual([{ workspaceId: s.two.id, conversations: 2 }]);
+    expect(JSON.stringify(bob.response)).not.toContain(s.one.id);
+
+    s.memberships.replace(s.two.id, []);
+    s.listSessions.mockClear();
+    const empty = await s.run(s.bob.session.id);
+    expect(empty.response).toEqual({ type: "user.history.recent", requestId: "recent", conversations: [], counts: [] });
+    expect(s.listSessions).not.toHaveBeenCalled();
+    empty.recheck();
+  });
+
+  it("projects users to exactly the user summary allowlist and locks job-owned conversations", async () => {
+    const s = recentSetup();
+    s.records.set(s.ids.oneNew, { workspaceId: s.one.id, securityProfile: "workspace-sandboxed", status: "idle",
+      owner: { kind: "scheduled-job", jobId: "job", runId: "run" } });
+    s.owners.set(s.ids.oneNew, { kind: "scheduled-job", jobId: "job", runId: "run" });
+    const admin = await s.run(s.admin.session.id);
+    expect(admin.response.conversations.find((item) => item.id === s.ids.oneNew)).toHaveProperty("owner");
+    const { response } = await s.run(s.alice.session.id);
+    expect(response.type).toBe("user.history.recent");
+    for (const item of response.conversations) {
+      expect(Object.keys(item).sort()).toEqual(["createdAt", "id", "messageCount", "modifiedAt", "mutationLocked", "runnable", "status", "title", "workspaceId"]);
+      for (const field of ["sessionFile", "cwd", "owner"]) expect(item).not.toHaveProperty(field);
+    }
+    expect(response.conversations.map((item) => [item.id, "mutationLocked" in item && item.mutationLocked])).toEqual([
+      [s.ids.oneNew, true], [s.ids.oneOld, false],
+    ]);
+    expect(JSON.stringify(response)).not.toContain(s.one.path);
+  });
+
+  it("skips an admin's unavailable workspace silently, without a count entry", async () => {
+    const s = recentSetup();
+    rmSync(s.two.path, { recursive: true, force: true });
+    const result = await s.run(s.admin.session.id);
+    expect(result.response.counts).toEqual([{ workspaceId: s.one.id, conversations: 2 }]);
+    expect(result.response.conversations.map((item) => item.id)).toEqual([s.ids.oneNew, s.ids.oneOld]);
+    result.recheck();
+  });
+
+  it("skips a workspace whose requireAvailable throws for a member of both", async () => {
+    const s = recentSetup();
+    s.memberships.replace(s.two.id, [ALICE, BOB]);
+    const actual = s.workspaces.requireAvailable.bind(s.workspaces);
+    vi.spyOn(s.workspaces, "requireAvailable").mockImplementation((id) => {
+      if (id === s.two.id) throw new AppError(ERROR_CODES.WORKSPACE_UNAVAILABLE);
+      return actual(id);
+    });
+    const result = await s.run(s.alice.session.id);
+    expect(result.response.counts).toEqual([{ workspaceId: s.one.id, conversations: 2 }]);
+    expect(result.response.conversations.map((item) => item.workspaceId)).toEqual([s.one.id, s.one.id]);
+    expect(s.listSessions).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips only the workspace whose listing IO fails", async () => {
+    const s = recentSetup();
+    s.listSessions.mockImplementation(async (cwd, directory) => {
+      if (cwd === s.two.path) throw new Error("private filesystem failure");
+      return SessionManager.list(cwd, directory);
+    });
+    const result = await s.run(s.admin.session.id);
+    expect(result.response.counts).toEqual([{ workspaceId: s.one.id, conversations: 2 }]);
+    expect(result.response.conversations.map((item) => item.id)).toEqual([s.ids.oneNew, s.ids.oneOld]);
+    expect(JSON.stringify(result.response)).not.toContain("private filesystem failure");
+  });
+
+  for (const failing of [false, true]) {
+    it.each(Object.keys(changes) as (keyof typeof changes)[])(`rejects a ${failing ? "failed" : "successful"} listing after %s mid-request`, async (kind) => {
+      const s = recentSetup();
+      const admission = await s.admit(s.alice.session.id);
+      const started = deferred();
+      const release = deferred();
+      s.listSessions.mockImplementationOnce(async (cwd, directory) => {
+        const listed = await SessionManager.list(cwd, directory);
+        started.resolve();
+        await release.promise;
+        if (failing) throw new Error("private filesystem failure");
+        return listed;
+      });
+      const result = s.recent.execute(admission);
+      await started.promise;
+      changes[kind](s);
+      release.resolve();
+      await expect(result).rejects.toBeInstanceOf(AppError);
+    });
+  }
+
+  it("rejects with access_changed when the member's membership is removed while listing", async () => {
+    const s = recentSetup();
+    const admission = await s.admit(s.alice.session.id);
+    const started = deferred();
+    const release = deferred();
+    s.listSessions.mockImplementationOnce(async (cwd, directory) => {
+      const listed = await SessionManager.list(cwd, directory);
+      started.resolve();
+      await release.promise;
+      return listed;
+    });
+    const result = s.recent.execute(admission);
+    await started.promise;
+    s.memberships.replace(s.one.id, []);
+    release.resolve();
+    await expect(result).rejects.toThrow(error(ERROR_CODES.ACCESS_CHANGED));
+  });
+
+  it("rejects queued execution after a revoke before any history IO", async () => {
+    const s = recentSetup();
+    const admission = await s.admit(s.alice.session.id);
+    s.listSessions.mockClear();
+    s.revokeRegrant();
+    await expect(s.recent.execute(admission)).rejects.toThrow(error(ERROR_CODES.ACCESS_CHANGED));
+    expect(s.listSessions).not.toHaveBeenCalled();
+  });
+
+  it.each(Object.keys(changes) as (keyof typeof changes)[])("invalidates captured executor and projection rechecks after %s", async (kind) => {
+    const s = recentSetup();
+    const result = await s.recent.execute(await s.admit(s.alice.session.id));
+    const projection = s.projections.recent(s.alice.session.id, result);
+    result.recheck();
+    projection.recheck();
+    changes[kind](s);
+    expect(result.recheck).toThrow(AppError);
+    expect(projection.recheck).toThrow(AppError);
+    // A stale executor result cannot be projected afresh either.
+    expect(() => s.projections.recent(s.alice.session.id, result)).toThrow(AppError);
+  });
+
+  it("keeps admin listings valid across membership-only changes but not workspace changes", async () => {
+    const s = recentSetup();
+    const projection = await s.run(s.admin.session.id);
+    s.revokeRegrant();
+    projection.recheck();
+    s.workspaces.update(s.two.id, { name: "Changed" });
+    expect(projection.recheck).toThrow(error(ERROR_CODES.ACCESS_CHANGED));
+  });
+
+  it.each([0, 51, 1.5, -1, "5", undefined])("rejects limit %s at admission", async (limit) => {
+    const s = recentSetup();
+    s.listSessions.mockClear();
+    const input = { type: "history.recent", requestId: "recent", ...(limit === undefined ? {} : { limit }) };
+    await expect(s.commands.admit(s.admin.session.id, input)).rejects.toThrow(error(ERROR_CODES.INVALID_COMMAND));
+    expect(s.listSessions).not.toHaveBeenCalled();
+  });
+
+  it("accepts the 1 and 50 limit bounds", async () => {
+    const s = recentSetup();
+    for (const limit of [1, 50]) {
+      const result = await s.run(s.admin.session.id, limit);
+      expect(result.response.conversations.length).toBe(Math.min(limit, 4));
+    }
+  });
+
+  it("fails closed for a foreign or unsupported admission", async () => {
+    const s = recentSetup();
+    const other = recentSetup();
+    const admission = await s.admit(s.alice.session.id);
+    await expect(other.recent.execute(admission)).rejects.toThrow(error(ERROR_CODES.FORBIDDEN));
+    await expect(s.recent.execute({ ...admission })).rejects.toThrow(error(ERROR_CODES.FORBIDDEN));
+    await expect(s.recent.execute(await s.commands.admit(s.alice.session.id, s.list))).rejects.toThrow(error(ERROR_CODES.INVALID_COMMAND));
+  });
+
+  it("projection fails closed on conversations outside counts, duplicate counts and foreign workspaces", async () => {
+    const s = recentSetup();
+    const result = await s.recent.execute(await s.admit(s.admin.session.id));
+    const base = result.response;
+    const project = (handle: string, response: RecentHistoryMessage) => () => s.projections.recent(handle, { response, recheck: result.recheck });
+    const oneOnly: RecentHistoryMessage = { ...base, counts: base.counts.filter((count) => count.workspaceId === s.one.id) };
+    const duplicate: RecentHistoryMessage = { ...base, counts: [...base.counts, base.counts[0]!] };
+    for (const handle of [s.admin.session.id, s.alice.session.id]) {
+      expect(project(handle, oneOnly)).toThrow(error(ERROR_CODES.INTERNAL_ERROR));
+      expect(project(handle, duplicate)).toThrow(handle === s.admin.session.id ? error(ERROR_CODES.INTERNAL_ERROR) : AppError);
+    }
+    // Alice may not be shown workspace Two even when the executor listed it.
+    expect(project(s.alice.session.id, base)).toThrow(error(ERROR_CODES.WORKSPACE_NOT_FOUND));
+    const aliceOnly: RecentHistoryMessage = { ...oneOnly, conversations: base.conversations.filter((item) => item.workspaceId === s.one.id) };
+    expect(project(s.alice.session.id, aliceOnly)().response.type).toBe("user.history.recent");
+    expect(project(s.admin.session.id, base)().response.type).toBe("history.recent");
   });
 });
 

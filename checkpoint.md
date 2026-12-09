@@ -1,8 +1,8 @@
-# UI refresh checkpoint: P0–P5 DONE, READY FOR P6/P7/P8
+# UI refresh checkpoint: P0–P6 DONE, READY FOR P7/P8
 
 Hand-off for implementation sessions. Planning was completed on 2026-12-08. P0 (foundations),
 P1 (shell and sidebar), P2 (conversation page and properties panel), P3 (rail timeline), P4
-(composer) and P5 (user-role page) were completed on 2026-12-08.
+(composer), P5 (user-role page) and P6 (cross-workspace Recent) were completed on 2026-12-08.
 
 > The earlier auth/RBAC release checkpoint is preserved in git. Recover it with
 > `git log -- checkpoint.md` and `git show <commit>:checkpoint.md`. That work is separate
@@ -47,9 +47,9 @@ These are the recommendations in design doc §4, all accepted by the user:
 
 ## Key findings from planning
 
-- Recent across workspaces needs the new server command `history.recent` (P6). Until it
-  exists, Recent merges the selected workspace's history with live projections from all
-  workspaces.
+- Recent across workspaces uses the server command `history.recent` (P6, done). Before its
+  first response arrives, Recent falls back to the selected workspace's history merged with live
+  projections from all workspaces.
 - There are no tool or thinking durations, because tool blocks have no timestamps. Status
   elapsed time is counted from the last user message's timestamp.
 - There is no command to remove a queued prompt, so queued rows have no Remove button.
@@ -319,9 +319,55 @@ These are the recommendations in design doc §4, all accepted by the user:
   contains no fixture host path and shows HTTP/History as Enabled/Disabled. Full run: 92 passed, 2 skipped. Sub-agents
   wrote both test files and the spec update; the lead wrote the components and CSS and reviewed theirs.
 
+### P6: Cross-workspace Recent (2026-12-08)
+
+- **Protocol.** `{ type: "history.recent", requestId, limit }` (`limit` 1..`MAX_RECENT_HISTORY_LIMIT` = 50). Responses
+  `history.recent` (admin, `ConversationSummary[]`) and `user.history.recent` (user, `UserConversationSummary[]`), both with
+  `counts: { workspaceId, conversations }[]` (one entry per listed workspace, full persisted count, not the slice). Without
+  `requestId` they are server pushes.
+- **Server (P6.1).** Admission (`commands.ts`) captures `requireWorkspaceListAccess` (recheck = `recheckWorkspaceList`, so a
+  membership change for users or any workspace change for admins fails the request with `access_changed`);
+  `commands.recentWorkspaceIds(admission)` exposes the set. `RecentHistoryExecutor` (`history-commands.ts`) re-admits each
+  workspace, lists it through `SessionHistory.list` under a guard combining the admission and that workspace's receipt, skips
+  unavailable workspaces and listing failures silently (unless a recheck throws), merges newest first and slices.
+  `RoleProjections.recent` re-admits every counted workspace and fails closed on a summary outside `counts` or duplicate
+  counts; users get the same allowlist as `user.history` (shared `userSummary` helper). Delivery uses a new
+  **`{ kind: "recent", recheck }` audience** in `outbound.ts` (not an extended `recipient` route, as §7.1 suggested): role must
+  match the message type, every counted workspace is admitted for the socket, and all are rechecked before the write.
+  `outbound-flow.ts` coalesces/drops uncorrelated recent pushes like uncorrelated `history`. The legacy
+  `dispatchClientCommand` rejects `history.recent` with `invalid_command`.
+- **Refresh (P6.2).** `ws-protocol.ts`: a delivered `history.recent` response subscribes the socket (`recentLimit`). Registry
+  state changes/status events for workspace W and any command result with `affectedWorkspaceId` W schedule a refresh for
+  subscribed sockets that may access W; `resync()` (membership and workspace changes) schedules one for every subscribed
+  socket. Refreshes are debounced per socket (`recentRefreshDelayMs`, default 500ms; also a `createChatWcaServer` service
+  option), re-admitted from scratch each pass and coalesced like `#refreshHistory`. A failed refresh drops the subscription
+  only when the session has ended; an access change mid-listing is re-listed by the resync that the change triggers.
+- **Client (P6.3).** `state.ts`: `recent` / `userRecent: RecentHistoryState<S> | null` (`{ conversations, counts: Record<id, n> }`),
+  actions `recent` / `user.recent`, `recentWorkspaceCount(counts, id)`, `RECENT_HISTORY_REQUEST_LIMIT = 12`. Reset by
+  `access.reset`; `workspaces`/`user.workspaces` drop removed workspaces; `conversation.deleted` removes the row and
+  decrements its count. `client.ts`: response matching, role guards, and recovery sends `history.recent` after
+  `workspace.list`/`job.list` **without awaiting it** (id `recovery-recent-<generation>-<n>`; failures are swallowed, so Recent
+  keeps the fallback). **Recovery now sends `history.recent`, so client unit tests that assert the exact command list include
+  it** (`web-session-client`, and the fake socket in `web-client` answers it automatically).
+- **Recent and counts.** `recentHistorySource(recent, selectedHistory)` (`recent-conversations.ts`) feeds both
+  `mergeRecentConversations` (App) and `mergeUserRecentConversations` (user page): the listing plus the selected workspace's
+  history, the latter winning on duplicate ids; just the selected history until the first listing. `WorkspaceList` and
+  `UserWorkspaceList` take `counts` and render `span.count.workspace-count[aria-hidden]` inside the row button (accessible
+  names unchanged). `sidebar.css`: the name keeps `min-width: 2em` and the Unavailable/Policy blocked suffix can ellipsize at
+  the 190px sidebar.
+- **Tests.** Unit: `auth-history-commands` (`history.recent` describe: admin merge/slice/counts, member filtering, user
+  allowlist and `mutationLocked`, unavailable/failed workspaces skipped, mid-request revoke/logout/expiry/outage, limits,
+  fail-closed projection), `auth-outbound` (`recent` audience), `protocol`, `outbound-flow`, `server-protocol`,
+  `auth-commands` (policy table), new `auth-recent-history` (real sockets via `authenticatedProductionFixture`, which takes an
+  optional 4th `{ recentRefreshDelayMs }`: role-shaped lists, fan-out to two sockets, no leak of admin-only changes, membership
+  removal and regrant, debounce), `web-state`, `web-client`, `web-recent-conversations`, `web-workspace-ui`,
+  `web-user-conversations`, `web-session-client`. The fixture's `SessionHistory` has no live-status lookup, so socket tests
+  see listed status `closed`; live status is covered in the executor tests. Full runs: 2774 unit tests passed; browser 92
+  passed, 2 skipped. Sub-agents wrote the client side (state, client, Recent swap, counts, their tests) and all the server
+  tests; the lead wrote the protocol and server code and reviewed theirs.
+
 ## Next step
 
-P7 (Jump to…), P8 (secondary surfaces) and the server-side P6 can proceed in parallel. P6.3 should swap the data source of
-both `mergeRecentConversations` and `mergeUserRecentConversations`. P9 is last.
+P7 (Jump to…; can now use `state.recent`) and P8 (secondary surfaces) can proceed in parallel. P9 is last.
 
 Every task runs `npm run typecheck`, `npm run test:unit` and `npm run test:browser`.

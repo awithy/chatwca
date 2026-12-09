@@ -14,6 +14,7 @@ import type {
   WorkspaceSecurityProfile,
   WorkspaceSummary,
 } from "../../../shared/protocol.js";
+import { recentWorkspaceCount } from "../api/state.js";
 import { WorkspaceTile } from "./ui/Avatar.js";
 import { Icon } from "./ui/icons.js";
 import {
@@ -41,6 +42,8 @@ interface WorkspaceUpdateValues {
 export interface WorkspaceListProps {
   readonly workspaces: readonly WorkspaceSummary[];
   readonly selectedWorkspaceId: string | null;
+  /** Persisted conversation counts by workspace id, from `history.recent` (design doc §6.2 item 5). */
+  readonly counts?: Readonly<Record<string, number>> | undefined;
   readonly membershipEditor?: (workspace: WorkspaceSummary) => React.ReactNode;
   readonly liveWorkspaceIds: ReadonlySet<string>;
   readonly connected: boolean;
@@ -189,6 +192,7 @@ export function sortWorkspacesByMostRecentlyUsed(
 export function WorkspaceList({
   workspaces,
   selectedWorkspaceId,
+  counts,
   membershipEditor,
   liveWorkspaceIds,
   connected,
@@ -662,6 +666,7 @@ export function WorkspaceList({
         <ul className="workspace-list">
           {orderedWorkspaces.map((workspace) => {
             const selected = workspace.id === selectedWorkspaceId;
+            const count = recentWorkspaceCount(counts, workspace.id);
             const menuOpen = openMenuId === workspace.id;
             const menuId = `workspace-actions-${workspace.id}`;
             const actionsMenu = (
@@ -737,6 +742,7 @@ export function WorkspaceList({
                       ? workspacePolicyIssueLabel(workspace.policyIssue)
                       : networkPolicyIssueLabel(workspace.networkPolicyIssue)}>Policy blocked</small>
                   ) : null}
+                  {count !== undefined && <span className="count workspace-count" aria-hidden="true">{count}</span>}
                 </button>
                 <div className="workspace-item-menu">
                   <button

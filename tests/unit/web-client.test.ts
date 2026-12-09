@@ -1,18 +1,28 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ConversationState, ServerMessage, WorkspaceSummary } from "../../src/shared/protocol.js";
+import type {
+  ConversationState,
+  ConversationSummary,
+  ServerMessage,
+  UserConversationSummary,
+  UserWorkspaceSummary,
+  WorkspaceSummary,
+} from "../../src/shared/protocol.js";
 import {
   ChatCommandError,
   ChatSocketClient,
   ChatTransportError,
+  RECENT_HISTORY_REQUEST_LIMIT,
 } from "../../src/web/src/api/client.js";
 
 class FakeSocket {
   readyState = 1;
+  /** How recovery's `history.recent` is answered: an empty listing of that role's shape, or not at all. */
+  recentReply: "admin" | "user" | "none" = "admin";
   readonly sent: string[] = [];
-  readonly #listeners = new Map<string, Set<(event: { data?: unknown }) => void>>();
+  readonly #listeners = new Map<string, Set<(event: { data?: unknown; code?: number }) => void>>();
 
-  addEventListener(type: string, listener: (event: { data?: unknown }) => void): void {
+  addEventListener(type: string, listener: (event: { data?: unknown; code?: number }) => void): void {
     const listeners = this.#listeners.get(type) ?? new Set();
     listeners.add(listener);
     this.#listeners.set(type, listeners);
@@ -26,6 +36,15 @@ class FakeSocket {
         type: "jobs",
         requestId: command.requestId as string,
         jobs: [],
+      }));
+    }
+    if (command.type === "history.recent" && typeof command.requestId === "string" && this.recentReply !== "none") {
+      const type = this.recentReply === "admin" ? "history.recent" : "user.history.recent";
+      queueMicrotask(() => this.server({
+        type,
+        requestId: command.requestId as string,
+        conversations: [],
+        counts: [],
       }));
     }
   }
@@ -44,20 +63,21 @@ class FakeSocket {
     this.#emit("error", {});
   }
 
-  remoteClose(): void {
+  remoteClose(code?: number): void {
     this.readyState = 3;
-    this.#emit("close", {});
+    this.#emit("close", code === undefined ? {} : { code });
   }
 
+  /** Commands other than the recovery listings answered above. */
   commands(): Array<Record<string, unknown>> {
-    return this.allCommands().filter((command) => command.type !== "job.list");
+    return this.allCommands().filter((command) => command.type !== "job.list" && command.type !== "history.recent");
   }
 
   allCommands(): Array<Record<string, unknown>> {
     return this.sent.map((data) => JSON.parse(data) as Record<string, unknown>);
   }
 
-  #emit(type: string, event: { data?: unknown }): void {
+  #emit(type: string, event: { data?: unknown; code?: number }): void {
     for (const listener of this.#listeners.get(type) ?? []) listener(event);
   }
 }
@@ -110,6 +130,41 @@ function conversation(revision = 0): ConversationState {
     effectiveHttpTools: [],
     effectiveConversationTools: [],
   };
+}
+
+const userWorkspace: UserWorkspaceSummary = {
+  id: "workspace-1",
+  name: "Workspace",
+  available: true,
+  usable: true,
+  securityProfile: "workspace-sandboxed",
+  networkPolicy: "isolated",
+  capabilities: { httpTools: false, conversationHistory: true },
+  disclosures: [],
+};
+
+function recentSummary(id: string, modifiedAt: number): ConversationSummary {
+  return {
+    id,
+    workspaceId: "workspace-1",
+    sessionFile: `/sessions/${id}.jsonl`,
+    title: id,
+    cwd: "/workspace",
+    modifiedAt,
+    messageCount: 1,
+    status: "closed",
+    runnable: true,
+  };
+}
+
+function userRecentSummary(id: string, modifiedAt: number): UserConversationSummary {
+  return { id, workspaceId: "workspace-1", title: id, modifiedAt, messageCount: 1, status: "closed", runnable: true, mutationLocked: false };
+}
+
+function recentCommand(socket: FakeSocket): Record<string, unknown> {
+  const commands = socket.allCommands().filter((command) => command.type === "history.recent");
+  expect(commands).toHaveLength(1);
+  return commands[0]!;
 }
 
 async function flush(): Promise<void> {
@@ -622,11 +677,20 @@ describe("ChatSocketClient", () => {
       type: "job.list",
       requestId: expect.stringMatching(/^recovery-jobs-/),
     });
+    await flush();
+    for (const socket of sockets) {
+      expect(socket.allCommands().filter((command) => command.type === "history.recent")).toEqual([{
+        type: "history.recent",
+        limit: RECENT_HISTORY_REQUEST_LIMIT,
+        requestId: expect.stringMatching(/^recovery-recent-/),
+      }]);
+    }
     expect(client.getState()).toMatchObject({
       connection: "connected",
       selectedWorkspaceId: null,
       history: [],
       historyWorkspaceId: null,
+      recent: { conversations: [], counts: {} },
     });
     client.disconnect();
   });
@@ -755,6 +819,170 @@ describe("ChatSocketClient", () => {
       }),
     ]);
     expect(sockets[1]?.commands()).toHaveLength(3);
+    client.disconnect();
+  });
+
+  it("projects correlated and pushed admin Recent listings and rejects the user listing", async () => {
+    const socket = new FakeSocket();
+    socket.recentReply = "none";
+    let request = 0;
+    const client = new ChatSocketClient({
+      url: "ws://test/ws",
+      role: "admin",
+      webSocketFactory: () => socket as unknown as WebSocket,
+      requestId: () => `recent-${++request}`,
+    });
+    client.connect();
+    socket.server({ type: "ready", serverVersion: "1" });
+    expect(socket.allCommands().some((command) => command.type === "history.recent")).toBe(false);
+    socket.server({ type: "workspaces", requestId: "recent-1", workspaces: [workspace] });
+    await flush();
+    await flush();
+    const command = recentCommand(socket);
+    expect(command).toEqual({
+      type: "history.recent",
+      limit: RECENT_HISTORY_REQUEST_LIMIT,
+      requestId: expect.stringMatching(/^recovery-recent-/),
+    });
+    expect(RECENT_HISTORY_REQUEST_LIMIT).toBe(12);
+    expect(client.getState().recent).toBeNull();
+
+    socket.server({
+      type: "history.recent",
+      requestId: command.requestId as string,
+      conversations: [recentSummary("a", 2)],
+      counts: [{ workspaceId: "workspace-1", conversations: 3 }],
+    });
+    expect(client.getState().recent).toEqual({
+      conversations: [recentSummary("a", 2)],
+      counts: { "workspace-1": 3 },
+    });
+
+    socket.server({
+      type: "history.recent",
+      conversations: [recentSummary("b", 4), recentSummary("a", 2)],
+      counts: [{ workspaceId: "workspace-1", conversations: 4 }],
+    });
+    const pushed = client.getState().recent;
+    expect(pushed).toEqual({
+      conversations: [recentSummary("b", 4), recentSummary("a", 2)],
+      counts: { "workspace-1": 4 },
+    });
+    expect(client.getState().lastError).toBeNull();
+
+    socket.server({
+      type: "user.history.recent",
+      conversations: [],
+      counts: [{ workspaceId: "workspace-1", conversations: 0 }],
+    });
+    expect(client.getState().recent).toBe(pushed);
+    expect(client.getState().userRecent).toBeNull();
+    expect(client.getState().lastError).toMatchObject({ code: "transport_error" });
+    client.disconnect();
+  });
+
+  it("projects user Recent listings and rejects the admin listing", async () => {
+    const socket = new FakeSocket();
+    socket.recentReply = "none";
+    const client = new ChatSocketClient({
+      url: "ws://test/ws",
+      role: "user",
+      webSocketFactory: () => socket as unknown as WebSocket,
+      requestId: () => "user-1",
+    });
+    client.connect();
+    socket.server({ type: "ready", serverVersion: "1" });
+    socket.server({ type: "user.workspaces", requestId: "user-1", workspaces: [userWorkspace] });
+    await flush();
+    const command = recentCommand(socket);
+    expect(command).toMatchObject({ type: "history.recent", limit: RECENT_HISTORY_REQUEST_LIMIT });
+
+    socket.server({
+      type: "user.history.recent",
+      requestId: command.requestId as string,
+      conversations: [userRecentSummary("a", 2)],
+      counts: [{ workspaceId: "workspace-1", conversations: 1 }],
+    });
+    const listed = client.getState().userRecent;
+    expect(listed).toEqual({ conversations: [userRecentSummary("a", 2)], counts: { "workspace-1": 1 } });
+    expect(client.getState().recent).toBeNull();
+
+    socket.server({
+      type: "history.recent",
+      conversations: [recentSummary("b", 3)],
+      counts: [{ workspaceId: "workspace-1", conversations: 2 }],
+    });
+    expect(client.getState().recent).toBeNull();
+    expect(client.getState().userRecent).toBe(listed);
+    expect(client.getState().lastError).toMatchObject({ code: "transport_error" });
+    client.disconnect();
+  });
+
+  it.each([
+    ["an error response", (requestId: string): ServerMessage => ({
+      type: "error", requestId, code: "internal_error", message: "An internal server error occurred.",
+    })],
+    ["a mismatched response", (requestId: string): ServerMessage => ({
+      type: "history", requestId, workspaceId: "workspace-1", conversations: [],
+    })],
+  ])("continues recovery without an error banner when Recent fails with %s", async (_label, reply) => {
+    const socket = new FakeSocket();
+    socket.recentReply = "none";
+    let request = 0;
+    const client = new ChatSocketClient({
+      url: "ws://test/ws",
+      role: "admin",
+      webSocketFactory: () => socket as unknown as WebSocket,
+      requestId: () => `fail-${++request}`,
+    });
+    await client.selectWorkspace("workspace-1");
+    client.connect();
+    socket.server({ type: "ready", serverVersion: "1" });
+    socket.server({ type: "workspaces", requestId: "fail-1", workspaces: [workspace] });
+    await flush();
+    await flush();
+    const command = recentCommand(socket);
+    socket.server(reply(command.requestId as string));
+    await flush();
+    expect(socket.commands().at(-1)).toMatchObject({ type: "history.list", workspaceId: "workspace-1" });
+    socket.server({ type: "history", requestId: "fail-2", workspaceId: "workspace-1", conversations: [recentSummary("a", 1)] });
+    await flush();
+
+    expect(client.getState()).toMatchObject({
+      connection: "connected",
+      historyWorkspaceId: "workspace-1",
+      history: [recentSummary("a", 1)],
+      recent: null,
+      lastError: null,
+    });
+    client.disconnect();
+  });
+
+  it.each(["access.changed", "4409"] as const)("clears the Recent listing on %s", async (signal) => {
+    const socket = new FakeSocket();
+    const changed = vi.fn();
+    const client = new ChatSocketClient({
+      url: "ws://test/ws",
+      role: "admin",
+      webSocketFactory: () => socket as unknown as WebSocket,
+      requestId: () => "access-1",
+      onAccessChanged: changed,
+    });
+    client.connect();
+    socket.server({ type: "ready", serverVersion: "1" });
+    socket.server({ type: "workspaces", requestId: "access-1", workspaces: [workspace] });
+    socket.server({
+      type: "history.recent",
+      conversations: [recentSummary("a", 2)],
+      counts: [{ workspaceId: "workspace-1", conversations: 1 }],
+    });
+    expect(client.getState().recent).not.toBeNull();
+
+    if (signal === "access.changed") socket.server({ type: "access.changed" });
+    else socket.remoteClose(4409);
+    expect(changed).toHaveBeenCalledOnce();
+    expect(client.getState().recent).toBeNull();
+    expect(client.getState().workspaces).toEqual([]);
     client.disconnect();
   });
 

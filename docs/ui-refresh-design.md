@@ -176,7 +176,7 @@ The Recent and Workspaces sections share a single `.scroll` region, and the foot
 pinned. The existing test "long conversation history scrolls without pushing the sidebar
 footer below the viewport" covers this.
 
-**Recent data source.** Before P6, Recent shows the selected workspace's `history`
+**Recent data source (P6 rollout).** Before P6, Recent shows the selected workspace's `history`
 merged with every live projection in `chat.conversations`, which already includes
 background workspaces. The list is de-duplicated by id and sorted by
 `modifiedAt`/`lastActiveAt`. From P6 on, Recent comes from `history.recent`.
@@ -411,33 +411,38 @@ no host paths, mounts or tool names. It also keeps its existing confirm texts, a
 
 ### 7.1 `history.recent` (P6)
 
-Today, history is strictly per workspace. `history.list` requires a `workspaceId`, the
-client keeps a single `history` for the selected workspace, and each socket has one
-`historyWorkspace` refresh subscription (`auth/ws-protocol.ts`).
-
-Proposal:
+`history.list` requires a `workspaceId`, the client keeps a single `history` for the
+selected workspace, and each socket has one `historyWorkspace` refresh subscription
+(`auth/ws-protocol.ts`). Recent is an independent, cross-workspace read model:
 
 - **Command.** `{ type: "history.recent", requestId, limit ≤ 50 }`.
 - **Response.**
   - admin: `{ type: "history.recent", conversations: ConversationSummary[], counts: { workspaceId, conversations }[] }`
   - user: `{ type: "user.history.recent", conversations: UserConversationSummary[], counts }`
 
-  The response covers only workspaces the principal may access, sorted by `modifiedAt`
-  descending and limited to `limit`.
-- **Implementation.** `SessionHistory.list` runs over each accessible, available
-  workspace, reusing the per-workspace index cache in `#latestByWorkspace`, then the
-  results are merged. Unavailable workspaces are skipped silently.
+  The response covers only currently authorized, available workspaces, sorted by
+  `modifiedAt` descending and limited to `limit`. Counts describe indexed rows, not
+  the truncated result.
+- **Implementation.** Query the SQLite `recent_conversations` cache with authorized
+  workspace IDs before applying the limit. Each row stores `last_modified_at` from
+  native writes (persisted messages, including job activity, title changes, or the
+  creation of a durable fork). Viewing, reconnecting, partial tokens, and status
+  changes never move a row. The index has no authority to open/delete sessions.
+  Existing files are backfilled after listener startup, one workspace/file at a
+  time, with bounded records and batches. Workspace relocation clears old rows;
+  app deletes and rewinds remove the old entry at successful unlink.
 - **Authorization.** Admission goes through the same command and projection path as
   `history.list` (`auth/history-commands.ts`), with per-workspace rechecks. Delivery uses
   a new `{ kind: "recent" }` audience (as built; `recipient` stays limited to ack/error),
   because the response is not scoped to one workspace. Each summary's projection must be
   rechecked before send.
-- **Refresh.** The socket gets a `recentSubscribed` flag. On any `affectedWorkspaceId`
-  that is accessible to the client, and on status events, the server re-runs and pushes
-  the listing, debounced to 500ms. It reuses the same coalescing loop as
-  `#refreshHistory`.
-- **Client state.** Adds `recent: { conversations, counts } | null` to the client state,
-  which the reducer resets on `access.changed`.
+- **Refresh.** A subscription refresh uses the same inexpensive index query,
+  debounced to 500ms, after indexed writes/backfill, live status changes, or access
+  changes. Recent requests have a separate read queue and never call `SessionHistory.list`.
+- **Client state.** `recent: { conversations, counts } | null` resets on `access.changed`.
+  Once available, the server order drives the sidebar; live state overlays status
+  without changing rank. Recent/Jump can request a targeted conversation before
+  loading the destination workspace history.
 - **Tests.** Unit tests in the `auth-history-commands.test.ts` style: cross-workspace
   filtering, user projection shape, and loss of membership mid-request. Also an
   integration test for refresh fan-out.

@@ -93,7 +93,7 @@ After updates, reinstall dependencies, rebuild, and restart the service. Inspect
 5. Assign configured `user` accounts only to usable **sandboxed** workspaces. Admins need no memberships. Remove all members before switching to unrestricted tools.
 6. Select the workspace, then create a conversation or open one from its history. Users see only assigned sandboxed workspaces; a zero-membership account sees an empty state.
 
-ChatWCA does not discover workspaces automatically. Workspace definitions persist, but the browser's selected workspace resets on a full page reload. Session history is loaded for the selected workspace, not scanned globally at startup.
+ChatWCA does not discover workspaces automatically. Workspace definitions persist, but the browser's selected workspace resets on a full page reload. Full session history is loaded for the selected workspace. The shared **Recent** sidebar lists up to 12 recently modified conversations across accessible workspaces. It reads a small SQLite index; viewing or reopening a conversation does not move it to the top.
 
 Use **Workspace Info** to review effective policies and access grants. Close all live conversations before changing a workspace's path, mounts, security/network policy, or tool access. Removing a workspace unregisters its metadata only; files and Pi sessions remain. Delete any scheduled jobs referencing it first.
 
@@ -185,7 +185,9 @@ Sandbox or managed-egress failures never silently fall back to unrestricted tool
 
 ## Storage and backups
 
-ChatWCA keeps application metadata in `CHATWCA_DATA_DIR/chatwca.sqlite`: workspaces, access selections, job definitions, scheduling state, and bounded run diagnostics. Pi's native JSONL sessions remain authoritative for conversation messages, images, and titles. PostgreSQL search data is a rebuildable cache, not a conversation store.
+ChatWCA keeps application metadata in `CHATWCA_DATA_DIR/chatwca.sqlite`: workspaces, access selections, job definitions, scheduling state, bounded run diagnostics, and the rebuildable Recent index. Pi's native JSONL sessions remain authoritative for conversation messages, images, and titles. PostgreSQL search data is a rebuildable cache, not a conversation store.
+
+Recent is updated from durable ChatWCA writes, including scheduled jobs. After the server starts listening, it backfills existing sessions one workspace at a time. Recent and workspace counts may be incomplete while backfill is running or if a file is unavailable or exceeds the backfill limits. The index does not watch the Pi CLI: external additions and edits are picked up at the next startup, and external deletions can leave stale sidebar entries. Scoped history and open/delete checks always use the native files.
 
 Sessions use Pi's default store or `<workspace>/.chatwca/sessions`. They remain compatible with the matching Pi CLI. For workspace-local history, run from that workspace:
 

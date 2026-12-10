@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { request as httpRequest } from "node:http";
@@ -6,10 +6,10 @@ import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import WebSocket from "ws";
 import { expect, vi } from "vitest";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { SettingsManager, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import { SessionManager, SettingsManager, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { SandboxController } from "../../src/server/sandbox/worker-controller.js";
-import type { ClientCommand, ServerMessage } from "../../src/shared/protocol.js";
+import type { ServerMessage } from "../../src/shared/protocol.js";
 import { JobRepository } from "../../src/server/job-repository.js";
 import { JobRunner } from "../../src/server/job-runner.js";
 import { JobScheduler } from "../../src/server/job-scheduler.js";
@@ -23,6 +23,8 @@ import { openDatabase } from "../../src/server/database.js";
 import { createChatWcaServer } from "../../src/server/index.js";
 import { MembershipRepository } from "../../src/server/membership-repository.js";
 import { PiRuntimeFactory } from "../../src/server/pi-runtime.js";
+import { RecentConversationIndex } from "../../src/server/recent-index.js";
+import { RecentConversationRepository } from "../../src/server/recent-repository.js";
 import { SessionHistory } from "../../src/server/session-history.js";
 import { WorkspaceRepository } from "../../src/server/workspace-repository.js";
 import { accountDocument, TEST_PASSWORD_HASH } from "./auth.js";
@@ -40,10 +42,19 @@ export async function authHttpRequest(url: string, options: { method?: string; h
   });
 }
 
+interface AuthenticatedProductionFixtureOptions {
+  readonly recentRefreshDelayMs?: number;
+  readonly legacySessions?: readonly {
+    readonly workspace: "admin" | "member" | "foreign";
+    readonly text: string;
+    readonly timestamp: number;
+  }[];
+}
+
 /** Actual production composition; native SQLite/Pi/HTTP/WS and real Argon2.
  * Only worker startup and model IO are synthetic, NOT real sandbox acceptance. */
 export async function authenticatedProductionFixture(members = false, now: () => number = Date.now, extensions: ExtensionFactory[] = [],
-  options: { readonly recentRefreshDelayMs?: number } = {}) {
+  options: AuthenticatedProductionFixtureOptions = {}) {
   const cleanup: Array<() => unknown> = [];
   const root = mkdtempSync(path.join(tmpdir(), "chatwca-auth-production-"));
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
@@ -81,6 +92,9 @@ export async function authenticatedProductionFixture(members = false, now: () =>
   });
   const registry = new ConversationRegistry({ runtimeFactory: factory, protectedImagePaths: () => [pi, config.dataDir, ...(config.authFileProtection?.paths() ?? [])] }); cleanup.push(() => registry.dispose());
   const history = new SessionHistory();
+  const recentRepository = new RecentConversationRepository(db.connection);
+  const recent = new RecentConversationIndex({ repository: recentRepository, workspaces, registry, history, piAgentDirectory: pi });
+  cleanup.push(() => recent.close());
   const jobRepository = new JobRepository(db.connection, { conversationAvailable: (id) => registry.get(id) !== undefined });
   let jobs: JobService | undefined;
   const runner = new JobRunner({ repository: jobRepository, workspaces, registry,
@@ -93,9 +107,21 @@ export async function authenticatedProductionFixture(members = false, now: () =>
   cleanup.push(async () => { await scheduler.dispose(); await runner.dispose(); });
   const origin = "http://localhost:12345";
   const security = { config: { usersFile: path.join(root, "accounts.json"), publicOrigin: origin, cookieSecure: false }, accounts, sessions, memberships, login: await LoginVerifier.create(accounts) };
-  const server = createChatWcaServer(config, "test", { registry, history, images: registry, workspaces, security, jobs, sandboxFunctionalProbeSucceeded: members, outboundFlow: { highWaterBytes: 100, pollIntervalMs: 5 },
+  const server = createChatWcaServer(config, "test", { registry, history, images: registry, workspaces, security, jobs, recent, sandboxFunctionalProbeSucceeded: members, outboundFlow: { highWaterBytes: 100, pollIntervalMs: 5 },
     ...(options.recentRefreshDelayMs === undefined ? {} : { recentRefreshDelayMs: options.recentRefreshDelayMs }) });
   cleanup.push(() => server.shutdown());
+  // Native Pi files that predate the listener exercise startup discovery, not live index writes.
+  const seedWorkspaces = { admin: adminWorkspace, member: memberWorkspace, foreign: foreignWorkspace };
+  const legacySessionIds = (options.legacySessions ?? []).map(({ workspace, text, timestamp }) => {
+    const scope = seedWorkspaces[workspace];
+    const manager = SessionManager.create(scope.path, scope.sessionDirectory!);
+    manager.appendMessage({ role: "user", content: text, timestamp });
+    // Backfill ranks by the native append timestamp, not the model message clock.
+    const file = manager.getSessionFile()!;
+    const rows = readFileSync(file, "utf8").trimEnd().split("\n");
+    writeFileSync(file, rows.map((row) => JSON.stringify({ ...JSON.parse(row), timestamp: new Date(timestamp).toISOString() })).join("\n") + "\n");
+    return manager.getSessionId();
+  });
   await new Promise<void>((resolve) => server.httpServer.listen(0, "127.0.0.1", resolve));
   const address = server.httpServer.address(); if (!address || typeof address === "string") throw new Error("listen failed");
   const base = `http://127.0.0.1:${address.port}`;
@@ -114,6 +140,6 @@ export async function authenticatedProductionFixture(members = false, now: () =>
     ws.on("message", (data) => messages.push(JSON.parse(data.toString()) as ServerMessage));
     return { ws, messages };
   };
-  return { server, base, headers, login, socket, memberships, memberWorkspace, foreignWorkspace, adminWorkspace, registry, history, faux, root, workspaces, jobRepository, sessions, config, async cleanup() { for (const action of cleanup.splice(0).reverse()) await action(); } };
+  return { server, base, headers, login, socket, memberships, memberWorkspace, foreignWorkspace, adminWorkspace, registry, history, recentRepository, legacySessionIds, faux, root, workspaces, jobRepository, sessions, config, async cleanup() { for (const action of cleanup.splice(0).reverse()) await action(); } };
 }
 

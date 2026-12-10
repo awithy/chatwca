@@ -18,7 +18,7 @@ import { WorkspaceList } from "./components/WorkspaceList.js";
 import { JumpSwitcher, useJumpSwitcher } from "./components/JumpSwitcher.js";
 import { JobsPage } from "./components/jobs/JobsPage.js";
 import type { JumpSectionEntry } from "./components/jump-items.js";
-import { RECENT_CONVERSATION_LIMIT, mergeRecentConversations, recentHistorySource } from "./components/recent-conversations.js";
+import { mergeRecentConversations, recentHistorySource, sidebarRecentConversations } from "./components/recent-conversations.js";
 import { useConversationController } from "./components/useConversationController.js";
 
 const JUMP_CONVERSATION_SOURCE_LIMIT = 50;
@@ -51,8 +51,7 @@ function AuthenticatedApp({ session, signOut }: AuthenticatedContext) {
   const controller = useConversationController(client, state);
   const jump = useJumpSwitcher();
   const [pendingSearch, setPendingSearch] = useState<string | null>(null);
-  // `history.recent` plus the selected workspace's (fresher) history, then every live projection.
-  // Jump to… searches a longer list than the sidebar shows.
+  // Jump keeps broader coverage independently of the shared sidebar listing.
   const jumpConversations = useMemo(() => mergeRecentConversations(
     recentHistorySource(
       state.recent?.conversations,
@@ -61,9 +60,14 @@ function AuthenticatedApp({ session, signOut }: AuthenticatedContext) {
     Object.values(state.conversations).map((projection) => projection.conversation),
     JUMP_CONVERSATION_SOURCE_LIMIT,
   ), [state.conversations, state.history, state.historyWorkspaceId, state.recent, state.selectedWorkspaceId]);
-  const recent = useMemo(() => jumpConversations.slice(0, RECENT_CONVERSATION_LIMIT), [jumpConversations]);
+  const recent = useMemo(() => sidebarRecentConversations(
+    state.recent?.conversations,
+    state.historyWorkspaceId === state.selectedWorkspaceId ? state.history : [],
+    Object.values(state.conversations).map((projection) => projection.conversation),
+  ), [state.conversations, state.history, state.historyWorkspaceId, state.recent, state.selectedWorkspaceId]);
   function navigate(next: AppSection): void {
     navigationRevision.current += 1;
+    client.cancelRecentConversationNavigation();
     setSearchTarget(null);
     setSection(next);
   }
@@ -126,7 +130,7 @@ function AuthenticatedApp({ session, signOut }: AuthenticatedContext) {
         onOpen={(conversation) => {
           setSidebarOpen(false);
           navigate("conversations");
-          controller.openConversation(conversation.workspaceId, conversation.summary);
+          controller.openRecentConversation(conversation.summary);
         }}
         onShowAll={() => {
           setSidebarOpen(false);
@@ -184,7 +188,7 @@ function AuthenticatedApp({ session, signOut }: AuthenticatedContext) {
                 case "conversation":
                   if (controller.pendingAction !== null) return;
                   navigate("conversations");
-                  controller.openConversation(option.conversation.workspaceId, option.conversation.summary);
+                  controller.openRecentConversation(option.conversation.summary);
                   return;
                 case "workspace":
                   if (controller.pendingAction !== null) return;

@@ -108,7 +108,7 @@ describe("PiEventNormalizer", () => {
         },
       },
     });
-    expect(persisted).toHaveBeenCalledWith(message);
+    expect(persisted).toHaveBeenCalledWith(message, "2025-01-01T00:00:00.000Z");
   });
 
   it("maps tool lifecycle and bounds streamed tool output", () => {

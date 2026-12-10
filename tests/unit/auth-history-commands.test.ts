@@ -10,10 +10,12 @@ import { AccountDirectory } from "../../src/server/auth/accounts.js";
 import { AuthorizationService } from "../../src/server/auth/authorization.js";
 import { CommandAuthorization } from "../../src/server/auth/commands.js";
 import { HistoryCommandExecutor, RecentHistoryExecutor } from "../../src/server/auth/history-commands.js";
+import { AuthorizedOutbound } from "../../src/server/auth/outbound.js";
 import { RoleProjections } from "../../src/server/auth/projections.js";
 import { SESSION_LIFETIME_MS, SessionService } from "../../src/server/auth/sessions.js";
 import { openDatabase } from "../../src/server/database.js";
 import { MembershipRepository } from "../../src/server/membership-repository.js";
+import { RecentConversationRepository } from "../../src/server/recent-repository.js";
 import { SessionHistory, type SessionHistoryIdentity } from "../../src/server/session-history.js";
 import { WorkspaceRepository, type RuntimeWorkspacePolicy } from "../../src/server/workspace-repository.js";
 import { AppError, ERROR_CODES } from "../../src/shared/errors.js";
@@ -95,7 +97,7 @@ function setup() {
   const remove: ClientCommand = { type: "conversation.delete", requestId: "delete", workspaceId: one.id, conversationId };
   const revokeRegrant = () => { memberships.replace(one.id, []); memberships.replace(one.id, [ALICE]); };
   return {
-    root, workspaces, one, two, memberships, sessions, admin, alice, bob, records, owners, history, authorization,
+    root, database, workspaces, one, two, memberships, sessions, admin, alice, bob, records, owners, history, authorization,
     listSessions, liveLookup, sandboxReady, commands, executor, manager, conversationId, sessionFile, list, remove,
     revokeRegrant, expire: () => { now += SESSION_LIFETIME_MS; },
   };
@@ -364,19 +366,22 @@ describe("HistoryCommandExecutor", () => {
 
 function recentSetup() {
   const s = setup();
-  const recent = new RecentHistoryExecutor({ commands: s.commands, authorization: s.authorization, workspaces: s.workspaces, history: s.history });
+  const repository = new RecentConversationRepository(s.database.connection);
+  const readRecent = repository.list.bind(repository);
+  const listRecent = vi.fn(readRecent);
+  const recent = new RecentHistoryExecutor({ commands: s.commands, workspaces: s.workspaces, recent: { list: listRecent } });
   const projections = new RoleProjections({ authorization: s.authorization, workspaces: s.workspaces, config: () => { throw new Error("unused config projection"); } });
-  const seed = (workspace: typeof s.one, text: string, timestamp: number) => {
-    const manager = SessionManager.create(workspace.path, s.workspaces.requireAvailable(workspace.id).sessionDirectory!);
-    manager.appendMessage({ role: "user", content: text, timestamp });
-    return manager.getSessionId();
+  const seed = (workspace: typeof s.one, id: string, createdAt: number, modifiedAt: number) => {
+    repository.upsert({ id, workspaceId: workspace.id, title: id, cwd: workspace.path,
+      sessionFile: path.join(workspace.path, `${id}.jsonl`), createdAt, modifiedAt, messageCount: 1, status: "closed", runnable: true });
+    return id;
   };
-  // One: the setup's conversation (t=1000) and t=3000. Two: t=2000 and t=4000.
+  // Cache-only rows; the real Pi session from setup is deliberately not indexed.
   const ids = {
-    oneOld: s.conversationId,
-    oneNew: seed(s.one, "One newer", 3_000),
-    twoOld: seed(s.two, "Two middle", 2_000),
-    twoNew: seed(s.two, "Two newest", 4_000),
+    oneOld: seed(s.one, "one-old", 900, 1_000),
+    oneNew: seed(s.one, "one-new", 800, 3_000),
+    twoOld: seed(s.two, "two-old", 700, 2_000),
+    twoNew: seed(s.two, "two-new", 600, 4_000),
   };
   const command = (limit = 50): ClientCommand => ({ type: "history.recent", requestId: "recent", limit });
   const admit = (handle: string, limit = 50) => s.commands.admit(handle, command(limit));
@@ -387,7 +392,7 @@ function recentSetup() {
   };
   const sortedCounts = (response: { counts: readonly { workspaceId: string; conversations: number }[] }) =>
     [...response.counts].sort((a, b) => a.workspaceId.localeCompare(b.workspaceId));
-  return { ...s, recent, projections, ids, command, admit, run, sortedCounts };
+  return { ...s, recent, projections, ids, command, admit, run, sortedCounts, readRecent, listRecent };
 }
 
 describe("history.recent", () => {
@@ -412,15 +417,33 @@ describe("history.recent", () => {
     expect(one.response.conversations[0]).toHaveProperty("cwd", s.two.path);
   });
 
-  it("returns frozen, detached results", async () => {
+  it("reads a synchronous snapshot with the admitted limit and never reads SessionHistory", async () => {
     const s = recentSetup();
-    const result = await s.recent.execute(await s.admit(s.admin.session.id));
+    const latest = vi.spyOn(s.history, "latest");
+    const input = s.command(1);
+    const admission = await s.commands.admit(s.alice.session.id, input);
+    Object.assign(input, { limit: 50 });
+    const pending = s.recent.execute(admission);
+    expect(s.listRecent).toHaveBeenCalledExactlyOnceWith([s.one.id], 1);
+    const result = await pending;
+    expect(result.response.conversations.map((item) => item.id)).toEqual([s.ids.oneNew]);
+    expect(latest).not.toHaveBeenCalled();
+    expect(s.listSessions).not.toHaveBeenCalled();
+  });
+
+  it("returns frozen results detached from the port's snapshot", async () => {
+    const s = recentSetup();
+    const cached = s.readRecent([s.one.id], 50);
+    s.listRecent.mockReturnValueOnce(cached);
+    const result = await s.recent.execute(await s.admit(s.alice.session.id));
     expect(Object.isFrozen(result)).toBe(true);
     expect(Object.isFrozen(result.response)).toBe(true);
     expect(Object.isFrozen(result.response.conversations[0])).toBe(true);
     expect(Object.isFrozen(result.response.counts[0])).toBe(true);
-    const cached = s.history.latest(s.two.id).conversations.find((item) => item.id === s.ids.twoNew)!;
-    expect(result.response.conversations[0]).not.toBe(cached);
+    cached.conversations[0]!.title = "Changed in cache";
+    cached.counts[0]!.conversations = 0;
+    expect(result.response.conversations[0]!.title).toBe(s.ids.oneNew);
+    expect(result.response.counts[0]!.conversations).toBe(2);
   });
 
   it("filters members to their own workspaces and gives an empty listing to a user without memberships", async () => {
@@ -436,30 +459,37 @@ describe("history.recent", () => {
     expect(bob.response.conversations.map((item) => item.id)).toEqual([s.ids.twoNew, s.ids.twoOld]);
     expect(bob.response.counts).toEqual([{ workspaceId: s.two.id, conversations: 2 }]);
     expect(JSON.stringify(bob.response)).not.toContain(s.one.id);
+    expect(s.listRecent.mock.calls).toEqual([[[s.one.id], 50], [[s.two.id], 50]]);
 
     s.memberships.replace(s.two.id, []);
-    s.listSessions.mockClear();
+    s.listRecent.mockClear();
     const empty = await s.run(s.bob.session.id);
     expect(empty.response).toEqual({ type: "user.history.recent", requestId: "recent", conversations: [], counts: [] });
-    expect(s.listSessions).not.toHaveBeenCalled();
+    expect(s.listRecent).toHaveBeenCalledExactlyOnceWith([], 50);
     empty.recheck();
+    s.memberships.replace(s.two.id, [BOB]);
+    expect(empty.recheck).toThrow(error(ERROR_CODES.ACCESS_CHANGED));
   });
 
   it("projects users to exactly the user summary allowlist and locks job-owned conversations", async () => {
     const s = recentSetup();
-    s.records.set(s.ids.oneNew, { workspaceId: s.one.id, securityProfile: "workspace-sandboxed", status: "idle",
-      owner: { kind: "scheduled-job", jobId: "job", runId: "run" } });
-    s.owners.set(s.ids.oneNew, { kind: "scheduled-job", jobId: "job", runId: "run" });
+    const owner: ConversationOwner = { kind: "scheduled-job", jobId: "job", runId: "run" };
+    s.listRecent.mockImplementation((workspaceIds, limit) => {
+      const listing = s.readRecent(workspaceIds, limit);
+      return { ...listing, conversations: listing.conversations.map((item) =>
+        item.id === s.ids.oneNew ? { ...item, status: "idle", owner } : item) };
+    });
     const admin = await s.run(s.admin.session.id);
-    expect(admin.response.conversations.find((item) => item.id === s.ids.oneNew)).toHaveProperty("owner");
+    expect(admin.response.conversations.find((item) => item.id === s.ids.oneNew)).toMatchObject({ owner, status: "idle" });
     const { response } = await s.run(s.alice.session.id);
     expect(response.type).toBe("user.history.recent");
     for (const item of response.conversations) {
       expect(Object.keys(item).sort()).toEqual(["createdAt", "id", "messageCount", "modifiedAt", "mutationLocked", "runnable", "status", "title", "workspaceId"]);
       for (const field of ["sessionFile", "cwd", "owner"]) expect(item).not.toHaveProperty(field);
     }
-    expect(response.conversations.map((item) => [item.id, "mutationLocked" in item && item.mutationLocked])).toEqual([
-      [s.ids.oneNew, true], [s.ids.oneOld, false],
+    expect(response.conversations).toMatchObject([
+      { id: s.ids.oneNew, mutationLocked: true, status: "idle" },
+      { id: s.ids.oneOld, mutationLocked: false, status: "closed" },
     ]);
     expect(JSON.stringify(response)).not.toContain(s.one.path);
   });
@@ -470,6 +500,7 @@ describe("history.recent", () => {
     const result = await s.run(s.admin.session.id);
     expect(result.response.counts).toEqual([{ workspaceId: s.one.id, conversations: 2 }]);
     expect(result.response.conversations.map((item) => item.id)).toEqual([s.ids.oneNew, s.ids.oneOld]);
+    expect(s.listRecent).toHaveBeenCalledExactlyOnceWith([s.one.id], 50);
     result.recheck();
   });
 
@@ -484,67 +515,26 @@ describe("history.recent", () => {
     const result = await s.run(s.alice.session.id);
     expect(result.response.counts).toEqual([{ workspaceId: s.one.id, conversations: 2 }]);
     expect(result.response.conversations.map((item) => item.workspaceId)).toEqual([s.one.id, s.one.id]);
-    expect(s.listSessions).toHaveBeenCalledTimes(1);
+    expect(s.listRecent).toHaveBeenCalledExactlyOnceWith([s.one.id], 50);
   });
 
-  it("skips only the workspace whose listing IO fails", async () => {
+  it.each(["counts", "conversations"] as const)("fails closed on unauthorized %s returned by the port", async (field) => {
     const s = recentSetup();
-    s.listSessions.mockImplementation(async (cwd, directory) => {
-      if (cwd === s.two.path) throw new Error("private filesystem failure");
-      return SessionManager.list(cwd, directory);
-    });
-    const result = await s.run(s.admin.session.id);
-    expect(result.response.counts).toEqual([{ workspaceId: s.one.id, conversations: 2 }]);
-    expect(result.response.conversations.map((item) => item.id)).toEqual([s.ids.oneNew, s.ids.oneOld]);
-    expect(JSON.stringify(result.response)).not.toContain("private filesystem failure");
+    const valid = s.readRecent([s.one.id], 50);
+    const foreign = s.readRecent([s.two.id], 50);
+    const admission = await s.admit(s.alice.session.id);
+    s.listRecent.mockReturnValueOnce({ ...valid, [field]: [...valid[field], ...foreign[field]] });
+    await expect(s.recent.execute(admission)).rejects.toThrow(error(ERROR_CODES.INTERNAL_ERROR));
+    expect(s.listRecent).toHaveBeenCalledExactlyOnceWith([s.one.id], 50);
+    await expect(s.recent.execute(admission)).resolves.toMatchObject({ response: valid });
   });
 
-  for (const failing of [false, true]) {
-    it.each(Object.keys(changes) as (keyof typeof changes)[])(`rejects a ${failing ? "failed" : "successful"} listing after %s mid-request`, async (kind) => {
-      const s = recentSetup();
-      const admission = await s.admit(s.alice.session.id);
-      const started = deferred();
-      const release = deferred();
-      s.listSessions.mockImplementationOnce(async (cwd, directory) => {
-        const listed = await SessionManager.list(cwd, directory);
-        started.resolve();
-        await release.promise;
-        if (failing) throw new Error("private filesystem failure");
-        return listed;
-      });
-      const result = s.recent.execute(admission);
-      await started.promise;
-      changes[kind](s);
-      release.resolve();
-      await expect(result).rejects.toBeInstanceOf(AppError);
-    });
-  }
-
-  it("rejects with access_changed when the member's membership is removed while listing", async () => {
+  it.each(Object.keys(changes) as (keyof typeof changes)[])("rejects queued execution after %s before reading the port", async (kind) => {
     const s = recentSetup();
     const admission = await s.admit(s.alice.session.id);
-    const started = deferred();
-    const release = deferred();
-    s.listSessions.mockImplementationOnce(async (cwd, directory) => {
-      const listed = await SessionManager.list(cwd, directory);
-      started.resolve();
-      await release.promise;
-      return listed;
-    });
-    const result = s.recent.execute(admission);
-    await started.promise;
-    s.memberships.replace(s.one.id, []);
-    release.resolve();
-    await expect(result).rejects.toThrow(error(ERROR_CODES.ACCESS_CHANGED));
-  });
-
-  it("rejects queued execution after a revoke before any history IO", async () => {
-    const s = recentSetup();
-    const admission = await s.admit(s.alice.session.id);
-    s.listSessions.mockClear();
-    s.revokeRegrant();
-    await expect(s.recent.execute(admission)).rejects.toThrow(error(ERROR_CODES.ACCESS_CHANGED));
-    expect(s.listSessions).not.toHaveBeenCalled();
+    changes[kind](s);
+    await expect(s.recent.execute(admission)).rejects.toThrow(kind === "revokeRegrant" ? error(ERROR_CODES.ACCESS_CHANGED) : AppError);
+    expect(s.listRecent).not.toHaveBeenCalled();
   });
 
   it.each(Object.keys(changes) as (keyof typeof changes)[])("invalidates captured executor and projection rechecks after %s", async (kind) => {
@@ -569,12 +559,51 @@ describe("history.recent", () => {
     expect(projection.recheck).toThrow(error(ERROR_CODES.ACCESS_CHANGED));
   });
 
+  it("rechecks the original collection receipt before sending a buffered projection", async () => {
+    const s = recentSetup();
+    const handle = s.admin.session.id;
+    const actual = s.workspaces.requireAvailable.bind(s.workspaces);
+    vi.spyOn(s.workspaces, "requireAvailable").mockImplementation((id) => {
+      if (id === s.two.id) throw new AppError(ERROR_CODES.WORKSPACE_UNAVAILABLE);
+      return actual(id);
+    });
+    const wireSend = vi.fn();
+    const socket = { readyState: 1, bufferedAmount: 100, send: wireSend, close: vi.fn() };
+    const suppressed = vi.fn();
+    vi.useFakeTimers();
+    const outbound = new AuthorizedOutbound({ socket, sessionId: handle, authorization: s.authorization,
+      sessions: s.sessions, memberships: s.memberships, onSuppressedResponse: suppressed,
+      flow: { highWaterBytes: 100, pollIntervalMs: 10 } });
+    try {
+      const projection = await s.run(handle);
+      expect(projection.response.counts).toEqual([{ workspaceId: s.one.id, conversations: 2 }]);
+      expect(outbound.send(projection.response, { kind: "recent", recheck: projection.recheck })).toBe(true);
+      expect(outbound.queuedBytes).toBeGreaterThan(0);
+      // Two is not in the payload: per-workspace checks alone would still allow it.
+      s.workspaces.update(s.two.id, { name: "Changed while queued" });
+      expect(outbound.queuedBytes).toBeGreaterThan(0);
+      socket.bufferedAmount = 0;
+      await vi.advanceTimersByTimeAsync(10);
+      expect(wireSend).not.toHaveBeenCalled();
+      expect(suppressed).toHaveBeenCalledTimes(1);
+      expect(outbound.queuedBytes).toBe(0);
+
+      const fresh = await s.run(handle);
+      expect(fresh.response).toEqual(projection.response);
+      expect(outbound.send(fresh.response, { kind: "recent", recheck: fresh.recheck })).toBe(true);
+      expect(wireSend).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(wireSend.mock.calls[0]![0])).toEqual(fresh.response);
+    } finally {
+      outbound.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([0, 51, 1.5, -1, "5", undefined])("rejects limit %s at admission", async (limit) => {
     const s = recentSetup();
-    s.listSessions.mockClear();
     const input = { type: "history.recent", requestId: "recent", ...(limit === undefined ? {} : { limit }) };
     await expect(s.commands.admit(s.admin.session.id, input)).rejects.toThrow(error(ERROR_CODES.INVALID_COMMAND));
-    expect(s.listSessions).not.toHaveBeenCalled();
+    expect(s.listRecent).not.toHaveBeenCalled();
   });
 
   it("accepts the 1 and 50 limit bounds", async () => {
@@ -592,6 +621,8 @@ describe("history.recent", () => {
     await expect(other.recent.execute(admission)).rejects.toThrow(error(ERROR_CODES.FORBIDDEN));
     await expect(s.recent.execute({ ...admission })).rejects.toThrow(error(ERROR_CODES.FORBIDDEN));
     await expect(s.recent.execute(await s.commands.admit(s.alice.session.id, s.list))).rejects.toThrow(error(ERROR_CODES.INVALID_COMMAND));
+    expect(s.listRecent).not.toHaveBeenCalled();
+    expect(other.listRecent).not.toHaveBeenCalled();
   });
 
   it("projection fails closed on conversations outside counts, duplicate counts and foreign workspaces", async () => {

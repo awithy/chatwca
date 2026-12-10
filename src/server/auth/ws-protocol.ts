@@ -1,10 +1,11 @@
 import WebSocket, { type RawData, type WebSocketServer } from "ws";
 import { AppError, ERROR_CODES, toErrorResponse } from "../../shared/errors.js";
-import type { ConversationEvent, ServerMessage } from "../../shared/protocol.js";
+import type { ClientCommand, ConversationEvent, ServerMessage } from "../../shared/protocol.js";
 import type { ConversationRegistry } from "../conversation-registry.js";
 import type { JobService } from "../job-service.js";
 import type { MembershipRepository } from "../membership-repository.js";
 import type { OutboundFlowOptions } from "../outbound-flow.js";
+import type { RecentConversationIndex } from "../recent-index.js";
 import { CommandDecodeError, decodeClientCommand, DEFAULT_MAX_INBOUND_MESSAGE_BYTES } from "../protocol.js";
 import { WEBSOCKET_RESTART_CLOSE_CODE, WEBSOCKET_RESTART_CLOSE_REASON } from "../shutdown.js";
 import type { AuthorizationService } from "./authorization.js";
@@ -19,6 +20,7 @@ export interface AuthenticatedProtocolOptions {
   readonly webSocketServer: WebSocketServer;
   readonly serverVersion: string;
   readonly registry: Pick<ConversationRegistry, "subscribe">;
+  readonly recent?: Pick<RecentConversationIndex, "subscribe">;
   readonly jobs?: Pick<JobService, "subscribe">;
   readonly transport: AuthTransport;
   readonly authorization: AuthorizationService;
@@ -77,11 +79,19 @@ export class AuthenticatedWebSocketProtocol {
         conversationId: event.record.id, revision: event.record.revision,
         payload: { title: event.record.title, durable: event.record.durable, status: event.record.status },
       });
-      if (event.type !== "conversation.event" || event.event.type === "conversation.status") {
+      if (event.type !== "conversation.modified" &&
+          (event.type !== "conversation.event" || event.event.type === "conversation.status")) {
         for (const client of this.#clients.values()) if (client.historyWorkspace === event.record.workspaceId) this.#refreshHistory(client);
+      }
+      // Status can change without changing Recent rank. Refresh the live overlay only;
+      // the persistence-based timestamp is maintained by the index itself.
+      if (options.recent && ((event.type === "conversation.event" && event.event.type === "conversation.status") ||
+          event.type === "conversation.closed" || event.type === "conversation.replaced" ||
+          (event.type === "conversation.registered" && event.source === "open"))) {
         this.#recentAffected(event.record.workspaceId);
       }
     }));
+    if (options.recent) this.#unsubscribers.push(options.recent.subscribe((id) => this.#recentAffected(id)));
     this.#unsubscribers.push(options.memberships.subscribe(() => this.resync()));
     if (options.jobs) this.#unsubscribers.push(options.jobs.subscribe((event) => {
       const message: ServerMessage = event.type === "jobs" ? { type: "jobs", jobs: [...event.jobs] } : {
@@ -142,11 +152,18 @@ export class AuthenticatedWebSocketProtocol {
     outbound.send({ type: "ready", serverVersion: this.#options.serverVersion }, { kind: "authenticated" });
     this.#workspaceList(client);
     let tail = Promise.resolve();
+    let recentTail = Promise.resolve();
     socket.on("message", (data: RawData, isBinary: boolean) => {
       // Capture original authority NOW, before waiting behind another socket action.
-      const admission = this.#admit(client, data, isBinary);
+      let input: ClientCommand | undefined;
+      const admission = (async () => {
+        if (this.#disposed || this.#shuttingDown) throw new AppError(ERROR_CODES.SHUTTING_DOWN);
+        this.#options.transport.requireSocketSession(client.socket);
+        input = decodeClientCommand(data, isBinary, this.#options.maxInboundMessageBytes);
+        return this.#options.commands.admit(client.sessionId, input);
+      })();
       void admission.catch(() => undefined);
-      tail = tail.then(async () => {
+      const execute = async () => {
         if (this.#disposed || this.#shuttingDown || socket.readyState !== WebSocket.OPEN) return;
         let receipt: CommandAdmission | undefined;
         try {
@@ -159,7 +176,6 @@ export class AuthenticatedWebSocketProtocol {
           if (result.affectedWorkspaceId) {
             try { this.#options.onSearchRefresh?.({ workspaceId: result.affectedWorkspaceId }); } catch { /* Optional index invalidation. */ }
             for (const peer of this.#clients.values()) if (peer.historyWorkspace === result.affectedWorkspaceId) this.#refreshHistory(peer);
-            this.#recentAffected(result.affectedWorkspaceId);
           }
         } catch (error) {
           const requestId = receipt?.command.requestId ?? (error instanceof CommandDecodeError ? error.requestId : requestIdFrom(data, isBinary, this.#options.maxInboundMessageBytes));
@@ -169,14 +185,13 @@ export class AuthenticatedWebSocketProtocol {
           const sent = outbound.send(toErrorResponse(error, undefined, requestId), { kind: "recipient", ...(requestId === undefined ? {} : { requestId }), recheck });
           if (!sent) this.#close(client, 4409, "Resync required");
         }
-      }).catch(() => this.#close(client, 4409, "Resync required"));
+      };
+      const failed = () => this.#close(client, 4409, "Resync required");
+      // Recent is a read model, independent of runtime mutations. Keep ordering
+      // within each lane without putting either lane behind the other.
+      if (input?.type === "history.recent") recentTail = recentTail.then(execute).catch(failed);
+      else tail = tail.then(execute).catch(failed);
     });
-  }
-
-  async #admit(client: Client, data: RawData, isBinary: boolean): Promise<CommandAdmission> {
-    if (this.#disposed || this.#shuttingDown) throw new AppError(ERROR_CODES.SHUTTING_DOWN);
-    this.#options.transport.requireSocketSession(client.socket);
-    return this.#options.commands.admit(client.sessionId, decodeClientCommand(data, isBinary, this.#options.maxInboundMessageBytes));
   }
 
   #deliver(client: Client, result: GuardedResult): boolean {

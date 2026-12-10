@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 describe("openDatabase", () => {
-  it("creates nested storage and initializes the version-ten schema", () => {
+  it("creates nested storage and initializes the current schema", () => {
     const dataDir = path.join(temporaryDirectory(), "nested", "data");
     const database = openDatabase(dataDir);
 
@@ -474,6 +474,48 @@ describe("openDatabase", () => {
     expect(inspected.pragma("user_version", { simple: true })).toBe(9);
     expect(inspected.prepare("SELECT name FROM sqlite_master WHERE name = 'workspace_memberships'").get()).toBeUndefined();
     expect(inspected.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'").all()).toEqual([]);
+    inspected.close();
+  });
+
+  it("migrates version 10 to an empty Recent cache without changing workspaces", () => {
+    const dataDir = temporaryDirectory();
+    const legacy = new Database(path.join(dataDir, DATABASE_FILENAME));
+    legacy.exec(`
+      CREATE TABLE workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE);
+      INSERT INTO workspaces VALUES ('old', 'Existing', '/work/old');
+      PRAGMA user_version = 10;
+    `);
+    legacy.close();
+
+    const migrated = openDatabase(dataDir);
+    expect(migrated.connection.pragma("user_version", { simple: true })).toBe(11);
+    expect(migrated.connection.prepare("SELECT * FROM workspaces").all()).toEqual([
+      { id: "old", name: "Existing", path: "/work/old" },
+    ]);
+    expect(migrated.connection.prepare("SELECT * FROM recent_conversations").all()).toEqual([]);
+    expect(migrated.connection.prepare("PRAGMA index_info(recent_conversations_workspace_modified_idx)").all()).toEqual([
+      expect.objectContaining({ seqno: 0, name: "workspace_id" }),
+      expect.objectContaining({ seqno: 1, name: "last_modified_at" }),
+      expect.objectContaining({ seqno: 2, name: "id" }),
+    ]);
+    migrated.close();
+  });
+
+  it("rolls back a failed 10-to-11 migration without a partial Recent schema", () => {
+    const dataDir = temporaryDirectory();
+    const filename = path.join(dataDir, DATABASE_FILENAME);
+    const legacy = new Database(filename);
+    legacy.exec(`
+      CREATE TABLE workspaces (id TEXT PRIMARY KEY, path TEXT NOT NULL);
+      CREATE TABLE recent_conversations_workspace_modified_idx (id TEXT);
+      PRAGMA user_version = 10;
+    `);
+    legacy.close();
+
+    expect(() => openDatabase(dataDir)).toThrow();
+    const inspected = new Database(filename);
+    expect(inspected.pragma("user_version", { simple: true })).toBe(10);
+    expect(inspected.prepare("SELECT name FROM sqlite_master WHERE name = 'recent_conversations'").get()).toBeUndefined();
     inspected.close();
   });
 

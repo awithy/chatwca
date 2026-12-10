@@ -29,7 +29,7 @@ export interface PiEventNormalizerOptions {
   readonly getSession: () => AgentSession;
   readonly emit: (event: NormalizedPiEvent) => void;
   /** Called after a message_end has been persisted and normalized. */
-  readonly onMessagePersisted?: (message: unknown) => void;
+  readonly onMessagePersisted?: (message: unknown, persistedTimestamp: string | undefined) => void;
   /** Called when Pi metadata changed but has no delta event in the wire protocol. */
   readonly onMetadataChanged?: () => void;
   /** Build a same-origin URL for an image retained in a tool-result entry. */
@@ -52,12 +52,12 @@ function roleAndTimestamp(message: unknown): {
   return { role: source?.role, timestamp: source?.timestamp };
 }
 
-function persistedEntryId(session: AgentSession, message: unknown): string | undefined {
+function persistedEntry(session: AgentSession, message: unknown) {
   const branch = session.sessionManager.getBranch();
   for (let index = branch.length - 1; index >= 0; index -= 1) {
     const candidate = branch[index];
     if (candidate?.type !== "message") continue;
-    if (candidate.message === message) return candidate.id;
+    if (candidate.message === message) return candidate;
   }
 
   // Attribution must never correlate user messages by timestamp or text.
@@ -74,7 +74,7 @@ function persistedEntryId(session: AgentSession, message: unknown): string | und
       actual.timestamp === expected.timestamp &&
       typeof candidate.id === "string"
     ) {
-      return candidate.id;
+      return candidate;
     }
   }
   return undefined;
@@ -113,7 +113,7 @@ function compactionNotice(
 export class PiEventNormalizer {
   readonly #getSession: () => AgentSession;
   readonly #emit: (event: NormalizedPiEvent) => void;
-  readonly #onMessagePersisted: (message: unknown) => void;
+  readonly #onMessagePersisted: NonNullable<PiEventNormalizerOptions["onMessagePersisted"]>;
   readonly #onMetadataChanged: () => void;
   readonly #unsubscribeQueue: (() => void) | undefined;
   readonly #streamIds = new WeakMap<object, string>();
@@ -194,7 +194,8 @@ export class PiEventNormalizer {
         queueMicrotask(() => {
           if (!this.#active) return;
           const session = this.#getSession();
-          const entryId = persistedEntryId(session, event.message) ?? streamId;
+          const persisted = persistedEntry(session, event.message);
+          const entryId = persisted?.id ?? streamId;
           const metadata = resolveMessageAuthors(session.sessionManager.getBranch()).get(entryId);
           const tracked = trackedSubmission(session, event.message);
           if (tracked && (!attributionPersisted(session, event.message) || metadata?.submissionId !== tracked.submissionId)) return;
@@ -217,7 +218,7 @@ export class PiEventNormalizer {
               },
             });
           }
-          this.#onMessagePersisted(event.message);
+          this.#onMessagePersisted(event.message, persisted?.timestamp);
         });
         return;
       }

@@ -164,7 +164,7 @@ export class CommandAuthorization {
       case "history.recent": {
         // A server-owned complete set, never client-selected workspaces. Any
         // membership/workspace change before delivery invalidates the listing;
-        // the executor still rechecks each workspace it reads.
+        // the executor restricts the index query to available workspace IDs.
         const access = this.#authorization.requireWorkspaceListAccess(sessionId);
         checks.push(() => this.#authorization.recheckWorkspaceList(access));
         recentWorkspaceIds = access.workspaceIds;

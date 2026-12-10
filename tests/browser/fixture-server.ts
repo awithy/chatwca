@@ -95,9 +95,11 @@ function seed(id: string, title: string, rich = false): void {
   if (!file) throw new Error("Native seed path missing");
   const timestamp = new Date().toISOString();
   const rows: unknown[] = [{ type: "session", version: 3, id, timestamp, cwd }, { type: "session_info", id: `${id}-name`, parentId: null, timestamp, name: title }];
+  // Seed a durable user turn in both fixtures; a title-only draft is not Recent.
+  rows.push({ type: "message", id: `${id}-user`, parentId: `${id}-name`, timestamp,
+    message: { role: "user", content: rich ? "Inspect the fixture workspace" : "Image fixture", timestamp: Date.now() } });
   if (rich) rows.push(
-    { type: "message", id: "rich-user-1", parentId: `${id}-name`, timestamp, message: { role: "user", content: "Inspect the fixture workspace", timestamp: Date.now() } },
-    { type: "message", id: "rich-assistant-1", parentId: "rich-user-1", timestamp, message: fauxAssistantMessage([{ type: "thinking", thinking: "Private deterministic reasoning for the browser fixture." }, { type: "toolCall", id: "rich-tool-1", name: "read", arguments: { path: "fixture.txt" } }], { stopReason: "toolUse" }) },
+    { type: "message", id: "rich-assistant-1", parentId: `${id}-user`, timestamp, message: fauxAssistantMessage([{ type: "thinking", thinking: "Private deterministic reasoning for the browser fixture." }, { type: "toolCall", id: "rich-tool-1", name: "read", arguments: { path: "fixture.txt" } }], { stopReason: "toolUse" }) },
     { type: "message", id: "rich-tool-result", parentId: "rich-assistant-1", timestamp, message: { role: "toolResult", toolCallId: "rich-tool-1", toolName: "read", content: [{ type: "text", text: "deterministic tool output" }], isError: false, timestamp: Date.now() } },
     { type: "message", id: "rich-final", parentId: "rich-tool-result", timestamp, message: fauxAssistantMessage('The fixture inspection is complete. Inline `code` stays inline.\n\n```typescript\nconst message = "<hello> & goodbye";\n  console.log(message);\n```\n\n```\nsecond block\n```\n\n![Generated fixture](generated.png)') },
   );

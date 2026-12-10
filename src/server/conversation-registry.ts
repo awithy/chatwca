@@ -173,6 +173,12 @@ export type ConversationRegistryEvent =
       readonly reason: "close" | "evict" | "dispose";
     }
   | {
+      readonly type: "conversation.modified";
+      readonly record: ConversationRecord;
+      readonly modifiedAt: number;
+      readonly title: string;
+    }
+  | {
       readonly type: "conversation.state-changed";
       readonly record: ConversationRecord;
     };
@@ -699,7 +705,7 @@ export class ConversationRegistry {
     try {
       recheck(); // Final synchronous admission immediately before Pi persistence.
       this.#assertInteractiveMutation(record);
-      record.session.sessionManager.appendSessionInfo(normalized);
+      this.#appendTitle(record, normalized);
     } catch (error) {
       recheck();
       throw toAppError(error, { source: "filesystem", target: "session" });
@@ -955,7 +961,7 @@ export class ConversationRegistry {
     if (normalized.length === 0) throw new AppError(ERROR_CODES.JOB_INVALID);
     const previousTitle = record.title;
     try {
-      record.session.sessionManager.appendSessionInfo(normalized);
+      this.#appendTitle(record, normalized);
     } catch (error) {
       throw toAppError(error, { source: "filesystem", target: "session" });
     }
@@ -2200,7 +2206,7 @@ export class ConversationRegistry {
       sessionId: record.id,
       getSession: () => record.session,
       emit: (event) => this.#emitConversationEvent(record, event),
-      onMessagePersisted: (message) => this.#messagePersisted(record, message),
+      onMessagePersisted: (message, timestamp) => this.#messagePersisted(record, message, timestamp),
       onMetadataChanged: () => this.#metadataChanged(record),
       toolImageUrl: (entryId, imageIndex) =>
         conversationImageUrl(record.id, entryId, imageIndex),
@@ -2236,7 +2242,7 @@ export class ConversationRegistry {
     });
   }
 
-  #messagePersisted(record: ConversationRecord, message: unknown): void {
+  #messagePersisted(record: ConversationRecord, message: unknown, timestamp: string | undefined): void {
     if (this.#byId.get(record.id) !== record || this.#pendingCloses.has(record)) {
       return;
     }
@@ -2248,13 +2254,14 @@ export class ConversationRegistry {
     // Pi persists the first user message as well as terminal assistant replies.
     const becameDurable =
       (source?.role === "user" || source?.role === "assistant") && !record.durable;
-    if (title === record.title && !becameDurable) return;
-
-    record.title = title;
-    if (becameDurable) record.durable = true;
-    record.revision = nextRevision(record.revision);
-    this.#emit({ type: "conversation.state-changed", record });
-    void this.#refreshHistory(record.workspaceId);
+    if (title !== record.title || becameDurable) {
+      record.title = title;
+      if (becameDurable) record.durable = true;
+      record.revision = nextRevision(record.revision);
+      this.#emit({ type: "conversation.state-changed", record });
+      void this.#refreshHistory(record.workspaceId);
+    }
+    if (record.durable) this.#modified(record, timestamp, title);
   }
 
   #metadataChanged(record: ConversationRecord): void {
@@ -2267,6 +2274,26 @@ export class ConversationRegistry {
     record.revision = nextRevision(record.revision);
     this.#emit({ type: "conversation.state-changed", record });
     void this.#refreshHistory(record.workspaceId);
+    if (record.durable) {
+      const entry = record.session.sessionManager.getLeafEntry?.();
+      if (entry?.type === "session_info") this.#modified(record, entry.timestamp, title);
+    }
+  }
+
+  #appendTitle(record: ConversationRecord, title: string): void {
+    const manager = record.session.sessionManager;
+    const entryId = manager.appendSessionInfo(title);
+    // A name on a not-yet-materialized conversation is only in memory.
+    if (record.durable && entryId !== undefined) {
+      this.#modified(record, manager.getEntry(entryId)?.timestamp, titleOf(record.session));
+    }
+  }
+
+  #modified(record: ConversationRecord, timestamp: string | undefined, title: string): void {
+    const modifiedAt = timestamp === undefined ? NaN : Date.parse(timestamp);
+    if (Number.isSafeInteger(modifiedAt) && modifiedAt >= 0) {
+      this.#emit({ type: "conversation.modified", record, modifiedAt, title });
+    }
   }
 
   #handleNetworkBlocked(

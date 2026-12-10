@@ -226,21 +226,27 @@ describe("UserConversationsPage", () => {
     expect(html).not.toContain("Close session");
   });
 
-  it("lists Recent across workspaces from user.history.recent and counts workspace rows", () => {
+  it("renders the shared user Recent independently of the selected picker, live activity, and workspace counts", () => {
     const html = renderPage({
       userWorkspaces: [workspace("ws-1", "Research"), workspace("ws-2", "Ops")],
       selectedWorkspaceId: "ws-1",
       historyWorkspaceId: "ws-1",
-      userHistory: [summary("c1", "ws-1", { title: "Fresh title", modifiedAt: 30 })],
+      userHistory: [summary("c1", "ws-1", { title: "Picker title", modifiedAt: 60 }), summary("picker-only", "ws-1")],
+      userConversations: {
+        c1: liveConversation("c1", "ws-1", { lastActiveAt: 70, status: "streaming" }),
+        "live-only": liveConversation("live-only", "ws-1", { lastActiveAt: 100, durable: false, messages: [] }),
+      },
       userRecent: {
-        conversations: [summary("c2", "ws-2", { title: "Ops runbook", modifiedAt: 40 }), summary("c1", "ws-1", { title: "Stale title", modifiedAt: 20 })],
+        conversations: [summary("c2", "ws-2", { title: "Ops runbook", modifiedAt: 40 }), summary("c1", "ws-1", { title: "Shared title", modifiedAt: 20 })],
         counts: { "ws-1": 1, "ws-2": 5 },
       },
     });
     expect(html).toContain('id="recent-title-c2"');
     expect(html).toContain("Ops runbook");
-    expect(html).toContain("Fresh title");
-    expect(html).not.toContain("Stale title");
+    expect(html).toContain('id="recent-title-c1">Shared title');
+    expect(html).toContain("Picker title");
+    expect(html).not.toContain('id="recent-title-picker-only"');
+    expect(html).not.toContain('id="recent-title-live-only"');
     expect(html.indexOf('id="recent-title-c2"')).toBeLessThan(html.indexOf('id="recent-title-c1"'));
     expect(html).toContain('<span class="count workspace-count" aria-hidden="true">5</span>');
     expect(html).toContain('<span class="count workspace-count" aria-hidden="true">1</span>');

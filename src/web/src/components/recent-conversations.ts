@@ -22,7 +22,33 @@ export interface RecentConversation<S = ConversationSummary> {
   readonly summary: S;
 }
 
-/** The fields of a live projection that Recent reads. */
+/** Sidebar rows come from the shared listing, in server order. Only the pre-listing fallback sorts locally. */
+export function sidebarRecentConversations<S extends ConversationSummary | UserConversationSummary>(
+  recent: readonly S[] | undefined,
+  selectedHistory: readonly S[],
+  live: readonly (ConversationState | BrowserUserConversation)[],
+): RecentConversation<S>[] {
+  const summaries = recent ?? [...selectedHistory]
+    .sort((left, right) => right.modifiedAt - left.modifiedAt || left.id.localeCompare(right.id));
+  const liveById = new Map(live.map((item) => [item.id, item]));
+  return summaries.filter((item) => item.messageCount > 0).slice(0, RECENT_CONVERSATION_LIMIT).map((summary) => {
+    const candidate = liveById.get(summary.id);
+    const current = candidate?.workspaceId === summary.workspaceId ? candidate : undefined;
+    const ownership = current ?? summary;
+    return {
+      id: summary.id,
+      workspaceId: summary.workspaceId,
+      title: summary.title,
+      status: current?.status ?? summary.status,
+      modifiedAt: summary.modifiedAt,
+      scheduledJob: "mutationLocked" in ownership ? ownership.mutationLocked : ownership.owner?.kind === "scheduled-job",
+      runnable: summary.runnable,
+      summary,
+    };
+  });
+}
+
+/** The fields of a live projection that Jump reads. */
 interface LiveRecentRow<S> {
   readonly id: string;
   readonly workspaceId: string;
@@ -66,7 +92,7 @@ export function userSummaryFromProjection(conversation: BrowserUserConversation)
 }
 
 /**
- * History feeding Recent (design doc §6.2, §7.1): the cross-workspace `history.recent`
+ * History feeding Jump (not the sidebar): the cross-workspace `history.recent`
  * listing plus the selected workspace's history, de-duplicated by id. The selected
  * workspace's summary wins, as it may be fresher than the debounced Recent push. Before the
  * first listing arrives (`recent` absent) only the selected history is used.
@@ -106,7 +132,7 @@ function mergeRows<S>(
 }
 
 /**
- * Cross-workspace Recent list (design doc §6.2): persisted summaries (see
+ * Expanded Jump candidates: persisted summaries (see
  * `recentHistorySource`) merged with every live projection, de-duplicated by id, newest
  * first. Live projections win for status, title and ownership; the newer timestamp wins.
  */

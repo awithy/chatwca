@@ -3,11 +3,10 @@ import type {
   ConversationSummary,
   RecentHistoryMessage,
   ServerMessage,
-  WorkspaceConversationCount,
 } from "../../shared/protocol.js";
 import type { SessionHistory } from "../session-history.js";
 import type { WorkspaceRepository } from "../workspace-repository.js";
-import type { AuthorizationService } from "./authorization.js";
+import type { RecentConversationIndex } from "../recent-index.js";
 import type { CommandAdmission, CommandAuthorization } from "./commands.js";
 
 export interface HistoryCommandResult {
@@ -99,81 +98,42 @@ export interface RecentHistoryResult {
 
 export interface RecentHistoryExecutorOptions {
   readonly commands: CommandAuthorization;
-  readonly authorization: Pick<AuthorizationService, "requireWorkspaceAccess" | "recheck">;
   readonly workspaces: Pick<WorkspaceRepository, "requireAvailable">;
-  readonly history: Pick<SessionHistory, "list">;
+  readonly recent: Pick<RecentConversationIndex, "list">;
 }
 
-function compareRecent(left: ConversationSummary, right: ConversationSummary): number {
-  return right.modifiedAt - left.modifiedAt ||
-    left.id.localeCompare(right.id) ||
-    left.workspaceId.localeCompare(right.workspaceId);
-}
-
-/**
- * Bounded executor for history.recent ONLY. The listing covers the complete
- * accessible set captured by admission (never client-selected workspaces). Each
- * workspace is admitted again and listed through the same scoped SessionHistory
- * path as history.list, under a guard combining the original admission and that
- * workspace's receipt. Unavailable workspaces and listing failures are skipped
- * silently, unless a recheck shows that authority changed, which fails the whole
- * request. The result is admin-shaped; RoleProjections.recent selects the view.
- */
+/** Read the summary index, never Pi history. The original authorization still
+ * gates delivery; the index is not an authority for any session operation. */
 export class RecentHistoryExecutor {
   readonly #options: RecentHistoryExecutorOptions;
 
   constructor(options: RecentHistoryExecutorOptions) { this.#options = options; }
 
   async execute(admission: CommandAdmission): Promise<RecentHistoryResult> {
-    const { commands, authorization, workspaces, history } = this.#options;
-    const original = () => commands.recheck(admission);
-    original();
+    const { commands, workspaces, recent } = this.#options;
+    const recheck = () => commands.recheck(admission);
+    recheck();
     const command = admission.command;
     if (command.type !== "history.recent") throw new AppError(ERROR_CODES.INVALID_COMMAND);
-    const sessionId = commands.sessionHandle(admission);
-    const workspaceIds = commands.recentWorkspaceIds(admission);
-    const accesses: ReturnType<AuthorizationService["requireWorkspaceAccess"]>[] = [];
-    const recheck = () => {
-      original();
-      for (const access of accesses) authorization.recheck(access);
-    };
-
-    const listings = await Promise.all(workspaceIds.map(async (workspaceId) => {
-      original();
-      let workspace;
-      try {
-        workspace = workspaces.requireAvailable(workspaceId);
-      } catch {
-        recheck();
-        return undefined;
-      }
-      const access = authorization.requireWorkspaceAccess(sessionId, workspaceId);
-      const scoped = () => { original(); authorization.recheck(access); };
-      try {
-        const conversations = await history.list(workspace, { recheck: scoped });
-        scoped();
-        if (conversations.some((item) => item.workspaceId !== workspaceId)) return undefined;
-        accesses.push(access);
-        return { workspaceId, conversations };
-      } catch {
-        // Authority changes supersede IO failures; other failures skip this workspace.
-        scoped();
-        return undefined;
-      }
-    }));
+    const workspaceIds = commands.recentWorkspaceIds(admission).filter((workspaceId) => {
+      try { workspaces.requireAvailable(workspaceId); return true; }
+      catch { return false; }
+    });
     recheck();
-
-    const counts: WorkspaceConversationCount[] = [];
-    const conversations: ConversationSummary[] = [];
-    for (const listing of listings) {
-      if (listing === undefined) continue;
-      counts.push({ workspaceId: listing.workspaceId, conversations: listing.conversations.length });
-      conversations.push(...listing.conversations);
+    let listing: ReturnType<RecentConversationIndex["list"]>;
+    try {
+      listing = recent.list(workspaceIds, command.limit);
+    } catch (error) {
+      recheck();
+      throw error;
     }
-    conversations.sort(compareRecent);
+    const allowed = new Set(workspaceIds);
+    if (listing.counts.some((item) => !allowed.has(item.workspaceId)) ||
+        listing.conversations.some((item) => !allowed.has(item.workspaceId))) {
+      throw new AppError(ERROR_CODES.INTERNAL_ERROR);
+    }
     const response: RecentHistoryMessage = structuredClone({
-      type: "history.recent", requestId: command.requestId,
-      conversations: conversations.slice(0, command.limit), counts,
+      type: "history.recent", requestId: command.requestId, ...listing,
     });
     freeze(response);
     recheck();

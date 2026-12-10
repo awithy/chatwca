@@ -4,7 +4,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 
 export const DATABASE_FILENAME = "chatwca.sqlite";
-export const DATABASE_SCHEMA_VERSION = 10;
+export const DATABASE_SCHEMA_VERSION = 11;
 export const DATABASE_BUSY_TIMEOUT_MS = 5_000;
 
 const JOB_SCHEMA = `
@@ -158,6 +158,35 @@ const WORKSPACE_MEMBERSHIPS_SCHEMA = `
   END;
 `;
 
+const RECENT_CONVERSATIONS_SCHEMA = `
+  CREATE TABLE recent_conversations (
+    workspace_id TEXT NOT NULL
+      REFERENCES workspaces(id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    session_file TEXT NOT NULL,
+    title TEXT NOT NULL,
+    cwd TEXT NOT NULL,
+    created_at INTEGER,
+    last_modified_at INTEGER NOT NULL
+      CHECK (typeof(last_modified_at) = 'integer' AND last_modified_at BETWEEN 0 AND 9007199254740991),
+    message_count INTEGER NOT NULL
+      CHECK (typeof(message_count) = 'integer' AND message_count >= 0),
+    runnable INTEGER NOT NULL
+      CHECK (typeof(runnable) = 'integer' AND runnable IN (0, 1)),
+    PRIMARY KEY (workspace_id, id)
+  );
+
+  CREATE INDEX recent_conversations_workspace_modified_idx
+    ON recent_conversations(workspace_id, last_modified_at DESC, id ASC);
+
+  CREATE TRIGGER workspaces_clear_recent_on_path_change
+  AFTER UPDATE OF path ON workspaces
+  WHEN NEW.path IS NOT OLD.path
+  BEGIN
+    DELETE FROM recent_conversations WHERE workspace_id = OLD.id;
+  END;
+`;
+
 const INITIAL_SCHEMA = `
   CREATE TABLE workspaces (
     id         TEXT PRIMARY KEY,
@@ -203,6 +232,7 @@ const INITIAL_SCHEMA = `
   ${JOB_SCHEMA}
   ${WORKSPACE_HTTP_TOOLS_SCHEMA}
   ${WORKSPACE_MEMBERSHIPS_SCHEMA}
+  ${RECENT_CONVERSATIONS_SCHEMA}
 `;
 
 export class UnsupportedDatabaseVersionError extends Error {
@@ -365,6 +395,14 @@ function migrateVersionNine(connection: Database.Database): void {
   })();
 }
 
+/** Add an empty Recent cache; session files remain authoritative. */
+function migrateVersionTen(connection: Database.Database): void {
+  connection.transaction(() => {
+    connection.exec(RECENT_CONVERSATIONS_SCHEMA);
+    connection.pragma("user_version = 11");
+  })();
+}
+
 /**
  * Create/open and initialize ChatWCA's SQLite database.
  *
@@ -424,11 +462,12 @@ export function openDatabase(
       migrateVersionSeven(connection);
     } else if (version === 7) {
       migrateVersionSeven(connection);
-    } else if (version !== 8 && version !== 9 && version !== DATABASE_SCHEMA_VERSION) {
+    } else if (version < 8 || version > DATABASE_SCHEMA_VERSION) {
       throw new UnsupportedDatabaseVersionError(version);
     }
     if (version >= 1 && version <= 8) migrateVersionEight(connection);
     if (version >= 1 && version <= 9) migrateVersionNine(connection);
+    if (version >= 1 && version <= 10) migrateVersionTen(connection);
 
     return new ChatWcaDatabase(connection, databasePath);
   } catch (error) {

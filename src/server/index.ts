@@ -24,6 +24,8 @@ import {
   type PiRuntimeFactoryPort,
 } from "./pi-runtime.js";
 import type { OutboundFlowOptions } from "./outbound-flow.js";
+import { RecentConversationIndex } from "./recent-index.js";
+import { RecentConversationRepository } from "./recent-repository.js";
 import {
   DEFAULT_MAX_INBOUND_MESSAGE_BYTES,
   WebSocketProtocol,
@@ -99,6 +101,7 @@ export interface ChatWcaProtocolServices {
   readonly security: ServerSecurity;
   readonly registry: ConversationRegistry;
   readonly history: SessionHistory;
+  readonly recent?: RecentConversationIndex;
   /** Optional HTTP owner for image blocks retained in live Pi sessions. */
   readonly images?: ConversationImageOwner;
   /** Required authority for every browser workspace and conversation lifecycle command. */
@@ -216,14 +219,18 @@ export function createChatWcaServer(
   const transport = new AuthTransport({ ...security, ready: () => accepting });
   const search = services.search ?? new SearchService({ config: { ...config.search, mode: "disabled" }, registrations: { list: () => [] }, piAgentDirectory: "/" });
   const refreshSearch = (request: { readonly workspaceId?: string }) => { try { search.requestRefresh(request); } catch { /* Source changes remain durable. */ } };
+  const recent = services.recent;
   const graph = createAuthorizationGraph({ security, registry: services.registry, history: services.history, workspaces: services.workspaces,
+    ...(recent === undefined ? {} : { recent }),
     ...(services.jobs === undefined ? {} : { jobs: services.jobs }),
     sandboxReady: () => services.sandboxFunctionalProbeSucceeded === true,
     config: () => ({ maxImages: config.maxImages, maxImageBytes: config.maxImageBytes, maxTotalImageBytes: config.maxTotalImageBytes,
       sandbox: publicSandboxConfig(config.sandbox, services.sandboxFunctionalProbeSucceeded === true),
       managedEgress: publicManagedEgressConfig(config.managedNetwork, services.managedNetworkFunctionalProbeSucceeded === true),
       httpTools: [...publicHttpTools(config.httpTools)], jobs: publicJobConfig(config.jobs), search: search.capability() }),
-    refreshSearch, onWorkspacesChanged: () => protocol?.resync(),
+    refreshSearch, onWorkspacesChanged: () => {
+      try { recent?.refreshRegistrations(); } finally { protocol?.resync(); }
+    },
   });
   app.disable("x-powered-by");
   app.use("/api", transport.api);
@@ -244,11 +251,14 @@ export function createChatWcaServer(
     ...(services.jobs === undefined ? {} : { jobs: services.jobs }),
     transport, ...graph, sessions: security.sessions, memberships: security.memberships,
     maxInboundMessageBytes, onSearchRefresh: refreshSearch,
+    ...(recent === undefined ? {} : { recent }),
     ...(services.outboundFlow === undefined ? {} : { outboundFlow: services.outboundFlow }),
     ...(services.recentRefreshDelayMs === undefined ? {} : { recentRefreshDelayMs: services.recentRefreshDelayMs }),
     ...(services.onInternalError === undefined ? {} : { onInternalError: services.onInternalError }),
   });
-  httpServer.on("listening", () => { if (!gracefulShutdown.started) accepting = true; });
+  httpServer.on("listening", () => {
+    if (!gracefulShutdown.started) { accepting = true; recent?.start(); }
+  });
   httpServer.on("upgrade", (request, socket, head) => {
     try {
       const session = transport.admitUpgrade(request);
@@ -263,13 +273,13 @@ export function createChatWcaServer(
   const shutdownOwner = services.shutdown;
   const gracefulShutdown = new GracefulShutdown({
     gracePeriodMs: config.shutdownGraceMs,
-    beginShutdown: () => { void search.close(); shutdownOwner?.beginShutdown(); },
+    beginShutdown: () => { void search.close(); void recent?.stopBackfill(); shutdownOwner?.beginShutdown(); },
     stopAccepting: () => { accepting = false; },
     notifyAndCloseClients: () => { protocol?.beginShutdown(config.shutdownGraceMs); security.sessions.dispose(); },
     closeTransports: async () => { await Promise.all([closeWebSocketServer(webSocketServer), closeHttpServer(httpServer)]); },
-    abortActive: async () => { await Promise.all([search.close(), shutdownOwner?.abortActive() ?? Promise.resolve()]); },
+    abortActive: async () => { await Promise.all([search.close(), recent?.stopBackfill(), shutdownOwner?.abortActive()]); },
     disposeRuntimes: () => shutdownOwner?.dispose() ?? Promise.resolve(),
-    disposeListeners: () => { protocol?.dispose(); graph.authorization.dispose(); },
+    disposeListeners: () => { protocol?.dispose(); graph.authorization.dispose(); void recent?.close(); },
     closeStorage: () => services.closeStorage?.(),
     forceClose: () => { protocol?.terminateClients(); httpServer.closeAllConnections(); },
     onError: services.onInternalError ?? (() => undefined),
@@ -391,6 +401,7 @@ export async function startChatWcaServer(
   let coordinator: RuntimeCoordinator | undefined;
   let server: ChatWcaServer | undefined;
   let search: SearchServicePort | undefined;
+  let recent: RecentConversationIndex | undefined;
   let sessions: SessionService | undefined;
 
   try {
@@ -600,6 +611,10 @@ export async function startChatWcaServer(
       ],
     });
 
+    recent = new RecentConversationIndex({
+      repository: new RecentConversationRepository(database.connection),
+      registry, history, workspaces, piAgentDirectory, onError: reportError,
+    });
     const hookRunner = new JobHookRunner({ config: config.jobs });
     let jobService: JobService | undefined;
     const jobRunner = (options.createJobRunner ?? ((runnerOptions) => new JobRunner(runnerOptions)))({
@@ -645,6 +660,7 @@ export async function startChatWcaServer(
         security,
         registry,
         history,
+        recent,
         images: registry,
         workspaces,
         jobs: jobService,
@@ -668,6 +684,7 @@ export async function startChatWcaServer(
       // Construction failed before the HTTP shutdown owner existed. Unwind the
       // same jobs/hooks/registry ownership order when available.
       void search?.close();
+      await recent?.close().catch(reportError);
       if (coordinator !== undefined) {
         try { coordinator.beginShutdown(); } catch (cleanupError) { reportError(cleanupError); }
         await coordinator.abortActive().catch(reportError);

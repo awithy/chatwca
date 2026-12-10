@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 
-import type { ConversationSummary, WorkspaceSummary } from "../../../shared/protocol.js";
+import type { ConversationSummary, UserConversationSummary, WorkspaceSummary } from "../../../shared/protocol.js";
 import type { ChatSocketClient } from "../api/client.js";
 import type { ChatViewState } from "../api/view-state.js";
 import type { WorkspaceFormValues } from "./WorkspaceForm.js";
@@ -69,10 +69,26 @@ export function useConversationActionLock(): ConversationActionLockState {
   };
 }
 
+/** Shared Recent/Jump action. A superseded navigation does not report an opening error. */
+export function navigateToRecentConversation(
+  client: ChatSocketClient,
+  lock: ConversationActionLockState,
+  summary: ConversationSummary | UserConversationSummary,
+): void {
+  if (lock.isPending()) return;
+  lock.setConversationError(null);
+  lock.setLoadingConversationId(() => summary.id);
+  void lock.runExclusive("conversation.open", () => client.openRecentConversation(summary))
+    .catch((error: unknown) => lock.setConversationError(errorMessage(error, "Unable to open the conversation.")))
+    .finally(() => {
+      lock.setLoadingConversationId((current) => current === summary.id ? null : current);
+    });
+}
+
 export interface ConversationController extends ConversationActionLock {
   readonly changeWorkspace: (workspaceId: string) => Promise<void>;
   readonly selectConversation: (summary: ConversationSummary) => void;
-  readonly openConversation: (workspaceId: string, summary: ConversationSummary) => void;
+  readonly openRecentConversation: (summary: ConversationSummary) => void;
   readonly createWorkspace: (values: WorkspaceFormValues & { readonly acknowledgeWritableMounts?: true }) => Promise<void>;
   readonly updateWorkspace: (workspaceId: string, values: WorkspaceUpdateInput) => Promise<void>;
   readonly removeWorkspace: (workspace: WorkspaceSummary) => Promise<void>;
@@ -133,30 +149,6 @@ export function useConversationController(client: ChatSocketClient, chat: ChatVi
           setConversationError(errorMessage(error, "Unable to open the conversation."));
         }
       })
-      .finally(() => {
-        setLoadingConversationId((current) => current === summary.id ? null : current);
-      });
-  }
-
-  /** Opens a conversation from any workspace, switching workspace first when needed. */
-  function openConversation(workspaceId: string, summary: ConversationSummary): void {
-    if (client.getState().selectedWorkspaceId === workspaceId) {
-      selectConversation(summary);
-      return;
-    }
-    const workspace = client.getState().workspaces.find((candidate) => candidate.id === workspaceId);
-    if (workspace?.usable !== true) {
-      setConversationError("This workspace is blocked by server policy.");
-      return;
-    }
-    if (isPending()) return;
-    setConversationError(null);
-    setLoadingConversationId(() => summary.id);
-    void runExclusive("conversation.open", () => client.openGeneratedConversation(workspaceId, summary.id))
-      .then((opened) => {
-        if (!opened) setConversationError("Unable to open the conversation.");
-      })
-      .catch((error: unknown) => setConversationError(errorMessage(error, "Unable to open the conversation.")))
       .finally(() => {
         setLoadingConversationId((current) => current === summary.id ? null : current);
       });
@@ -243,7 +235,7 @@ export function useConversationController(client: ChatSocketClient, chat: ChatVi
     setConversationError,
     changeWorkspace,
     selectConversation,
-    openConversation,
+    openRecentConversation: (summary) => navigateToRecentConversation(client, lock, summary),
     createWorkspace,
     updateWorkspace,
     removeWorkspace,

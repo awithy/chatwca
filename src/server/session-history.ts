@@ -172,6 +172,7 @@ export class SessionHistory {
   ) => Promise<readonly SessionInfo[]>;
   readonly #getLiveStatus: SessionHistoryLiveStatusLookup;
   readonly #latestByWorkspace = new Map<string, HistoryIndex>();
+  readonly #deletedListeners = new Set<(identity: SessionHistoryIdentity) => void>();
 
   constructor(options: SessionHistoryOptions = {}) {
     this.#listSessions =
@@ -182,6 +183,12 @@ export class SessionHistory {
           sessionDirectory ?? options.sessionDir,
         ));
     this.#getLiveStatus = options.getLiveStatus ?? (() => undefined);
+  }
+
+  /** Shared housekeeping at successful unlink, independent of requester delivery. */
+  subscribeDeleted(listener: (identity: SessionHistoryIdentity) => void): () => void {
+    this.#deletedListeners.add(listener);
+    return () => this.#deletedListeners.delete(listener);
   }
 
   /** Return summaries from a fresh workspace-scoped Pi listing, newest first. */
@@ -262,6 +269,8 @@ export class SessionHistory {
       recheck();
       throw toAppError(error, { source: "filesystem", target: "session" });
     }
+    // Successful unlink is shared work, even if the request cannot be delivered.
+    for (const listener of this.#deletedListeners) listener(identity);
     recheck();
 
     return checked(recheck, () => this.list(workspace, { recheck }));

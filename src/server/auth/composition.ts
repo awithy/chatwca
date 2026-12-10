@@ -4,6 +4,7 @@ import type { ConversationRegistry } from "../conversation-registry.js";
 import type { JobService } from "../job-service.js";
 import type { MembershipRepository } from "../membership-repository.js";
 import type { SessionHistory } from "../session-history.js";
+import type { RecentConversationIndex } from "../recent-index.js";
 import type { WorkspaceRepository } from "../workspace-repository.js";
 import { AbortCommandExecutor } from "./abort-command.js";
 import type { AccountDirectory } from "./accounts.js";
@@ -37,6 +38,7 @@ export function createAuthorizationGraph(options: {
   readonly security: ServerSecurity;
   readonly registry: ConversationRegistry;
   readonly history: SessionHistory;
+  readonly recent?: Pick<RecentConversationIndex, "list">;
   readonly workspaces: WorkspaceRepository;
   readonly jobs?: JobService;
   readonly sandboxReady: () => boolean;
@@ -55,7 +57,8 @@ export function createAuthorizationGraph(options: {
     refreshSearch: options.refreshSearch, onWorkspacesChanged: options.onWorkspacesChanged });
   const membership = new MembershipCommandExecutor({ commands, authorization });
   const histories = new HistoryCommandExecutor({ commands, history, workspaces });
-  const recent = new RecentHistoryExecutor({ commands, authorization, history, workspaces });
+  const recent = new RecentHistoryExecutor({ commands, workspaces,
+    recent: options.recent ?? { list: () => ({ conversations: [], counts: [] }) } });
   const live = new LiveCommandExecutor({ commands, registry });
   const create = new CreateCommandExecutor({ commands, registry });
   const open = new OpenCommandExecutor({ commands, registry });

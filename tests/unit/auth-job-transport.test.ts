@@ -61,6 +61,17 @@ async function completedDiagnostic(f: Fixture, admin: Client) {
 }
 
 describe("guarded jobs at production HTTP/WS delivery boundaries", () => {
+  it("indexes a durable scheduled run in Recent after its runtime closes", async () => {
+    const f = await fixture();
+    const admin = await connect(f);
+    const { conversationId } = await completedDiagnostic(f, admin);
+    const recent = await command(admin, { type: "history.recent", limit: 12 });
+    if (recent.type !== "history.recent") throw new Error("expected indexed job output");
+    expect(recent.counts).toContainEqual({ workspaceId: f.adminWorkspace.id, conversations: 1 });
+    expect(recent.conversations).toMatchObject([{ id: conversationId, status: "closed", title: expect.stringContaining("[Job] Diagnostic job") }]);
+    expect(recent.conversations[0]!.messageCount).toBeGreaterThanOrEqual(2);
+  });
+
   it.each([false, true])("withholds diagnostic completion after real HTTP logout during native history IO (missing file=%s)", async (missing) => {
     const f = await fixture(); const admin = await connect(f); const peer = await connect(f);
     const { jobId, runId, conversationId } = await completedDiagnostic(f, admin);

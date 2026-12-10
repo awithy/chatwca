@@ -7,8 +7,10 @@ import {
   type ClientCommandType,
   type CommandSuccessByType,
   type ConversationEvent,
+  type ConversationSummary,
   type ErrorMessage,
   type ServerMessage,
+  type UserConversationSummary,
 } from "../../../shared/protocol.js";
 import {
   RECENT_HISTORY_REQUEST_LIMIT,
@@ -163,6 +165,7 @@ export class ChatSocketClient {
   #stopped = true;
   #generation = 0;
   #workspaceSelectionRevision = 0;
+  #recentNavigationRevision = 0;
   #recentRequest = 0;
 
   constructor(options: ChatSocketClientOptions = {}) {
@@ -268,11 +271,16 @@ export class ChatSocketClient {
    * only a connected, non-null selection causes a scoped Pi history request.
    */
   async selectWorkspace(workspaceId: string | null): Promise<void> {
-    this.#workspaceSelectionRevision += 1;
-    const selectionRevision = this.#workspaceSelectionRevision;
-    this.#dispatch({ type: "workspace.select", workspaceId });
+    this.cancelRecentConversationNavigation();
+    const selectionRevision = this.#setSelectedWorkspace(workspaceId);
     if (workspaceId === null || this.#state.connection !== "connected") return;
     await this.#requestHistory(workspaceId, selectionRevision);
+  }
+
+  #setSelectedWorkspace(workspaceId: string | null): number {
+    const selectionRevision = ++this.#workspaceSelectionRevision;
+    this.#dispatch({ type: "workspace.select", workspaceId });
+    return selectionRevision;
   }
 
   selectJob(jobId: string | null): void {
@@ -321,6 +329,53 @@ export class ChatSocketClient {
     }
   }
 
+  /** Open a trusted role-projected Recent or Jump row, not an arbitrary search result or job id. */
+  async openRecentConversation(summary: ConversationSummary | UserConversationSummary): Promise<boolean> {
+    const { id: conversationId, workspaceId } = summary;
+    const user = this.#options.role === "user";
+    const workspaces = user ? this.#state.userWorkspaces : this.#state.workspaces;
+    const workspace = workspaces.find((item) => item.id === workspaceId);
+    if (("mutationLocked" in summary) !== user || !workspace?.available || !workspace.usable) {
+      throw new ChatTransportError("This workspace is unavailable.");
+    }
+    if (!summary.runnable) throw new ChatTransportError("This conversation is unavailable.");
+    if (this.#state.connection !== "connected") {
+      throw new ChatTransportError("Reconnect to the server before opening this conversation.");
+    }
+
+    const revision = ++this.#recentNavigationRevision;
+    const generation = this.#generation;
+    const isCurrent = () => revision === this.#recentNavigationRevision && generation === this.#generation &&
+      this.#state.connection === "connected" && this.#state.selectedWorkspaceId === workspaceId;
+    const switching = this.#state.selectedWorkspaceId !== workspaceId;
+    const workspaceRevision = switching ? this.#setSelectedWorkspace(workspaceId) : this.#workspaceSelectionRevision;
+    if (!isCurrent()) return false;
+
+    // Send the targeted command first. A closed summary takes precedence over
+    // cached UI state: another tab may have closed or evicted that runtime.
+    const target = summary.status === "closed"
+      ? this.send<"conversation.open">({ type: "conversation.open", workspaceId, conversationId })
+      : this.send<"conversation.state">({ type: "conversation.state", conversationId });
+    if (switching) void this.#requestHistory(workspaceId, workspaceRevision).catch(() => undefined);
+    try {
+      const result = await target;
+      if (!isCurrent()) return false;
+      if (result.conversation.workspaceId !== workspaceId) {
+        throw new ChatTransportError("The conversation is not in the selected workspace.");
+      }
+      this.selectConversation(conversationId);
+      return this.#state.selectedConversationId === conversationId;
+    } catch (error) {
+      if (!isCurrent()) return false;
+      throw error;
+    }
+  }
+
+  /** New navigation supersedes selection on a pending Recent/Jump request, not its server action. */
+  cancelRecentConversationNavigation(): void {
+    this.#recentNavigationRevision += 1;
+  }
+
   selectConversation(conversationId: string | null): void {
     if (conversationId !== null) {
       const summary = this.#state.history.find((item) => item.id === conversationId) ?? this.#state.userHistory.find((item) => item.id === conversationId);
@@ -333,6 +388,7 @@ export class ChatSocketClient {
         return;
       }
     }
+    this.cancelRecentConversationNavigation();
     this.#dispatch({ type: "select", conversationId });
   }
 
@@ -489,6 +545,7 @@ export class ChatSocketClient {
   }
 
   #accessChanged(): void {
+    this.cancelRecentConversationNavigation();
     this.#workspaceSelectionRevision += 1;
     this.#rejectPending(new ChatTransportError("Access changed. The action outcome may be unknown; refresh before trying again."));
     this.#dispatch({ type: "access.reset" });
@@ -676,8 +733,8 @@ export class ChatSocketClient {
         `recovery-jobs-${String(generation)}`,
       );
       if (generation !== this.#generation || this.#state.connection !== "connected") return;
-      // Recent runs alongside the selected scopes; until it answers, Recent keeps the
-      // interim merge, so its failure neither aborts recovery nor reports an error.
+      // Recent runs alongside the selected scopes. Without a listing the sidebar can
+      // fall back to selected history, so failure does not abort recovery.
       void this.#sendWithRequestId(
         { type: "history.recent", limit: RECENT_HISTORY_REQUEST_LIMIT },
         `recovery-recent-${String(generation)}-${String(++this.#recentRequest)}`,

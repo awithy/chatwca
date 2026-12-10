@@ -7,6 +7,7 @@ import {
   mergeRecentConversations,
   mergeUserRecentConversations,
   recentHistorySource,
+  sidebarRecentConversations,
   summaryFromProjection,
   userSummaryFromProjection,
 } from "../../src/web/src/components/recent-conversations.js";
@@ -63,6 +64,34 @@ function live(
     ...overrides,
   };
 }
+
+describe("sidebar Recent", () => {
+  it("keeps server rank and timestamps while overlaying live status, without adding live or selected history rows", () => {
+    const recent = [
+      history("empty", "ws-2", 50, { messageCount: 0 }),
+      history("new", "ws-2", 40),
+      history("z-tie", "ws-2", 20),
+      history("a-tie", "ws-1", 20),
+    ];
+    const selected = [history("a-tie", "ws-1", 60), history("selected-only", "ws-1", 50)];
+    const rows = sidebarRecentConversations(recent, selected, [
+      live("a-tie", "ws-1", 100, { status: "streaming", owner: jobOwner }),
+      live("opened", "ws-1", 200),
+      live("streaming", "ws-2", 300, { status: "streaming" }),
+    ]);
+    expect(rows.map(({ id, modifiedAt }) => [id, modifiedAt])).toEqual([["new", 40], ["z-tie", 20], ["a-tie", 20]]);
+    expect(rows[2]).toMatchObject({ status: "streaming", scheduledJob: true });
+    expect(rows[2]?.summary).toBe(recent[3]);
+  });
+
+  it("uses only nonempty selected history in modified order until the first listing, even if it is empty", () => {
+    const selected = [userHistory("older", "ws-1", 10), userHistory("empty", "ws-1", 100, { messageCount: 0 }), userHistory("newer", "ws-1", 20)];
+    const projections = [userLive("older", "ws-1", 300), userLive("not-persisted", "ws-1", 400, { durable: false })];
+    expect(sidebarRecentConversations(undefined, selected, projections).map(({ id, modifiedAt }) => [id, modifiedAt]))
+      .toEqual([["newer", 20], ["older", 10]]);
+    expect(sidebarRecentConversations([], selected, projections)).toEqual([]);
+  });
+});
 
 describe("mergeRecentConversations", () => {
   it("merges history with live projections from every workspace, de-duplicated by id", () => {

@@ -1,6 +1,6 @@
 import type { UserConversationSummary } from "../../../shared/protocol.js";
 import type { ChatSocketClient } from "../api/client.js";
-import { useConversationActionLock, type ConversationActionLock } from "./useConversationController.js";
+import { navigateToRecentConversation, useConversationActionLock, type ConversationActionLock } from "./useConversationController.js";
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
@@ -11,7 +11,7 @@ export interface UserConversationController extends ConversationActionLock {
   readonly changeWorkspace: (workspaceId: string) => Promise<void>;
   readonly selectConversation: (summary: UserConversationSummary) => void;
   /** Opens a conversation from any assigned workspace, switching workspace first when needed. */
-  readonly openConversation: (workspaceId: string, summary: UserConversationSummary) => void;
+  readonly openRecentConversation: (summary: UserConversationSummary) => void;
 }
 
 /**
@@ -64,24 +64,6 @@ export function useUserConversationController(client: ChatSocketClient): UserCon
       });
   }
 
-  function openConversation(workspaceId: string, summary: UserConversationSummary): void {
-    if (client.getState().selectedWorkspaceId === workspaceId) {
-      selectConversation(summary);
-      return;
-    }
-    if (isPending()) return;
-    setConversationError(null);
-    setLoadingConversationId(() => summary.id);
-    void runExclusive("conversation.open", () => client.openGeneratedConversation(workspaceId, summary.id))
-      .then((opened) => {
-        if (!opened) setConversationError("Unable to open the conversation.");
-      })
-      .catch((error: unknown) => setConversationError(errorMessage(error, "Unable to open the conversation.")))
-      .finally(() => {
-        setLoadingConversationId((current) => current === summary.id ? null : current);
-      });
-  }
-
   return {
     pendingAction: lock.pendingAction,
     isPending,
@@ -91,6 +73,6 @@ export function useUserConversationController(client: ChatSocketClient): UserCon
     setConversationError,
     changeWorkspace,
     selectConversation,
-    openConversation,
+    openRecentConversation: (summary) => navigateToRecentConversation(client, lock, summary),
   };
 }

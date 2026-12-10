@@ -822,6 +822,59 @@ describe("ChatSocketClient", () => {
     client.disconnect();
   });
 
+  it("opens a closed Recent conversation in another workspace before destination history responds", async () => {
+    const socket = new FakeSocket();
+    const client = new ChatSocketClient({ role: "admin", url: "ws://test/ws", webSocketFactory: () => socket as unknown as WebSocket });
+    await client.selectWorkspace("origin");
+    client.connect();
+    socket.server({ type: "workspaces", workspaces: [{ ...workspace, id: "origin" }, workspace] });
+    socket.server({ type: "ready", serverVersion: "test" });
+
+    const summary = recentSummary("conversation-1", 5);
+    await expect(client.openRecentConversation({ ...summary, runnable: false })).rejects.toThrow("conversation is unavailable");
+    await expect(client.openRecentConversation({ ...summary, workspaceId: "unknown" })).rejects.toThrow("workspace is unavailable");
+    expect(socket.commands().map((command) => command.type)).toEqual(["workspace.list"]);
+    expect(client.getState().selectedWorkspaceId).toBe("origin");
+
+    // The browser may retain a snapshot from before the shared runtime closed.
+    socket.server({ type: "state", conversation: conversation() });
+    expect(client.getState().conversations[summary.id]).toBeDefined();
+    const opened = client.openRecentConversation(summary);
+    const [open, history] = socket.commands().slice(1);
+    expect(open).toMatchObject({ type: "conversation.open", workspaceId: workspace.id, conversationId: summary.id });
+    expect(history).toMatchObject({ type: "history.list", workspaceId: workspace.id });
+    socket.server({ type: "state", requestId: open!.requestId as string, conversation: conversation() });
+    expect(await opened).toBe(true);
+    expect(client.getState()).toMatchObject({
+      selectedWorkspaceId: workspace.id,
+      selectedConversationId: summary.id,
+      historyWorkspaceId: null,
+      pendingHistoryWorkspaceId: workspace.id,
+    });
+    socket.server({ type: "history", requestId: history!.requestId as string, workspaceId: workspace.id, conversations: [{ ...summary, status: "idle" }] });
+    expect(client.getState()).toMatchObject({ selectedConversationId: summary.id, historyWorkspaceId: workspace.id });
+    expect(client.getState().conversations[summary.id]?.conversation).toMatchObject({ workspaceId: workspace.id, status: "idle" });
+    client.disconnect();
+  });
+
+  it.each(["picker", "workspace", "section"] as const)("does not steal selection after newer %s navigation", async (navigation) => {
+    const socket = new FakeSocket();
+    const client = new ChatSocketClient({ role: "admin", url: "ws://test/ws", webSocketFactory: () => socket as unknown as WebSocket });
+    client.connect();
+    socket.server({ type: "workspaces", workspaces: [workspace] });
+    socket.server({ type: "ready", serverVersion: "test" });
+    const opened = client.openRecentConversation(recentSummary("conversation-1", 5));
+    const open = socket.commands().find((command) => command.type === "conversation.open")!;
+
+    if (navigation === "picker") client.selectConversation(null);
+    else if (navigation === "workspace") await client.selectWorkspace(null);
+    else client.cancelRecentConversationNavigation();
+    socket.server({ type: "state", requestId: open.requestId as string, conversation: conversation() });
+    expect(await opened).toBe(false);
+    expect(client.getState().selectedConversationId).toBeNull();
+    client.disconnect();
+  });
+
   it("projects correlated and pushed admin Recent listings and rejects the user listing", async () => {
     const socket = new FakeSocket();
     socket.recentReply = "none";

@@ -20,9 +20,9 @@ import { UserWorkspaceList } from "./UserWorkspaceList.js";
 import { WorkspaceConversationPicker } from "./WorkspaceConversationPicker.js";
 import { conversationFacts } from "./conversation-facts.js";
 import {
-  RECENT_CONVERSATION_LIMIT,
   mergeUserRecentConversations,
   recentHistorySource,
+  sidebarRecentConversations,
   userSummaryFromProjection,
 } from "./recent-conversations.js";
 import { USER_DISCLOSURES } from "./user-disclosures.js";
@@ -56,8 +56,7 @@ export function UserConversationsPage({ client, chat, config, error, user, onSig
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const controller = useUserConversationController(client);
   const jump = useJumpSwitcher();
-  // `user.history.recent` plus the selected workspace's (fresher) history, then every live projection.
-  // Jump to… searches a longer list than the sidebar shows.
+  // Jump keeps broader coverage independently of the shared sidebar listing.
   const jumpConversations = useMemo(() => mergeUserRecentConversations(
     recentHistorySource(
       chat.userRecent?.conversations,
@@ -66,7 +65,11 @@ export function UserConversationsPage({ client, chat, config, error, user, onSig
     Object.values(chat.userConversations),
     JUMP_CONVERSATION_SOURCE_LIMIT,
   ), [chat.historyWorkspaceId, chat.selectedWorkspaceId, chat.userConversations, chat.userHistory, chat.userRecent]);
-  const recent = useMemo(() => jumpConversations.slice(0, RECENT_CONVERSATION_LIMIT), [jumpConversations]);
+  const recent = useMemo(() => sidebarRecentConversations(
+    chat.userRecent?.conversations,
+    chat.historyWorkspaceId === chat.selectedWorkspaceId ? chat.userHistory : [],
+    Object.values(chat.userConversations),
+  ), [chat.historyWorkspaceId, chat.selectedWorkspaceId, chat.userConversations, chat.userHistory, chat.userRecent]);
   const selectedWorkspace = chat.userWorkspaces.find((workspace) => workspace.id === chat.selectedWorkspaceId) ?? null;
 
   const sidebar = (
@@ -87,7 +90,7 @@ export function UserConversationsPage({ client, chat, config, error, user, onSig
         disabled={controller.pendingAction !== null}
         onOpen={(conversation) => {
           setSidebarOpen(false);
-          controller.openConversation(conversation.workspaceId, conversation.summary);
+          controller.openRecentConversation(conversation.summary);
         }}
         onShowAll={() => {
           setSidebarOpen(false);
@@ -124,7 +127,7 @@ export function UserConversationsPage({ client, chat, config, error, user, onSig
             setSidebarOpen(false);
             if (controller.pendingAction !== null) return;
             if (option.kind === "conversation") {
-              controller.openConversation(option.conversation.workspaceId, option.conversation.summary);
+              controller.openRecentConversation(option.conversation.summary);
             } else if (option.kind === "workspace") {
               void controller.changeWorkspace(option.workspace.id).catch((cause: unknown) => {
                 controller.setConversationError(errorMessage(cause, "Unable to load conversations."));

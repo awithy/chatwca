@@ -1,15 +1,20 @@
 import WebSocket from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ClientCommand, ServerMessage } from "../../src/shared/protocol.js";
 import { authenticatedProductionFixture } from "../fixtures/auth-production.js";
 
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => { for (const action of cleanup.splice(0).reverse()) await action(); vi.restoreAllMocks(); });
-async function fixture(recentRefreshDelayMs = 20) {
-  const f = await authenticatedProductionFixture(true, Date.now, [], { recentRefreshDelayMs });
+async function fixture(options: NonNullable<Parameters<typeof authenticatedProductionFixture>[3]> = {}) {
+  const f = await authenticatedProductionFixture(true, Date.now, [], { recentRefreshDelayMs: 20, ...options });
   cleanup.push(() => f.cleanup());
+  if (f.legacySessionIds.length > 0) {
+    const ids = [f.memberWorkspace.id, f.adminWorkspace.id, f.foreignWorkspace.id];
+    // Startup backfill is asynchronous and must populate the cache without a socket request.
+    await expect.poll(() => f.recentRepository.list(ids, 50).conversations.map((item) => item.id).sort())
+      .toEqual([...f.legacySessionIds].sort());
+  }
   return f;
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -33,13 +38,6 @@ const isRecent = (message: ServerMessage): message is Recent => message.type ===
 const pushes = (client: Client): Recent[] => client.messages.filter(isRecent).filter((message) => message.requestId === undefined);
 const workspaceIds = (message: Recent) => message.counts.map((count) => count.workspaceId).sort();
 const count = (message: Recent, workspaceId: string) => message.counts.find((item) => item.workspaceId === workspaceId)?.conversations;
-/** A persisted native Pi session, written straight to the workspace's session directory. */
-function seed(f: Fixture, workspaceId: string, text: string, timestamp = Date.now()): string {
-  const workspace = f.workspaces.requireAvailable(workspaceId);
-  const manager = SessionManager.create(workspace.path, workspace.sessionDirectory!);
-  manager.appendMessage({ role: "user", content: text, timestamp });
-  return manager.getSessionId();
-}
 async function connect(f: Fixture) {
   const alice = f.socket((await f.login("alice")).cookie);
   const admin = f.socket((await f.login("admin")).cookie);
@@ -60,10 +58,12 @@ async function prompt(f: Fixture, client: Client, conversationId: string, text: 
 
 describe("history.recent over authenticated sockets", () => {
   it("answers each socket with its own role-shaped, membership-filtered listing", async () => {
-    const f = await fixture();
-    const member = seed(f, f.memberWorkspace.id, "Member conversation", 2_000);
-    const privateId = seed(f, f.adminWorkspace.id, "Admin-only conversation", 3_000);
-    const foreign = seed(f, f.foreignWorkspace.id, "Foreign conversation", 4_000);
+    const f = await fixture({ legacySessions: [
+      { workspace: "member", text: "Member conversation", timestamp: 2_000 },
+      { workspace: "admin", text: "Admin-only conversation", timestamp: 3_000 },
+      { workspace: "foreign", text: "Foreign conversation", timestamp: 4_000 },
+    ] });
+    const [member, privateId, foreign] = f.legacySessionIds as [string, string, string];
     const { alice, admin } = await connect(f);
 
     const user = await subscribe(alice);
@@ -88,8 +88,9 @@ describe("history.recent over authenticated sockets", () => {
     expect(await sendCommand(alice, { type: "history.recent", limit: 51 } as CommandInput)).toMatchObject({ type: "error", code: "invalid_command" });
   });
 
-  it("pushes refreshed listings to every subscribed socket that may see a member-workspace change", async () => {
+  it("answers and pushes refreshed listings without scanning history when no workspace history is selected", async () => {
     const f = await fixture();
+    const list = vi.spyOn(f.history, "list");
     const { alice, admin } = await connect(f);
     const bystander = f.socket((await f.login("alice")).cookie); await opened([bystander]);
     expect(count(await subscribe(alice), f.memberWorkspace.id)).toBe(0);
@@ -111,19 +112,81 @@ describe("history.recent over authenticated sockets", () => {
 
     // An admin rename in the member workspace reaches the member too.
     expect(await sendCommand(admin, { type: "conversation.rename", conversationId, title: "Renamed by admin" })).toMatchObject({ type: "state" });
-    await expect.poll(() => pushes(alice).some((push) => push.conversations.some((item) => item.id === conversationId && item.title === "Renamed by admin"))).toBe(true);
-    // Closing (a lifecycle change with an affected workspace) refreshes both sockets again.
-    // The fixture's SessionHistory has no live-status lookup, so listed status is always
-    // "closed" here; assert the push itself rather than a status transition.
-    await sleep(100);
-    const beforeClose = { alice: pushes(alice).length, admin: pushes(admin).length };
+    const summary = (client: Client) => pushes(client).at(-1)?.conversations.find((item) => item.id === conversationId);
+    for (const client of [alice, admin]) {
+      await expect.poll(() => summary(client)).toMatchObject({ title: "Renamed by admin", status: "idle" });
+    }
     expect(await sendCommand(admin, { type: "conversation.close", conversationId })).toMatchObject({ type: "ack" });
-    await expect.poll(() => pushes(alice).length).toBeGreaterThan(beforeClose.alice);
-    await expect.poll(() => pushes(admin).length).toBeGreaterThan(beforeClose.admin);
-    expect(pushes(alice).at(-1)?.conversations.find((item) => item.id === conversationId)).toMatchObject({ title: "Renamed by admin", status: "closed" });
+    for (const client of [alice, admin]) {
+      await expect.poll(() => summary(client)).toMatchObject({ title: "Renamed by admin", status: "closed" });
+    }
 
     // A socket that never asked for Recent is never subscribed.
     expect(bystander.messages.filter(isRecent)).toEqual([]);
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it("keeps the persisted timestamp and rank when opening, viewing and closing an older conversation", async () => {
+    const f = await fixture({ legacySessions: [
+      { workspace: "member", text: "Older conversation", timestamp: 2_000 },
+      { workspace: "member", text: "Newer conversation", timestamp: 4_000 },
+    ] });
+    const [older, newer] = f.legacySessionIds as [string, string];
+    const admin = f.socket((await f.login("admin")).cookie);
+    await opened([admin]);
+    const assertRank = async (status: "idle" | "closed") => {
+      expect((await subscribe(admin)).conversations).toMatchObject([
+        { id: newer, modifiedAt: 4_000, status: "closed" },
+        { id: older, modifiedAt: 2_000, status },
+      ]);
+    };
+
+    await assertRank("closed");
+    expect(await sendCommand(admin, { type: "conversation.open", workspaceId: f.memberWorkspace.id, conversationId: older })).toMatchObject({ type: "state" });
+    await assertRank("idle");
+    expect(await sendCommand(admin, { type: "conversation.state", conversationId: older })).toMatchObject({ type: "state" });
+    await assertRank("idle");
+    expect(await sendCommand(admin, { type: "conversation.close", conversationId: older })).toMatchObject({ type: "ack" });
+    await assertRank("closed");
+  });
+
+  it("removes a deleted conversation from the cache and pushes the updated count", async () => {
+    const f = await fixture({ legacySessions: [{ workspace: "member", text: "Delete me", timestamp: 2_000 }] });
+    const { alice } = await connect(f);
+    const workspaceId = f.memberWorkspace.id;
+    const conversationId = f.legacySessionIds[0]!;
+    expect((await subscribe(alice)).conversations.map((item) => item.id)).toEqual([conversationId]);
+
+    expect(await sendCommand(alice, { type: "conversation.delete", workspaceId, conversationId })).toMatchObject({ type: "ack" });
+    const empty = { conversations: [], counts: [{ workspaceId, conversations: 0 }] };
+    expect(f.recentRepository.list([workspaceId], 20)).toEqual(empty);
+    await expect.poll(() => pushes(alice).at(-1)).toMatchObject(empty);
+    expect(await subscribe(alice)).toMatchObject(empty);
+  });
+
+  it("responds to Recent while an earlier history.list on the same socket is blocked", async () => {
+    const f = await fixture({ legacySessions: [{ workspace: "member", text: "Indexed conversation", timestamp: 2_000 }] });
+    const { alice } = await connect(f);
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const nativeList = f.history.list.bind(f.history);
+    const list = vi.spyOn(f.history, "list").mockImplementationOnce(async (...args) => {
+      await blocked;
+      return nativeList(...args);
+    });
+    const requestId = "blocked-history";
+    const historyResponse = () => alice.messages.find((message) => "requestId" in message && message.requestId === requestId);
+
+    try {
+      alice.ws.send(JSON.stringify({ type: "history.list", requestId, workspaceId: f.memberWorkspace.id }));
+      await expect.poll(() => list.mock.calls.length).toBe(1);
+      expect((await subscribe(alice)).conversations.map((item) => item.id)).toEqual(f.legacySessionIds);
+      expect(list).toHaveBeenCalledTimes(1);
+      expect(historyResponse()).toBeUndefined();
+    } finally {
+      release();
+    }
+    await expect.poll(historyResponse).toMatchObject({ type: "user.history" });
   });
 
   it("never notifies a member about a change in a workspace they cannot access", async () => {
@@ -146,8 +209,7 @@ describe("history.recent over authenticated sockets", () => {
   });
 
   it("re-lists without a workspace after the member's access is removed", async () => {
-    const f = await fixture();
-    seed(f, f.memberWorkspace.id, "Member conversation");
+    const f = await fixture({ legacySessions: [{ workspace: "member", text: "Member conversation", timestamp: 2_000 }] });
     const { alice } = await connect(f);
     expect(workspaceIds(await subscribe(alice))).toEqual([f.memberWorkspace.id]);
     const mark = alice.messages.length;
@@ -171,7 +233,7 @@ describe("history.recent over authenticated sockets", () => {
   });
 
   it("debounces bursts of changes into a few pushes per socket", async () => {
-    const f = await fixture(300);
+    const f = await fixture({ recentRefreshDelayMs: 300 });
     const { alice, admin } = await connect(f);
     const created = await sendCommand(alice, { type: "conversation.create", workspaceId: f.memberWorkspace.id });
     if (created.type !== "user.state") throw new Error("expected member state");

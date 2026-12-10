@@ -48,10 +48,15 @@ test("top bar holds the conversation actions and the title block renames inline"
   await expect(page.locator(".top-bar .crumb-title strong")).toHaveText("Compact conversation");
   await expect(edit).toBeFocused();
 
+  const recent = page.getByRole("region", { name: "Recent" }).getByRole("button", { name: /Compact conversation/ });
+  await expect(recent).toHaveCount(0); // A title alone has not materialized a Pi session.
+  await submitAndWait(page, "Persist the renamed conversation");
+  await expect(recent).toBeVisible();
+
   // The breadcrumb returns to the workspace picker.
   await page.getByRole("button", { name: "Back to Browser workspace" }).click();
   await expect(page.getByRole("heading", { name: "Start in Browser workspace" })).toBeVisible();
-  await page.getByRole("region", { name: "Recent" }).getByRole("button", { name: /Compact conversation/ }).click();
+  await recent.click();
   await expect(page.getByRole("heading", { name: "Compact conversation" })).toBeVisible();
   await deleteSelectedConversation(page);
 });

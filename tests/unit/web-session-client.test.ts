@@ -45,6 +45,28 @@ describe("session/access transport settlement", () => {
     expect(client.getState().conversations).toEqual({}); client.disconnect();
   });
 
+  it("reads known live user Recent state without waiting for the destination picker", async () => {
+    const socket = new Socket();
+    const client = new ChatSocketClient({ role: "user", url: "ws://test/ws", webSocketFactory: () => socket as unknown as WebSocket });
+    await client.selectWorkspace("other");
+    client.connect();
+    socket.server({ type: "user.workspaces", workspaces: [workspace, { ...workspace, id: "other" }] });
+    socket.server({ type: "ready", serverVersion: "test" });
+    socket.server({ type: "user.state", conversation });
+    const summary = { id: "chat", workspaceId: "one", title: "Private", modifiedAt: 1, messageCount: 1, status: "idle", runnable: true, mutationLocked: false } as const;
+    const opened = client.openRecentConversation(summary);
+    const [state, history] = socket.commands.slice(1);
+    expect(state).toMatchObject({ type: "conversation.state", conversationId: "chat" });
+    expect(history).toMatchObject({ type: "history.list", workspaceId: "one" });
+    socket.server({ type: "user.state", requestId: state!.requestId, conversation: { ...conversation, revision: 1 } });
+    expect(await opened).toBe(true);
+    expect(client.getState()).toMatchObject({ selectedWorkspaceId: "one", selectedConversationId: "chat", historyWorkspaceId: null });
+    socket.server({ type: "error", requestId: history!.requestId, code: "internal_error", message: "History unavailable" });
+    await Promise.resolve();
+    expect(client.getState()).toMatchObject({ selectedConversationId: "chat", historyError: { workspaceId: "one" } });
+    client.disconnect();
+  });
+
   it("auth closure rejects pending mutation, clears private drafts and stops reconnect", async () => {
     vi.useFakeTimers(); const socket = new Socket(); const expired = vi.fn(); const factory = vi.fn(() => socket as unknown as WebSocket);
     const client = new ChatSocketClient({ role: "user", url: "ws://test/ws", webSocketFactory: factory, onAuthenticationRequired: expired });

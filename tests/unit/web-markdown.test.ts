@@ -28,6 +28,53 @@ describe("MarkdownContent", () => {
     expect(html).toContain("<del>obsolete</del>");
   });
 
+  it("renders inline and display LaTeX with accessible MathML", () => {
+    const inline = render(String.raw`For $x^2 + y^2$, apply the formula.`);
+    expect(inline).toContain('<p>For <span class="katex">');
+    expect(inline).toContain("<math");
+    expect(inline).toContain('<annotation encoding="application/x-tex">x^2 + y^2</annotation>');
+    expect(inline).not.toContain("katex-display");
+
+    const display = render(["$$", String.raw`\frac{1}{2} + \sqrt{x}`, "$$"].join("\n"));
+    expect(display).toContain('class="katex-display"');
+    expect(display).toContain("<mfrac>");
+    expect(display).toContain("<msqrt>");
+    expect(display).not.toContain("Copy code");
+  });
+
+  it("renders math fences but leaves other code and escaped currency literal", () => {
+    const html = render([
+      "It costs \\$5 or \\$10. Use `$x^2$` in Markdown.",
+      "",
+      "```sh",
+      "echo $x$",
+      "```",
+      "",
+      "```math",
+      "x^2",
+      "```",
+    ].join("\n"));
+
+    expect(html).toContain("It costs $5 or $10. Use <code>$x^2$</code>");
+    expect(html).toContain('<code class="language-sh">echo $x$');
+    expect(html.match(/aria-label="Copy code"/g)).toHaveLength(1);
+    expect(html.match(/class="katex-display"/g)).toHaveLength(1);
+  });
+
+  it("keeps partially streamed inline math readable and tolerates invalid TeX", () => {
+    expect(render(String.raw`A partial $\frac{1}{`)).toContain(String.raw`<p>A partial $\frac{1}{</p>`);
+    const invalid = render(String.raw`Invalid $\frac{1}{$ followed by prose.`);
+    expect(invalid).toContain('class="katex-error"');
+    expect(invalid).toContain(String.raw`>\frac{1}{</span> followed by prose.</p>`);
+  });
+
+  it("does not allow equations to add links or remote images", () => {
+    const html = render(String.raw`$\href{https://example.test/link}{x}$ $\includegraphics{https://example.test/image.png}$`);
+
+    expect(html).not.toContain("href=");
+    expect(html).not.toContain("<img");
+  });
+
   it("does not interpret raw HTML or unsafe link protocols", () => {
     const html = render([
       '<script data-secret="yes">alert(1)</script>',

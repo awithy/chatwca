@@ -1,10 +1,20 @@
 import * as React from "react";
-import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Options } from "react-markdown";
+import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
 
 import { CodeBlock } from "./CodeBlock.js";
 
 const markdownComponents = { pre: CodeBlock };
+const remarkPlugins = [remarkGfm, remarkMath];
+// Equations are untrusted and may be rendered repeatedly during streaming.
+const rehypePlugins: Options["rehypePlugins"] = [[rehypeKatex, {
+  trust: false,
+  maxExpand: 1000,
+  maxSize: 20,
+  errorColor: "var(--red)",
+}]];
 
 export interface MarkdownContentProps {
   readonly text: string;
@@ -55,7 +65,8 @@ export const MarkdownContent = React.memo(function MarkdownContent({ text, conve
   return (
     <div className="message-markdown">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={remarkPlugins}
+        rehypePlugins={rehypePlugins}
         components={markdownComponents}
         skipHtml
         urlTransform={(url) => markdownUrl(url, conversationId)}

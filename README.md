@@ -7,7 +7,7 @@ ChatWCA is a self-hosted, shared-workspace web interface for the [Pi coding agen
 ## Features
 
 - **Authenticated shared workspaces** with admin/user roles, explicit memberships, and persistent message-author labels.
-- **Workspace-based conversations** with persistent history, editable titles, images, forks, and rewinds.
+- **Workspace-based conversations** with persistent history, editable titles, images, LaTeX math in replies, forks, and rewinds.
 - **Optional Linux sandboxing** with read-only or read-write mounts and administrator-defined network policies.
 - **Scheduled jobs** for recurring prompts, with optional trusted pre/post scripts.
 - **Conversation search** with local hybrid retrieval, optional provider reranking, and opt-in agent history tools.
@@ -50,7 +50,7 @@ Open **http://127.0.0.1:8787** and log in. This HTTP setup is for local loopback
 
 `npm ci` installs the pinned Pi SDK (**1.5.0**) and its local CLI. A global Pi installation is not required. Configure providers, credentials, and defaults through Pi; ChatWCA has no browser model or credential settings.
 
-Pi 1.5.0 supplies the HTTP/glob security updates upstream; no application dependency overrides remain. The upgrade includes targeted checks of the actual packaged CLI/RPC code, not just the unbundled SDK. See [Pi upgrade compatibility and verification](docs/pi-1.5-upgrade.md). This does not authorize deployment or arbitrary untrusted extensions.
+Pi 1.5.0 supplies the HTTP/glob security updates upstream; ChatWCA does not override Pi dependencies. The upgrade includes targeted checks of the actual packaged CLI/RPC code, not just the unbundled SDK. See [Pi upgrade compatibility and verification](docs/pi-1.5-upgrade.md). This does not authorize deployment or arbitrary untrusted extensions.
 
 ### Model selection
 
@@ -100,6 +100,18 @@ Use **Workspace Info** to review effective policies and access grants. Close all
 Conversations are shared, not private to their author. Membership grants the workspace's entire visible history, images, job output, and current activity; review historical disclosure before assigning members. Any member may delete, rename, abort, fork, or rewind a conversation subject to runtime/job constraints. **Fork** preserves the source. **Rewind** replaces it with a fork and deletes the source after successful creation. Closing releases a **shared runtime**, not a personal tab; persisted history remains.
 
 User messages carry submission-time usernames, job prompts carry job-name snapshots (including **Run now**), and legacy/external/crash-gap messages display **Unknown user**. Native JSONL author metadata is editable and unsigned, not an audit trail. See [attribution and revocation limits](docs/auth-operations.md#sessions-revocation-and-shared-work).
+
+### Math in replies
+
+Pi replies render LaTeX math inline with `$...$` (for example, `$E = mc^2$`) or as a display equation with `$$` on separate lines:
+
+```markdown
+$$
+\int_0^1 x^2 \, dx = \frac{1}{3}
+$$
+```
+
+A fenced block labeled `math` also renders as a display equation. Other code blocks, inline code, and your own prompts stay literal. Use `\$` for a literal dollar sign in reply prose when it could be mistaken for a math delimiter. Rendering uses bundled KaTeX assets and does not change the stored conversation.
 
 ## Optional capabilities
 

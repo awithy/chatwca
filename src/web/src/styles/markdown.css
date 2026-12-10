@@ -191,6 +191,18 @@ pre {
   font-weight: 600;
 }
 
+/* Keep wide display equations scrollable without widening the conversation. */
+.message-markdown .katex-display {
+  max-width: 100%;
+  overflow: auto;
+  padding-block: 0.25em;
+}
+
+.message-markdown .katex-display > .katex {
+  width: max-content;
+  min-width: 100%;
+}
+
 /* Code blocks (mockup .code). */
 .code-block {
   min-width: 0;

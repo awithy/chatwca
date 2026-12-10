@@ -9,6 +9,7 @@ import "./styles/sidebar.css";
 import "./styles/conversation.css";
 import "./styles/properties.css";
 import "./styles/timeline.css";
+import "katex/dist/katex.min.css";
 import "./styles/markdown.css";
 import "./styles/composer.css";
 import "./styles/jump.css";

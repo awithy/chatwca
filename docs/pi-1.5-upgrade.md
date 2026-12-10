@@ -72,7 +72,7 @@ lookup and WebSocket reply backpressure. Review notes are retained in
 package metadata are alongside them.
 
 `tests/smoke/dependency-overrides.test.mjs` retains its historical filename but now
-asserts **no application overrides** and the actual 1.5.0 dependency versions. In
+checks that no overrides apply to Pi and asserts the actual 1.5.0 dependency versions. In
 addition to unbundled checks it imports the runtime chunk used by both packaged
 entrypoints, exercises resource include/exclude filters, and runs its actual HTTP
 dispatcher against loopback gzip JSON, streamed bodies, excessive-encoding rejection

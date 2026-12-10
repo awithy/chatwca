@@ -61,7 +61,13 @@ test("the pinned Pi SDK resolves upstream security fixes without application ove
   assert.equal(minimatch.version, "11.0.3");
   assert.equal(undici.version, "8.12.3");
   const application = JSON.parse(await readFile(new URL("../../package.json", import.meta.url), "utf8"));
-  assert.equal(application.overrides, undefined);
+  // Keep any application overrides scoped away from the Pi dependency graph.
+  // The math plugins still declare KaTeX 0.16; use the patched direct version
+  // instead (GHSA-238p-pmpm-9mq7).
+  assert.deepEqual(application.overrides ?? {}, {
+    "micromark-extension-math": { katex: "$katex" },
+    "rehype-katex": { katex: "$katex" },
+  });
 });
 
 test("Pi package filters retain globstar, braces, extglob and ordered exclusions", async () => {
